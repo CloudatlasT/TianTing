@@ -137,6 +137,7 @@ export default function FortuneCardPage({
   const wakeRef = useRef<() => void>(() => {});
   const frostUrlRef = useRef<string | null>(null); // 烘焙待机磨砂（loadWallpaper 产出）
   const connectTiltSmoothlyRef = useRef<(() => void) | null>(null); // 揭开时以入场缓动接管 3D
+  const catchUpRef = useRef<(() => void) | null>(null); // 揭开后的追位：把卡面对准当前指针（鼠标不动也追）
   const [stageVisible, setStageVisible] = useState(false);
   const [snapshot, setSnapshot] = useState<CardSnapshot | null>(null);
   const [files, setFiles] = useState<CardDataFiles | null>(null);
@@ -379,6 +380,15 @@ export default function FortuneCardPage({
     let isTrackingOutside = false;
     let lastPointerX: number | null = null;
     let lastPointerY: number | null = null;
+    // 全窗实时记最后一帧指针位：唤醒/签到揭开后追位用——跟随挂在 mousemove 上，
+    // 鼠标按住不动时永远不来事件，卡面得自己朝指针已有的方位追一下
+    let lastClientX: number | null = null;
+    let lastClientY: number | null = null;
+    const recordPointer = (e: MouseEvent) => {
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+    };
+    window.addEventListener('mousemove', recordPointer, { passive: true });
 
     const updateCardTransform = () => {
       const width = cardWrap.offsetWidth;
@@ -399,7 +409,7 @@ export default function FortuneCardPage({
       }
     };
 
-    const trackCardPointer = (e: PointerEvent | MouseEvent) => {
+    const trackCardPointer = (e: { clientX: number; clientY: number }) => {
       // 待机期（毛玻璃未散）只冻结"跟随"本身：档位登记照常，散去即刻无缝接上
       if (veiledRef.current) return;
       const rect = cardWrap.getBoundingClientRect();
@@ -461,20 +471,39 @@ export default function FortuneCardPage({
     };
     connectTiltSmoothlyRef.current = connectTiltSmoothly;
 
-    const onMouseEnter = (e: MouseEvent) => {
+    // 进卡登记与揭开后追位共用：档位登记 +（外围转场时）入场缓动 + 对准指针
+    const engagePointerAt = (clientX: number, clientY: number) => {
       const continuing = isTrackingOutside;
       stopOutsideTracking();
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
       mouseLeaveDelay = null;
       cardWrap.classList.add('tilt-tracking');
       if (!continuing) connectTiltSmoothly();
-      trackCardPointer(e);
+      trackCardPointer({ clientX, clientY });
     };
+    const onMouseEnter = (e: MouseEvent) => engagePointerAt(e.clientX, e.clientY);
     const onMouseLeave = () => {
       isTrackingOutside = true;
       window.addEventListener('mousemove', trackOutsidePointer, { passive: true });
       scheduleOutsideRest();
     };
+    // 揭开后的追位：指针停在卡内→按进卡同款立即对准；停在卡外→接外围跟随档。
+    // 调用时机是磨砂散尽的回调（veiledRef 已摘），入场缓动由调用方先行接好——
+    // 跟随本身挂在 mousemove 上，鼠标不动就没有事件，卡面永远对不准指针
+    const catchUpToPointer = () => {
+      if (lastClientX === null || lastClientY === null) return;
+      const rect = cardWrap.getBoundingClientRect();
+      const inside =
+        lastClientX >= rect.left && lastClientX <= rect.right &&
+        lastClientY >= rect.top && lastClientY <= rect.bottom;
+      if (inside) {
+        engagePointerAt(lastClientX, lastClientY);
+      } else {
+        if (!isTrackingOutside) onMouseLeave();
+        trackCardPointer({ clientX: lastClientX, clientY: lastClientY });
+      }
+    };
+    catchUpRef.current = catchUpToPointer;
 
     cardWrap.addEventListener('mousemove', onMouseMove);
     cardWrap.addEventListener('mouseenter', onMouseEnter);
@@ -490,6 +519,7 @@ export default function FortuneCardPage({
       cardWrap.removeEventListener('mouseenter', onMouseEnter);
       cardWrap.removeEventListener('mouseleave', onMouseLeave);
       stopOutsideTracking();
+      window.removeEventListener('mousemove', recordPointer);
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
       if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
     };
@@ -563,9 +593,10 @@ export default function FortuneCardPage({
   }, []);
 
   // 冬眠双触发：标签页隐入后台，或前台 5 分钟无任何输入——活卡（已签到）
-  // 退回未签待机同款磨砂：dormant 掐掉卡面全部动画/过渡、tilt 回正定格，
-  // 保活成本趋零；字样"-- 轻触唤醒 --"，数值留在前端内存，唤醒只消散磨砂、
-  // 不重取数。未签待机本就是磨砂态，不重复处理；签到转场中不接管；
+  // 退回未签待机同款磨砂：入眠先归位（切屏瞬时、空闲走动画藏在幕布后），
+  // 盖严后 dormant 掐掉卡面全部动画/过渡定格，保活成本趋零；字样
+  // "-- 轻触唤醒 --"，数值留在前端内存，唤醒只消散磨砂、不重取数。
+  // 未签待机本就是磨砂态，不重复处理；签到转场中不接管；
   // 冬眠期输入只续命计时器（enterDormant 自守卫），轻触才真唤醒。
   useEffect(() => {
     const enterDormant = () => {
@@ -579,28 +610,38 @@ export default function FortuneCardPage({
       const veil = window.LoadingOverlay?.veil(card, { button: hint });
       if (!veil) return;
       applyFrost(veil, frostUrlRef.current);
-      // 照抄开机待机的节奏：磨砂从透明按 0.8s 淡入盖严，之后才掐动画并回正定格。
-      // 闪动修复：此前磨砂与归位在同一帧瞬移完成，backdrop-filter 会采到一帧
-      // 旧纹理直接跳变；淡入全程过渡活着，定格全部藏在盖严的磨砂后面。
-      veil.element.classList.add('loading-fade');
       veil.element.addEventListener('click', () => wakeRef.current());
       veilRef.current = veil;
       veiledRef.current = true;
       setVeilActive(true);
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        veil.element.classList.remove('loading-fade');
-      }));
-      const freeze = () => {
-        if (veilRef.current !== veil) return; // 定格前已被唤醒，不再动过渡
+      if (document.hidden) {
+        // 切屏休眠：后台页 rAF 与定时器全冻结，淡入/定格若按前台节奏等
+        // transitionend，整条链路会推迟到回来的那一帧齐爆——旧角度悬着、
+        // 磨砂突现、归位闪跳。改为当场掐过渡瞬时归位定格、磨砂直接盖严，
+        // 一切在用户看不见时就位，回来只有静止的正位卡和满幕磨砂。
         stage.classList.add('dormant');
         restCardRef.current?.();
-      };
-      veil.element.addEventListener('transitionend', function onFade(event) {
-        if (event.target !== veil.element || event.propertyName !== 'opacity') return;
-        veil.element.removeEventListener('transitionend', onFade);
-        freeze();
-      });
-      window.setTimeout(freeze, 1200); // 兜底：后台页面的 transitionend 可能不回火
+      } else {
+        // 前台空闲休眠：先归位再盖幕——归位走活着的过渡动画（悬停 0.6s /
+        // 常态 1s 档原样），与磨砂 0.8s 淡入同步铺开、藏在幕布后面；盖严
+        // （transitionend 或兜底）才 dormant 定格收尾差，全程无可见跳变。
+        restCardRef.current?.();
+        veil.element.classList.add('loading-fade');
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          veil.element.classList.remove('loading-fade');
+        }));
+        const freeze = () => {
+          if (veilRef.current !== veil) return; // 定格前已被唤醒，不再动过渡
+          stage.classList.add('dormant');
+          restCardRef.current?.();
+        };
+        veil.element.addEventListener('transitionend', function onFade(event) {
+          if (event.target !== veil.element || event.propertyName !== 'opacity') return;
+          veil.element.removeEventListener('transitionend', onFade);
+          freeze();
+        });
+        window.setTimeout(freeze, 1200); // 兜底：transitionend 可能不回火
+      }
     };
     const onVisibility = () => {
       if (document.hidden) enterDormant();
@@ -642,6 +683,7 @@ export default function FortuneCardPage({
         signingRef.current = false;
         // 揭开即接管：入场缓动让首次角度响应线性滑入，而非从正位突跳
         connectTiltSmoothlyRef.current?.();
+        catchUpRef.current?.();
       });
     } else {
       setSigning(false);
@@ -650,16 +692,20 @@ export default function FortuneCardPage({
   };
   signRef.current = sign;
 
-  // 冬眠唤醒：不重取数——先摘 dormant 恢复过渡，再按签到同款节奏消散磨砂
+  // 冬眠唤醒：不重取数——揭幕前先压平残角（dormant 未摘、过渡全斩，瞬时且藏在
+  // 满幕磨砂后面，任何时序意外都无从闪复位），再摘 dormant 恢复过渡、按签到
+  // 同款节奏消散磨砂；散尽接管 3D 并朝指针当前方位追一下
   const wake = () => {
     const veil = veilRef.current;
     if (!veil) return;
     veilRef.current = null;
+    restCardRef.current?.();
     stageRef.current?.classList.remove('dormant');
     setVeilActive(false);
     veil.dissolve(() => {
       veiledRef.current = false;
       connectTiltSmoothlyRef.current?.();
+      catchUpRef.current?.();
     });
   };
   wakeRef.current = wake;
