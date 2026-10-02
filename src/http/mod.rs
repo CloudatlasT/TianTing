@@ -110,6 +110,16 @@ asset_handler!(
     "comet-card.js",
     "text/javascript; charset=utf-8"
 );
+asset_handler!(
+    loading_overlay_style,
+    "loading-overlay.css",
+    "text/css; charset=utf-8"
+);
+asset_handler!(
+    loading_overlay_script,
+    "loading-overlay.js",
+    "text/javascript; charset=utf-8"
+);
 asset_handler!(comet_day_image, "comet-day.webp", "image/webp");
 asset_handler!(comet_night_image, "comet-night.webp", "image/webp");
 
@@ -186,6 +196,14 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/assets/comet-card.js",
             get(comet_card_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/loading-overlay.css",
+            get(loading_overlay_style).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/loading-overlay.js",
+            get(loading_overlay_script).fallback(method_not_allowed),
         )
         .route(
             "/assets/comet-day.webp",

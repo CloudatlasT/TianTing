@@ -1,0 +1,81 @@
+/* 加载动画资产样式：全站进场仪式 + 卡面模糊待机。
+   与 loading-overlay.js 成对使用；页面以 <link id="loading-overlay-style"> 引入，
+   模块据此识别样式已就绪（全站 CSP style-src 'self'，禁止 JS 注入内联样式）。 */
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--loading-overlay-bg, rgba(34, 34, 34, 0.6));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 9999;
+  transition: opacity 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+    filter 0.8s ease;
+}
+.loading-overlay.loading-disintegrate {
+  opacity: 0;
+  transform: scale(2.2);
+  filter: blur(16px);
+  pointer-events: none;
+}
+.loading-overlay.loading-fade,
+.loading-veil.loading-fade {
+  opacity: 0;
+  pointer-events: none;
+}
+.loading-stage {
+  position: relative;
+  width: 200px;
+  height: 200px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.loading-domino {
+  position: absolute;
+  width: 10px;
+  height: 30px;
+  top: calc(50% - 15px);
+  border-radius: 10px 50px;
+  box-shadow: 0px 0px 8px rgba(0, 0, 0, 0.5);
+  animation: loading-dominos 1s ease infinite;
+}
+.loading-domino:nth-child(1) { left: calc(50% + 15px); animation-delay: 0.325s; background-color: #ff3b30; }
+.loading-domino:nth-child(2) { left: calc(50% + 5px); animation-delay: 0.5s; background-color: #ffcc00; }
+.loading-domino:nth-child(3) { left: calc(50% - 5px); animation-delay: 0.625s; background-color: #007aff; }
+.loading-domino:nth-child(4) { left: calc(50% - 15px); animation-delay: 0.74s; background-color: #ff9500; }
+.loading-domino:nth-child(5) { left: calc(50% - 25px); animation-delay: 0.865s; background-color: #34c759; }
+@keyframes loading-dominos {
+  50% { opacity: 0.7; }
+  75% { transform: rotate(90deg); }
+  80% { opacity: 1; }
+}
+.loading-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: var(--loading-veil-tint, rgba(0, 0, 0, 0.22));
+  backdrop-filter: blur(var(--loading-veil-blur, 18px));
+  -webkit-backdrop-filter: blur(var(--loading-veil-blur, 18px));
+  transition: opacity 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+    transform 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.loading-veil.loading-disintegrate {
+  opacity: 0;
+  transform: scale(1.06);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-domino { animation: none; }
+  .loading-overlay { transition: opacity 0.4s ease; }
+  .loading-overlay.loading-disintegrate { transform: none; filter: none; }
+  .loading-veil { transition: opacity 0.4s ease; }
+  .loading-veil.loading-disintegrate { transform: none; }
+}
