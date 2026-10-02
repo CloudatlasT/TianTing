@@ -68,7 +68,7 @@ body {
   position: fixed;
   top: calc(16px + env(safe-area-inset-top, 0px));
   right: calc(16px + env(safe-area-inset-right, 0px));
-  z-index: 1;
+  z-index: 2;
   display: grid;
   place-items: center;
   width: 44px;

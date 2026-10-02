@@ -1,0 +1,774 @@
+/* 签到卡片样式：自 Avum Hub 卡片移植（card.css + index.html 舞台规则）。
+   全部选择器收进 .fortune-stage 作用域，防止与登录卡样式互相污染；
+   关键帧统一 fc- 前缀；卡页期间 body 挂 fortune-view：
+   沿用登录布景与右上角主题切换、锁滚动。
+   卡片本体始终为暗色独立于昼夜主题。 */
+
+@property --angle {
+    syntax: '<angle>';
+    initial-value: 0deg;
+    inherits: false;
+}
+
+/* 待机蒙版压暗档位：常态 0.35（等价原版 overlay），悬停降档变明（5s 慢呼吸，
+   对应原版 .card-bg opacity 的 5s 过渡质感）。注册成 @property 才能参与过渡 */
+@property --frost-dim {
+    syntax: '<number>';
+    initial-value: 0.35;
+    inherits: false;
+}
+
+/* ================= 卡页页面壳：沿用登录布景与主题切换 ================= */
+body.fortune-view {
+    overflow: hidden !important;
+}
+
+/* ================= 全屏舞台：随消散遮罩同步登场 ================= */
+.fortune-stage {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    filter: blur(10px);
+    transition: opacity 0.8s ease 0.2s, filter 0.8s ease 0.2s;
+    color: #ffffff;
+    /* 原版 html,body 未设 line-height（normal）；构建底座的 preflight 会注入 1.5，
+       全卡文字行盒整体变高 1~3px，必须显式拉回 */
+    line-height: normal;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+.fortune-stage.visible {
+    opacity: 1;
+    filter: blur(0px);
+}
+
+/* 磨砂待机层独占合成层（own-layer 稳定采样纹理） */
+.fortune-stage .loading-veil {
+    transform: translateZ(0);
+}
+
+/* 待机蒙版铺烘焙图后放弃采样（图见 loadWallpaper/bakeFrost）：下面的内容
+   静止与否都与蒙版无关，窗口级重组没有可重估的采样，分割线机制性消失。
+   transition 必须带全 opacity/transform：磨砂的消散/淡入全靠这两条，
+   只写 --frost-dim 会把它们顶掉，消散就成"突然消失" */
+.fortune-stage .loading-veil.veil-baked {
+    transform: translateZ(0);
+    backdrop-filter: none;
+    transition: --frost-dim 5s cubic-bezier(0.23, 1, 0.32, 1),
+        opacity 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+        transform 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 悬停压暗降档：蒙版由暗变明（5s 慢呼吸），离开卡面缓缓回落 */
+.fortune-stage .card-wrap:hover .loading-veil.veil-baked {
+    --frost-dim: 0.12;
+}
+
+/* 待机磨砂底下禁止嵌套采样：面板自身的 backdrop-filter 会在每次窗口级重组时
+   重评估，连带栅格块边界闪动；18px 磨砂 + 深色 tint 之下摘掉零视觉代价，
+   点亮卡面（摘 is-veiled）后照常恢复 */
+
+/* 待机 = 半透明蒙版未揭开：3D 管线不接（JS 侧 veiledRef 冻结跟随、姿态恒为
+   正位），底下内容抽象成静止内容——动画/过渡全斩，磨砂采到的是一张永不变的
+   静态栅格，窗口重组（划标签、顶栏按钮、刷新）只复用缓存，分割线无从产生。
+   揭开时 is-veiled 摘除，本规则整体失效，3D 档位与过渡原样接管；
+   .loading-veil 自身的淡入/消散过渡不在静止之列，仪式节奏照旧 */
+.fortune-stage .card.is-veiled,
+.fortune-stage .card.is-veiled .card-bg,
+.fortune-stage .card.is-veiled .card-content,
+.fortune-stage .card.is-veiled .card-content * {
+    animation: none !important;
+    transition: none !important;
+}
+
+/* 冬眠期豁免蒙版自身的过渡：悬停暗明呼吸、消散节奏不因冬眠冻结
+   （否则唤醒后移上卡面，明暗是瞬时跳变而非渐变） */
+.fortune-stage.dormant .loading-veil {
+    transition: --frost-dim 5s cubic-bezier(0.23, 1, 0.32, 1),
+        opacity 0.8s cubic-bezier(0.4, 0, 0.2, 1),
+        transform 0.8s cubic-bezier(0.4, 0, 0.2, 1) !important;
+    animation: none !important;
+}
+.fortune-stage .card.is-veiled .glass-card,
+.fortune-stage .card.is-veiled .header-info-bar,
+.fortune-stage .card.is-veiled .rarity-10 .exp-bar-container {
+    backdrop-filter: none;
+}
+
+/* 后台冬眠：卡面退回静态——动画/过渡全数斩断，合成成本趋零；
+   磨砂本体是 backdrop-filter 静态层不受影响，唤醒摘类后过渡即恢复 */
+.fortune-stage.dormant,
+.fortune-stage.dormant * {
+    animation: none !important;
+    transition: none !important;
+}
+
+/* ================= 3D 卡片尺寸与空间包裹层 ================= */
+.fortune-stage .card-wrap {
+    position: relative;
+    margin: 10px;
+    transform: perspective(800px);
+    transform-style: preserve-3d;
+    transition: width 0.8s cubic-bezier(0.23, 1, 0.32, 1),
+        height 0.8s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.fortune-stage .card-wrap,
+.fortune-stage .card-wrap * {
+    -webkit-user-select: none !important;
+    -moz-user-select: none !important;
+    -ms-user-select: none !important;
+    user-select: none !important;
+}
+
+/* 1. 固定长尺寸（严格锁定 3:4 比例，高度 = 宽度 × 1.333） */
+.fortune-stage .card-wrap.size-tall {
+    --w-tall: min(300px, 90vw, calc(85vh * 0.75));
+    width: var(--w-tall);
+    height: calc(var(--w-tall) * 1.3333);
+}
+
+/* 2. 固定宽尺寸（严格锁定 1000:600 比例，高度 = 宽度 × 0.6） */
+.fortune-stage .card-wrap.size-wide {
+    --w-wide: min(1000px, 92vw, calc(85vh * 1.6667));
+    width: var(--w-wide);
+    height: calc(var(--w-wide) * 0.6);
+}
+
+.fortune-stage .card-wrap.tilt-tracking {
+    --tilt-duration: 0.6s;
+    --tilt-easing: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.fortune-stage .card-wrap.tilt-tracking.tilt-entering {
+    --tilt-duration: 0.8s;
+    --tilt-easing: linear;
+}
+
+/* ================= 卡片主体与高光柔和消散 ================= */
+.fortune-stage .card {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: #333333;
+    overflow: hidden;
+    border-radius: 12px;
+    /* 原版五层阴影逐字保留：内衬两环必须留在 .card 自己的阴影里——
+       它们画在半透明背景图"底下"，被 0.5 透明度自然压暗；
+       抬到任何上层都会变成全亮环 + #333 实带（像素差分抓到的发丝线） */
+    box-shadow:
+        rgba(255, 255, 255, 0) 0 0 0 0,
+        rgba(255, 255, 255, 0) 0 0 0 0,
+        0 12px 28px -4px rgba(0, 0, 0, 0.45),
+        inset #333333 0 0 0 5px,
+        inset rgba(255, 255, 255, 0.45) 0 0 0 6px;
+    transition:
+        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
+        box-shadow 2.5s cubic-bezier(0.445, 0.05, 0.55, 0.95);
+    will-change: transform, box-shadow;
+    transform-style: preserve-3d;
+}
+
+/* 悬停状态：1.5s 柔和点亮白色辉光与高光轮廓 */
+.fortune-stage .card-wrap:hover .card {
+    transition:
+        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
+        box-shadow 1.5s cubic-bezier(0.23, 1, 0.32, 1);
+    box-shadow:
+        rgba(255, 255, 255, 0.22) 0 0 45px 6px,
+        rgba(255, 255, 255, 0.85) 0 0 0 1px,
+        0 20px 45px -8px rgba(0, 0, 0, 0.55),
+        inset #333333 0 0 0 5px,
+        inset rgba(255, 255, 255, 0.9) 0 0 0 6px;
+}
+
+/* 未签待机（is-veiled 由 tsx 在毛玻璃生成/散场时挂摘）：
+   内衬两环临时退场——毛玻璃的 backdrop 模糊会把这条线糊成 20px 晕边
+   （"四角毛刺白边"的根因）。散场即摘类，内衬环随 2.5s 过渡淡回，
+   前面 0.8s 藏在磨砂后面，散场后的卡面与原版无差。 */
+.fortune-stage .card.is-veiled,
+.fortune-stage .card-wrap:hover .card.is-veiled {
+    box-shadow:
+        rgba(255, 255, 255, 0) 0 0 0 0,
+        rgba(255, 255, 255, 0) 0 0 0 0,
+        0 12px 28px -4px rgba(0, 0, 0, 0.45);
+}
+
+/* ================= 云图 10 级稀有度光效系统 ================= */
+.fortune-stage {
+    --h-color: white;
+    --h-shadow: rgba(255, 255, 255, 0.3);
+}
+
+.fortune-stage .rarity-1 { --h-color: #bdc3c7; --h-shadow: rgba(189, 195, 199, 0.5); }
+.fortune-stage .rarity-2 { --h-color: #2ecc71; --h-shadow: rgba(46, 204, 113, 0.6); }
+.fortune-stage .rarity-3 { --h-color: #3498db; --h-shadow: rgba(52, 152, 219, 0.7); }
+.fortune-stage .rarity-4 { --h-color: #9b59b6; --h-shadow: rgba(155, 89, 182, 0.7); }
+.fortune-stage .rarity-5 { --h-color: #f1c40f; --h-shadow: rgba(241, 196, 15, 0.8); }
+.fortune-stage .rarity-6 { --h-color: #e74c3c; --h-shadow: rgba(231, 76, 60, 0.9); }
+.fortune-stage .rarity-6 .bar-new { animation: fc-breathe 2s infinite ease-in-out; }
+.fortune-stage .rarity-7 { --h-color: #ff79cd; --h-shadow: rgba(255, 0, 221, 0.8); }
+.fortune-stage .rarity-7 .bar-new { animation: fc-pulse-glow 3s infinite alternate; }
+.fortune-stage .rarity-8 { --h-color: #00e5ff; --h-shadow: rgba(0, 229, 255, 0.9); }
+
+.fortune-stage .rarity-8 .bar-new::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 50%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+    filter: blur(5px);
+    animation: fc-scan-light 2s infinite linear;
+}
+
+.fortune-stage .rarity-9 { --h-color: #ffd700; --h-shadow: rgba(255, 215, 0, 1.0); }
+.fortune-stage .rarity-9 .avatar-wrapper { filter: drop-shadow(0 0 15px var(--h-shadow)); }
+
+/* Rank 10（Lv50）道：终焉彩虹流光体系 */
+.fortune-stage .rarity-10 {
+    --rainbow-grad: repeating-linear-gradient(90deg,
+            #ff0000 0px,
+            #ff7300 200px,
+            #fffb00 400px,
+            #48ff00 600px,
+            #00ffd5 800px,
+            #002bff 1000px,
+            #7a00ff 1200px,
+            #ff00c8 1400px,
+            #ff0000 1600px);
+}
+
+.fortune-stage .rarity-10 .avatar-wrapper {
+    border: none !important;
+    box-shadow: none !important;
+    z-index: 1;
+    position: relative;
+}
+
+/* 外层微晕：收紧边界，两相渐变宽跨度融合，色相慢速巡回 */
+.fortune-stage .rarity-10 .avatar-wrapper::before {
+    content: '';
+    position: absolute;
+    inset: -3.5px;
+    z-index: -2;
+    border-radius: inherit;
+    background: conic-gradient(from var(--angle),
+        #00f0ff 0deg,
+        #0051ff 180deg,
+        #00f0ff 360deg);
+    filter: blur(5px);
+    opacity: 0.85;
+    animation:
+        fc-spin-gradient 8s linear infinite,
+        fc-aura-hue-outer 14s linear infinite;
+    will-change: transform, filter, opacity;
+}
+
+/* 内层轮廓：贴合头像圆角，同源互补旋流 */
+.fortune-stage .rarity-10 .avatar-wrapper::after {
+    content: '';
+    position: absolute;
+    inset: -1.5px;
+    z-index: -1;
+    border-radius: inherit;
+    background: conic-gradient(from calc(var(--angle) + 180deg),
+        #00f0ff 0deg,
+        #0051ff 180deg,
+        #00f0ff 360deg);
+    filter: blur(1.5px);
+    opacity: 0.95;
+    animation:
+        fc-spin-gradient 8s linear infinite,
+        fc-aura-hue-inner 14s linear infinite;
+    will-change: transform, filter, opacity;
+}
+
+@keyframes fc-aura-hue-outer {
+    0% { filter: blur(5px) hue-rotate(0deg); opacity: 0.8; }
+    50% { filter: blur(5px) hue-rotate(180deg); opacity: 0.95; }
+    100% { filter: blur(5px) hue-rotate(360deg); opacity: 0.8; }
+}
+
+@keyframes fc-aura-hue-inner {
+    0% { filter: blur(1.5px) hue-rotate(0deg); opacity: 0.9; }
+    50% { filter: blur(1.5px) hue-rotate(180deg); opacity: 1; }
+    100% { filter: blur(1.5px) hue-rotate(360deg); opacity: 0.9; }
+}
+
+.fortune-stage .rarity-10 .exp-bar-container {
+    background: transparent;
+    backdrop-filter: blur(6px);
+}
+
+/* 终焉彩虹：整段无缝流动极光，色阶宽度扩大 5 倍 */
+.fortune-stage .rarity-10 .bar-old {
+    background-image: var(--rainbow-grad) !important;
+    background-size: 1600px 100% !important;
+    background-repeat: repeat-x !important;
+    box-shadow: 0 0 12px rgba(255, 255, 255, 0.45), 0 0 25px rgba(255, 0, 128, 0.4);
+    animation: fc-rainbow-stream 16s linear infinite !important;
+    opacity: 0.9;
+    filter: blur(4px) contrast(1.2);
+}
+
+@keyframes fc-rainbow-stream {
+    0% { background-position: 0 0; }
+    100% { background-position: -1600px 0; }
+}
+
+@keyframes fc-breathe {
+    0%, 100% { opacity: 0.3; filter: blur(8px); }
+    50% { opacity: 0.6; filter: blur(5px); }
+}
+
+@keyframes fc-pulse-glow {
+    from { box-shadow: 0 0 10px var(--h-shadow); filter: blur(5px); }
+    to { box-shadow: 0 0 30px var(--h-shadow); filter: blur(8px); }
+}
+
+@keyframes fc-scan-light {
+    0% { left: -100%; }
+    100% { left: 200%; }
+}
+
+@keyframes fc-spin-gradient {
+    to { --angle: 360deg; }
+}
+
+/* ================= 卡片内部组件（平躺卡片原生平面，绝不外凸） ================= */
+.fortune-stage .card-content {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 30px 40px 20px 40px;
+    z-index: 2;
+    transform: translateZ(0);
+    transform-origin: center center;
+    box-sizing: border-box;
+}
+
+.fortune-stage .avatar-wrapper {
+    width: 80px;
+    height: 80px;
+    border-radius: 18px;
+    position: relative;
+    margin-right: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow: 0 0 20px var(--h-shadow), inset 0 0 10px var(--h-shadow);
+    transition: all 0.3s ease;
+}
+
+.fortune-stage .avatar-img {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
+    position: relative;
+    z-index: 1;
+    /* preflight 把 img 改成 block/middle，原版是 UA 默认 inline/baseline，
+       图像在 80×80 框内的落位差半像素、边环发白，拉回默认 */
+    display: inline;
+    vertical-align: baseline;
+}
+
+.fortune-stage .glass-card {
+    background: rgba(255, 255, 255, 0.08);
+    /* 只写标准属性：写成标准+前缀成对会被构建压缩器删掉标准侧，
+       运行时不认 -webkit- 别名，磨砂整体失效（原版卡面透明事故的根因） */
+    backdrop-filter: blur(25px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    box-shadow: inset 0 0 15px rgba(255, 255, 255, 0.05), 0 8px 24px rgba(0, 0, 0, 0.2);
+    color: rgba(255, 255, 255, 0.95);
+    padding: 14px 18px;
+}
+
+.fortune-stage .exp-bar-container {
+    position: relative;
+    width: 100%;
+    height: 32px;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+}
+
+.fortune-stage .bar-old {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--exp-old-width, 0%);
+    display: var(--exp-old-display, none);
+    background: var(--h-color);
+    opacity: 0.85;
+    z-index: 2;
+    filter: blur(4px);
+    box-shadow: 0 0 15px var(--h-color), 0 0 25px var(--h-shadow);
+}
+
+.fortune-stage .bar-new {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--exp-old-width, 0%);
+    width: var(--exp-new-width, 0%);
+    display: var(--exp-new-display, none);
+    background: var(--h-color);
+    opacity: 0.55;
+    z-index: 3;
+    filter: blur(6px);
+    box-shadow: 0 0 20px var(--h-color), 0 0 35px var(--h-shadow);
+    overflow: hidden;
+}
+
+.fortune-stage .bar-new::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg,
+            transparent 0%,
+            rgba(255, 255, 255, 0.45) 50%,
+            transparent 100%);
+    background-size: 200% 100%;
+    animation: fc-bar-marquee 2.5s linear infinite;
+    pointer-events: none;
+}
+
+@keyframes fc-bar-marquee {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+.fortune-stage .bar-empty {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--exp-total-width, 0%);
+    right: 0;
+    background: rgba(255, 255, 255, 0.04);
+    z-index: 1;
+}
+
+.fortune-stage .bar-content-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 15px;
+    text-shadow: 0 0 8px rgba(0, 0, 0, 0.8);
+}
+
+/* ================= 背景图源层与暗色压暗蒙版 ================= */
+.fortune-stage .card-bg {
+    position: absolute;
+    top: -50px;
+    left: -80px;
+    width: calc(100% + 160px);
+    height: calc(100% + 100px);
+    /* 压暗 tint 与壁纸同层绘制（gradient 在上、图在下）。原版是独立 overlay 兄弟层，
+       但磨砂(backdrop-filter)重栅格化时会和底层图层组踩不同步，闪出一条缺压暗的
+       更亮横带（0.35 这个生效值即原版 overlay 的值，详见原版 card.css 0.42 之辨） */
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: cover;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.5;
+    transition: transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
+        opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95);
+    will-change: transform, opacity;
+}
+
+.fortune-stage .card-wrap:hover .card-bg {
+    opacity: 0.85;
+    transition: transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
+        opacity 5s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* 压暗已并入 .card-bg 的背景层（gradient+url 同层绘制），独立 overlay 节点已移除 */
+
+/* ================= 头部、数据板与文字排版 ================= */
+.fortune-stage .header {
+    display: flex;
+    align-items: center;
+}
+
+.fortune-stage .header-info-bar {
+    background: rgba(255, 255, 255, 0.1);
+    /* 同 .glass-card：只留标准属性，防止压缩器剥标准侧 */
+    backdrop-filter: blur(10px);
+    padding: 6px 22px 9px 22px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    display: flex;
+    align-items: baseline;
+    gap: 15px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+}
+
+.fortune-stage .greeting {
+    font-size: 26px;
+    font-weight: bold;
+    line-height: 1.15;
+    transform: translateY(-2px);
+    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
+}
+
+.fortune-stage .date-info {
+    font-size: 15px;
+    opacity: 0.8;
+    font-weight: 300;
+    line-height: 1.15;
+    transform: translateY(-2px);
+}
+
+.fortune-stage .center-stats {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 25px;
+    margin-top: auto;
+    margin-bottom: 16px;
+}
+
+.fortune-stage .sign-title {
+    font-size: 28px;
+    font-weight: bold;
+    margin-bottom: 4px;
+    color: #86efac;
+    text-shadow: 0 0 15px rgba(74, 222, 128, 0.4);
+}
+
+.fortune-stage .card:not(.is-signed-in) .sign-title {
+    color: rgba(255, 255, 255, 0.85);
+    text-shadow: none;
+}
+
+.fortune-stage .sign-sub {
+    font-size: 15px;
+    color: rgba(255, 255, 255, 0.7);
+}
+
+.fortune-stage .sign-exp-hint {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.55);
+    margin-top: 6px;
+    line-height: 1.4;
+}
+
+.fortune-stage .asset-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    white-space: nowrap;
+}
+
+.fortune-stage .asset-line:last-child { margin-bottom: 0; }
+
+.fortune-stage .asset-label {
+    color: rgba(255, 255, 255, 0.75);
+    font-size: 17px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.fortune-stage .asset-content {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.fortune-stage .asset-val {
+    font-weight: bold;
+    font-family: Consolas, monospace;
+    letter-spacing: 1px;
+    font-size: 19px;
+}
+
+.fortune-stage .footer-area {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.fortune-stage .level-luck-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    padding: 0 5px;
+    margin-bottom: 2px;
+    white-space: nowrap;
+}
+
+.fortune-stage .info-text {
+    font-size: 18px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.85);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+    white-space: nowrap;
+}
+
+.fortune-stage .user-title {
+    font-size: 0.9em;
+    font-weight: bold;
+    color: rgba(255, 255, 255, 0.7);
+}
+
+.fortune-stage .hitokoto-inline {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.95);
+    letter-spacing: 1px;
+    white-space: nowrap;
+}
+
+.fortune-stage .exp-num-right {
+    position: absolute;
+    right: 15px;
+    font-size: 13px;
+    font-family: Consolas, monospace;
+    color: rgba(255, 255, 255, 0.9);
+    font-weight: bold;
+}
+
+.fortune-stage .copyright {
+    text-align: center;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.35);
+    margin-top: 2px;
+}
+
+/* 未签待机：整面卡可点（毛玻璃层本身是点击区），中央一行轻触提示 */
+.fortune-stage .sign-text {
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 15px;
+    letter-spacing: 0.3em;
+    text-indent: 0.3em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+    white-space: nowrap;
+}
+
+/* 退出登录：角落里的安静出口 */
+.fortune-logout {
+    position: fixed;
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: 2;
+    color: rgba(255, 255, 255, 0.4);
+    cursor: pointer;
+    background: none;
+    border: 0;
+    padding: 6px 8px;
+    font-size: 12px;
+    letter-spacing: 0.2em;
+    transition: color 0.25s ease;
+}
+
+.fortune-logout:hover { color: rgba(255, 255, 255, 0.85); }
+
+/* ================= 布局引擎随动：内容缩放与面板形变 ================= */
+.fortune-stage .card.content-scaled .card-content {
+    width: var(--content-width, max(790px, 100%)) !important;
+    height: var(--content-height, max(474px, 100%)) !important;
+    padding-top: var(--content-top-padding, 30px);
+    flex-shrink: 0 !important;
+    transform: scale(var(--content-scale, 1)) !important;
+    margin: 0 !important;
+    pointer-events: auto;
+}
+
+.fortune-stage .card.content-scaled .greeting { font-size: calc(26px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .date-info { font-size: calc(15px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .sign-title { font-size: calc(28px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .sign-sub { font-size: calc(15px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .sign-exp-hint { font-size: calc(13px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .asset-label { font-size: calc(17px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .asset-val { font-size: calc(19px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .info-text { font-size: calc(18px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .hitokoto-inline,
+.fortune-stage .card.content-scaled .exp-num-right { font-size: calc(13px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .copyright { font-size: calc(11px * var(--card-type-scale, 1)); }
+
+.fortune-stage .card.content-scaled .center-stats { --card-type-scale: var(--panel-type-scale, 1); }
+
+.fortune-stage .card.content-scaled .header-info-bar {
+    padding: calc(6px * var(--card-type-scale, 1)) calc(22px * var(--card-type-scale, 1))
+        calc(9px * var(--card-type-scale, 1));
+    gap: calc(15px * var(--card-type-scale, 1));
+}
+
+.fortune-stage .card.content-scaled .exp-bar-container { height: calc(32px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .bar-content-layer { padding: 0 calc(15px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .exp-num-right { right: calc(15px * var(--card-type-scale, 1)); }
+.fortune-stage .card.content-scaled .footer-area { gap: calc(4px * var(--card-type-scale, 1)); }
+
+.fortune-stage .card.content-reflow .header { flex-shrink: 0; }
+.fortune-stage .card.content-reflow .avatar-wrapper { flex-shrink: 0; }
+.fortune-stage .card.content-reflow .header-info-bar { min-width: 0; }
+.fortune-stage .card.content-reflow .greeting {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.fortune-stage .card.content-reflow .date-info { flex-shrink: 0; white-space: nowrap; }
+
+.fortune-stage .card.content-reflow .center-stats {
+    position: relative;
+    display: block;
+    flex-shrink: 0;
+    height: var(--stats-height);
+}
+
+.fortune-stage .card.content-reflow .center-stats > .glass-card {
+    position: absolute;
+    box-sizing: border-box;
+    height: var(--stats-panel-height);
+    top: 0;
+    left: 0;
+    width: var(--stats-first-width);
+}
+
+.fortune-stage .card.content-reflow .center-stats > .glass-card + .glass-card {
+    top: var(--stats-second-top);
+    left: var(--stats-second-left);
+    width: var(--stats-second-width);
+}
+
+.fortune-stage .card.content-reflow .asset-content { min-width: 0; }
+.fortune-stage .card.content-reflow .asset-val { overflow: hidden; text-overflow: ellipsis; }
+.fortune-stage .card.content-reflow .asset-line { column-gap: 12px; }
+.fortune-stage .card.content-reflow .footer-area { flex-shrink: 0; }
+.fortune-stage .card.content-reflow .level-luck-row > .info-text:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fortune-stage .card.content-reflow .luck-info { flex-shrink: 0; margin-left: 12px; }
+.fortune-stage .card.content-reflow .hitokoto-inline {
+    max-width: calc(100% - var(--exp-label-space));
+    overflow: hidden;
+    text-overflow: ellipsis;
+}

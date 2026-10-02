@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tower_http::catch_panic::CatchPanicLayer;
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://images.unsplash.com; connect-src 'self' https://images.unsplash.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net; connect-src 'self' https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -81,6 +81,46 @@ async fn login_page(State(state): State<AppState>, request: Request) -> Response
     .await
 }
 
+/// 卡片页：与会话绑定。未登录不伺服页面本体，直接 302 回登录页——
+/// 卡片页 HTML 不跨过会话门槛（登录后的视图切换由 SPA 完成，不走这里）。
+async fn card_page(State(state): State<AppState>, request: Request) -> Response {
+    let Some(site) = request.extensions().get::<site::Site>().cloned() else {
+        return errors::internal_error().into_response();
+    };
+    let authorized = match site::cookie_value(&request, &site.cookie) {
+        Some(token) => {
+            let store = state.store.clone();
+            match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+                Ok(Ok(Some(_))) => true,
+                Ok(Ok(None)) | Ok(Err(crate::storage::StoreError::Domain(_))) => false,
+                Ok(Err(error)) => return errors::ApiError::from(error).into_response(),
+                Err(_) => return errors::internal_error().into_response(),
+            }
+        }
+        None => false,
+    };
+    if !authorized {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::FOUND;
+        response
+            .headers_mut()
+            .insert(header::LOCATION, HeaderValue::from_static("/login"));
+        return response;
+    }
+    let if_none_match = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    assets::serve_public(
+        &state,
+        "login.html",
+        "text/html; charset=utf-8",
+        if_none_match.as_deref(),
+    )
+    .await
+}
+
 macro_rules! asset_handler {
     ($name:ident, $file:literal, $media:literal) => {
         async fn $name(State(state): State<AppState>, request: Request) -> Response {
@@ -122,6 +162,22 @@ asset_handler!(
 );
 asset_handler!(comet_day_image, "comet-day.webp", "image/webp");
 asset_handler!(comet_night_image, "comet-night.webp", "image/webp");
+asset_handler!(card_avatar_image, "card-avatar.png", "image/png");
+asset_handler!(
+    card_corpus_data,
+    "card-data/corpus.json",
+    "application/json"
+);
+asset_handler!(
+    card_events_data,
+    "card-data/events.json",
+    "application/json"
+);
+asset_handler!(
+    card_settings_data,
+    "card-data/settings.json",
+    "application/json"
+);
 
 async fn not_found() -> errors::ApiError {
     errors::ApiError::new("页面或接口不存在", 404, "not_found")
@@ -181,6 +237,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/", get(index).fallback(method_not_allowed))
         .route("/login", get(login_page).fallback(method_not_allowed))
         .route("/login/", get(login_page).fallback(method_not_allowed))
+        .route("/card", get(card_page).fallback(method_not_allowed))
+        .route("/card/", get(card_page).fallback(method_not_allowed))
         .route(
             "/assets/login-background.css",
             get(login_background_style).fallback(method_not_allowed),
@@ -212,6 +270,22 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/assets/comet-night.webp",
             get(comet_night_image).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/card-avatar.png",
+            get(card_avatar_image).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/card-data/corpus.json",
+            get(card_corpus_data).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/card-data/events.json",
+            get(card_events_data).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/card-data/settings.json",
+            get(card_settings_data).fallback(method_not_allowed),
         )
         .route(
             "/api/auth/email-code",

@@ -6,9 +6,14 @@ import { TianTingWordmark } from "./tian-ting-wordmark";
 const dayImage = "/assets/comet-day.webp";
 const nightImage = "/assets/comet-night.webp";
 
-export default function CometCardDemo({ theme }: { theme: "day" | "night" }) {
+export default function CometCardDemo({ theme, onAuthenticated }: { theme: "day" | "night"; onAuthenticated?: () => void }) {
   const day = theme === "day";
   const auth = useAuthForm();
+
+  // 登录或注册成功（会话已建立）即通知外层切换到卡片页
+  useEffect(() => {
+    if (auth.authenticated) onAuthenticated?.();
+  }, [auth.authenticated, onAuthenticated]);
 
   const [dayLoaded, setDayLoaded] = useState(false);
   const [nightLoaded, setNightLoaded] = useState(false);

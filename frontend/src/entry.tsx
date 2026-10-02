@@ -1,35 +1,95 @@
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import CometCardDemo from './components/comet-card-demo';
+import FortuneCardPage from './components/fortune-card';
 import { CardEntrance } from './components/card-entrance';
 import { CenteredCard } from './components/centered-card';
 
-// 进场仪式：遮罩先于卡片挂载立起，页面资源就绪后消散（5 秒兜底防资源挂起困住画面）。
-// diagnostic=static 是无遮罩的取材模式，不放动画。
-type LoadingOverlayApi = {
-  play: (options?: { minShow?: number }) => { dissolve: (onDone?: () => void) => void };
-};
-const overlayApi = (window as unknown as { LoadingOverlay?: LoadingOverlayApi }).LoadingOverlay;
+type OverlayHandle = ReturnType<NonNullable<Window['LoadingOverlay']>['play']>;
+
+// 进场仪式：遮罩先于一切立起（diagnostic=static 取材模式除外）。
+// 开演期间并行做开机判定（/api/auth/me），视图落定后由对应页面接管遮罩的消散时机。
+const diagnosticStatic = new URLSearchParams(location.search).get('diagnostic') === 'static';
+const bootOverlay: OverlayHandle | null = window.LoadingOverlay && !diagnosticStatic ? window.LoadingOverlay.play() : null;
 
 const main = document.querySelector<HTMLElement>('.login-main');
 const container = document.getElementById('login-card');
-const diagnosticStatic = new URLSearchParams(location.search).get('diagnostic') === 'static';
 
 document.addEventListener('contextmenu', event => event.preventDefault());
 document.addEventListener('dragstart', event => {
   if (event.target instanceof Element && event.target.closest('img')) event.preventDefault();
 });
 
-let overlayHandle: ReturnType<NonNullable<typeof overlayApi>['play']> | null = null;
-if (overlayApi && !diagnosticStatic) {
-  overlayHandle = overlayApi.play();
-  const settle = () => overlayHandle?.dissolve();
-  if (document.readyState === 'complete') settle();
-  else window.addEventListener('load', settle, { once: true });
-  setTimeout(settle, 5000);
+type View = 'login' | 'card';
+
+function App() {
+  const [view, setView] = useState<View | null>(null);
+  // 遮罩句柄跨渲染传递：登录页挂载即消散；卡片页接管到数据就绪
+  const overlayRef = useRef<OverlayHandle | null>(bootOverlay);
+
+  useEffect(() => {
+    fetch('/api/auth/me', { credentials: 'same-origin', signal: AbortSignal.timeout(10000) })
+      .then(response => {
+        if (response.ok) {
+          history.replaceState(null, '', '/card');
+          setView('card');
+        } else {
+          history.replaceState(null, '', '/login');
+          setView('login');
+        }
+      })
+      .catch(() => {
+        history.replaceState(null, '', '/login');
+        setView('login');
+      });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setView(location.pathname === '/card' ? 'card' : 'login');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // 登录视图挂载即放行：本页无数据门控，遮罩自己管最短驻留
+  useEffect(() => {
+    if (view === 'login') overlayRef.current?.dissolve();
+  }, [view]);
+
+  const goCard = () => {
+    history.pushState(null, '', '/card');
+    setView('card');
+  };
+
+  const goLogin = () => {
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(10000),
+    })
+      .catch(() => {})
+      .finally(() => {
+        history.pushState(null, '', '/login');
+        setView('login');
+      });
+  };
+
+  if (view === null) return null;
+  if (view === 'card') {
+    return <FortuneCardPage bootOverlay={overlayRef.current} onLogout={goLogin} />;
+  }
+  return (
+    <CenteredCard>
+      <CardEntrance>
+        {theme => <CometCardDemo theme={theme} onAuthenticated={goCard} />}
+      </CardEntrance>
+    </CenteredCard>
+  );
 }
 
 if (diagnosticStatic) {
   if (main) main.hidden = true;
 } else if (container) {
-  createRoot(container).render(<CenteredCard><CardEntrance>{theme => <CometCardDemo theme={theme} />}</CardEntrance></CenteredCard>);
+  createRoot(container).render(<App />);
 }

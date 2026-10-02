@@ -50,8 +50,9 @@
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
-  // 消散公共实现：转场完毕移除节点并回调；transitionend 失灵有超时兜底
-  function dissolveElement(el, onDone) {
+  // 消散公共实现：转场开始即回调 onStart（页面借此同步舞台登场），
+  // 转场完毕移除节点并回调 onDone；transitionend 失灵有超时兜底
+  function dissolveElement(el, onDone, onStart) {
     let settled = false;
     const finish = () => {
       if (settled) return;
@@ -61,6 +62,7 @@
     };
     requestAnimationFrame(() => {
       el.classList.add(reducedMotion() ? 'loading-fade' : 'loading-disintegrate');
+      if (typeof onStart === 'function') onStart();
       el.addEventListener('transitionend', finish, { once: true });
       setTimeout(finish, 1600);
     });
@@ -68,10 +70,11 @@
 
   let activeOverlay = null;
 
-  /// 开演：全屏磨砂遮罩 + 骨牌。返回 { dissolve, element }。
-  /// options: { theme: 'day'|'night', background: CSS色, minShow: 毫秒 }
+  /// 开演：全屏遮罩 + 骨牌。返回 { dissolve, element }。
+  /// options: { theme: 'day'|'night', background: CSS色, minShow: 毫秒,
+  ///            force: 存活遮罩也让位重开一场（卡页仪式覆盖登录场开场用） }
   function play(options = {}) {
-    if (activeOverlay && activeOverlay.element.isConnected) return activeOverlay;
+    if (!options.force && activeOverlay && activeOverlay.element.isConnected) return activeOverlay;
     ensureStyles();
     const theme = options.theme || detectTheme();
     const element = document.createElement('div');
@@ -93,11 +96,11 @@
     const started = performance.now();
     const handle = {
       element,
-      dissolve(onDone) {
+      dissolve(onDone, onStart) {
         activeOverlay = null;
         const elapsed = performance.now() - started;
         const wait = Math.max(0, (options.minShow ?? MIN_SHOW_MS) - elapsed);
-        setTimeout(() => dissolveElement(element, onDone), wait);
+        setTimeout(() => dissolveElement(element, onDone, onStart), wait);
       },
     };
     activeOverlay = handle;
