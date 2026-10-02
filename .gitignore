@@ -1,0 +1,19 @@
+# Rust 构建产物
+/target/
+
+# 运行时数据：用户库、验证码、密钥派生文件不进仓库
+/data/
+
+# 日志
+/logs/
+*.log
+
+# 邮件凭证配置（正本在 %LOCALAPPDATA%\TianTing\secrets\，防御性排除任何误拷贝）
+gmail.json
+*secret*
+
+# 环境变量文件
+.env
+
+# Windows 目录元数据
+desktop.ini

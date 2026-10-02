@@ -1,0 +1,253 @@
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  overflow: hidden;
+}
+
+html {
+  --star-background: #222;
+  --star-dot-color: #666;
+  --star-night-opacity: 1;
+  background: linear-gradient(110deg, #333 0.6%, #222);
+  background-size: 1920px 1080px;
+  background-repeat: no-repeat;
+  background-color: #222;
+  transition: background-color 1.2s linear;
+}
+
+html[data-theme="day"] {
+  --star-background: #F8F4ED;
+  --star-dot-color: rgb(184, 176, 165);
+  --star-night-opacity: 0;
+  background: #F8F4ED;
+}
+
+body {
+  min-height: 100vh;
+  background: transparent;
+  isolation: isolate;
+}
+
+.login-background {
+  --star-step: 24px;
+  --star-drift-speed: 6;
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: var(--star-background);
+}
+
+.login-background::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, #333 0.6%, #222);
+  opacity: var(--star-night-opacity);
+}
+
+.login-background[data-ready] {
+  transition: background-color 1.2s linear;
+}
+
+.login-background[data-ready]::before {
+  transition: opacity 1.2s linear;
+}
+
+.star-grid {
+  position: absolute;
+  pointer-events: none;
+}
+
+.theme-toggle {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1c1c1e;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.theme-toggle:not([data-theme]) {
+  visibility: hidden;
+}
+
+.theme-toggle[data-theme="night"] {
+  color: #fff;
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 50%;
+}
+
+.theme-toggle .theme-icon {
+  display: none;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.theme-toggle[data-variant="odd"] .theme-icon--odd,
+.theme-toggle[data-variant="even"] .theme-icon--even {
+  display: block;
+}
+
+.theme-toggle .icon-sun-moon,
+.theme-toggle .sun-rays {
+  transform-box: view-box;
+  transform-origin: 16px 16px;
+}
+
+.theme-toggle .icon-sun-moon {
+  transform: scale(0.575);
+}
+
+.theme-toggle .sun-rays {
+  transform: rotate(0deg);
+  opacity: 1;
+}
+
+.theme-toggle .theme-cutout {
+  transform-box: view-box;
+  transform-origin: 24px 12px;
+  transform: translateX(20px) scale(0.2);
+}
+
+.theme-toggle[data-theme="night"] .icon-sun-moon {
+  transform: scale(1);
+}
+
+.theme-toggle[data-theme="night"] .sun-rays {
+  transform: rotate(-45deg);
+  opacity: 0;
+}
+
+.theme-toggle[data-theme="night"] .theme-cutout {
+  transform: translateX(0) scale(1);
+}
+
+.theme-toggle[data-ready] {
+  transition: color 0.4s;
+}
+
+.theme-toggle[data-ready] .icon-sun-moon {
+  transition: transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.6);
+}
+
+.theme-toggle[data-ready] .sun-rays {
+  transition: transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.6), opacity 0.4s;
+}
+
+.theme-toggle[data-ready] .theme-cutout {
+  transition: transform 0.4s;
+}
+
+.theme-toggle[data-ready][data-theme="night"] .icon-sun-moon,
+.theme-toggle[data-ready][data-theme="night"] .sun-rays {
+  transition: transform 0.4s ease, opacity 0.4s;
+}
+
+.theme-toggle[data-ready][data-theme="night"] .theme-cutout {
+  transition-delay: 0.12s;
+}
+
+.theme-toggle .theme-icon--even,
+.theme-toggle .theme-even-core,
+.theme-toggle .theme-even-ray {
+  transform-box: view-box;
+  transform-origin: center;
+}
+
+.theme-toggle .theme-icon--even {
+  transform: rotate(40deg);
+}
+
+.theme-toggle .theme-even-core {
+  transform: scale(1);
+}
+
+.theme-toggle .theme-even-cutout {
+  transform: translate(0, 0);
+}
+
+.theme-toggle .theme-even-ray {
+  transform: scale(0);
+  --ray-delay: 0s;
+}
+
+.theme-toggle .theme-even-ray:nth-child(2) {
+  --ray-delay: 0.05s;
+}
+
+.theme-toggle .theme-even-ray:nth-child(3) {
+  --ray-delay: 0.1s;
+}
+
+.theme-toggle .theme-even-ray:nth-child(4) {
+  --ray-delay: 0.17s;
+}
+
+.theme-toggle .theme-even-ray:nth-child(5) {
+  --ray-delay: 0.25s;
+}
+
+.theme-toggle .theme-even-ray:nth-child(6) {
+  --ray-delay: 0.29s;
+}
+
+.theme-toggle[data-theme="day"] .theme-icon--even {
+  transform: rotate(90deg);
+}
+
+.theme-toggle[data-theme="day"] .theme-even-core {
+  transform: scale(0.55);
+}
+
+.theme-toggle[data-theme="day"] .theme-even-cutout {
+  transform: translate(16px, -3px);
+}
+
+.theme-toggle[data-theme="day"] .theme-even-ray {
+  transform: scale(1);
+}
+
+.theme-toggle[data-ready] .theme-icon--even,
+.theme-toggle[data-ready] .theme-even-core,
+.theme-toggle[data-ready] .theme-even-ray {
+  transition: transform 0.4s ease;
+}
+
+.theme-toggle[data-ready] .theme-even-cutout {
+  transition: transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.theme-toggle[data-ready][data-theme="day"] .theme-even-ray {
+  transition-delay: var(--ray-delay);
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .login-background,
+  .login-background::before,
+  .theme-toggle[data-ready],
+  .theme-toggle[data-ready] * {
+    transition: none !important;
+  }
+}
