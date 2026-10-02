@@ -130,7 +130,7 @@ fn wrong_code_counts_attempts_then_expires() {
 fn resending_code_invalidates_the_old_one() {
     let (store, dir) = store();
     let (_first, first_code) = issue(&store, "12345678@qq.com");
-    // 与 Python 版一致：同一邮箱 60 秒内只能发一次；回拨事件时间后再发第二码
+    // 同一邮箱 60 秒内只能发一次；回拨事件时间后再发第二码
     rusqlite_warp(&dir.path().join("test.sqlite3"))
         .execute("UPDATE email_send_events SET created_at = created_at - 120", [])
         .expect("rewind send events");

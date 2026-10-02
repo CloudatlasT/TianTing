@@ -1,5 +1,5 @@
 //! 领域错误：每个变体对应一条对外契约（状态码、错误码、文案）。
-//! 文案与错误码是 API 契约的一部分，与 avum 的 Python 版逐字对齐，不得改动。
+//! 文案与错误码是 API 契约的一部分，不得改动。
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

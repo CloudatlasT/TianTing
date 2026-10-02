@@ -1,5 +1,5 @@
 //! Windows DPAPI（crypt32.dll）最小 FFI：把应用密码加密为绑定当前系统用户的密文。
-//! 与 Python 版 `mail_delivery.dpapi_protect/unprotect` 的语义一致。
+//! Windows DPAPI 加解密（crypt32 最小 FFI）。
 
 use base64::Engine;
 

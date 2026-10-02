@@ -1,5 +1,4 @@
 //! JSON 请求体校验：来源、媒体类型、长度上限、超时、形状。
-//! 全部规则与 avum 的 Python 版逐条对应。
 
 use crate::http::errors::ApiError;
 use axum::extract::Request;

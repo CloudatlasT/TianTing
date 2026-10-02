@@ -34,7 +34,7 @@ const DAY: f64 = 86400.0;
 pub enum StoreError {
     /// 领域规则失败（校验、重复、验证码、额度），携带对外契约。
     Domain(IdentityFailure),
-    /// 存储层故障。与 avum 的 Python 版一致：向上一层表现为 500 internal_error。
+    /// 存储层故障。向上一层表现为 500 internal_error。
     Storage(rusqlite::Error),
 }
 
@@ -97,7 +97,7 @@ pub struct IdentityStore {
     verification_key: Vec<u8>,
 }
 
-/// 额度规则的统计维度；与 Python 版的五条二元组一一对应。
+/// 额度规则的统计维度（五条二元组）。
 enum QuotaScope {
     Email(String),
     Source(Vec<u8>),
@@ -524,7 +524,7 @@ impl IdentityStore {
                 token,
             });
         }
-        // 与 identity.py 相同：验证码失败的尝试计数需要随事务提交后再抛错。
+        // 验证码失败的尝试计数需要随事务提交后再抛错。
         let failure = verification.unwrap_err();
         transaction.commit().map_err(storage_failure)?;
         Err(failure.into())
@@ -537,7 +537,7 @@ impl IdentityStore {
     ) -> Result<AuthSuccess, StoreError> {
         let Some(identifier) = crate::domain::validation::normalize_identifier(username_value)
         else {
-            // 与 Python 一致：登录时用户名不是字符串 → invalid_username（400）
+            // 登录时用户名不是字符串 → invalid_username（400）
             return Err(IdentityFailure::UsernameMissing.into());
         };
         let password_bytes = validate_password(password_value)?;

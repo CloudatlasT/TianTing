@@ -12,6 +12,9 @@
 gmail.json
 *secret*
 
+# 前端依赖
+node_modules/
+
 # 环境变量文件
 .env
 

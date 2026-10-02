@@ -1,5 +1,5 @@
 //! 静态资源伺服：白名单路径、媒体类型、ETag/Last-Modified 与 304。
-//! 整站仍发送 `Cache-Control: no-store`（与 Python 版契约一致），
+//! 整站发送 `Cache-Control: no-store`，
 //! ETag 只为条件请求（If-None-Match）服务。
 
 use crate::http::errors::ApiError;

@@ -1,5 +1,5 @@
 //! TianTing 发信配置工具：保存 Gmail 应用专用密码（Windows 上默认 DPAPI 加密）。
-//! 对应 avum 的 gmail_setup.py：
+//! 发信凭证配置写入：
 //!   tianting-setup --sender you@gmail.com --app-password "xxxxxxxxxxxxxxxx" [--plain] [--verify]
 
 use tianting::mail::{config_path, SMTP_HOST, SMTP_PORT};

@@ -1,5 +1,5 @@
 //! 业务端点：注册、登录、验证码、会话查询、退出。
-//! 并发槽位与旧会话撤销的顺序与 avum 的 Python 版一致。
+//! 并发槽位与旧会话撤销的顺序固定。
 
 use crate::domain::model::AuthSuccess;
 use crate::http::errors::{internal_error, ApiError};

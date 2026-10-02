@@ -1,4 +1,4 @@
-//! 对外可见的领域模型，JSON 形状与 avum 的 Python 版一致。
+//! 对外可见的领域模型。JSON 形状即 API 契约。
 
 use serde_json::json;
 

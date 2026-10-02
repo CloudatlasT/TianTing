@@ -7,7 +7,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
-/// 与 avum 的 identity.py 相同的 scrypt 参数：n=2^15、r=8、p=3、dklen=64。
+/// scrypt 参数：n=2^15、r=8、p=3、dklen=64。
 const SCRYPT_LOG_N: u8 = 15;
 const SCRYPT_R: u32 = 8;
 const SCRYPT_P: u32 = 3;
