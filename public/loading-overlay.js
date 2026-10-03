@@ -26,6 +26,7 @@
   const DAY_END = 18 * 60;
   const THEME_BG = { day: 'rgba(248, 244, 237, 0.6)', night: 'rgba(34, 34, 34, 0.6)' };
   const THEME_TINT = { day: 'rgba(255,255,255,0.14)', night: 'rgba(0,0,0,0.22)' };
+  const THEME_SOLID = { day: '#F8F4ED', night: '#222222' };
 
   let stylesChecked = false;
 
@@ -91,7 +92,8 @@
       stage.appendChild(bar);
     }
     element.appendChild(stage);
-    document.body.appendChild(element);
+    // head 期自演时 body 还没解析——挂到文档根上，遮罩照常 fixed 全屏
+    (document.body ?? document.documentElement).appendChild(element);
 
     const started = performance.now();
     const handle = {
@@ -141,4 +143,20 @@
   }
 
   window.LoadingOverlay = { play, veil };
+
+  // 进场遮罩必须抢在首帧之前立起：本脚本是 head 阻塞脚本，页面 bundle 是 defer——
+  // defer 不阻塞首帧，等 bundle 来 play()，首帧与遮罩之间必有真空，刷新时就是那一下闪。
+  // 凡以 <script data-autoplay> 引入，就地开演：此刻 body 尚未解析，遮罩直接成为
+  // 首帧的一部分；底色取 html 的实底（与布景同源）。页面 bundle 接管同一场
+  // （play 幂等返回存活遮罩），只负责消散时机。
+  if (document.currentScript?.hasAttribute('data-autoplay')
+    && new URLSearchParams(location.search).get('diagnostic') !== 'static') {
+    const theme = document.documentElement.dataset.theme || detectTheme();
+    let solid = null;
+    try {
+      const color = getComputedStyle(document.documentElement).backgroundColor;
+      if (color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)') solid = color;
+    } catch { /* 计算值取不到就用主题实底 */ }
+    play({ theme, background: solid || THEME_SOLID[theme] || THEME_SOLID.night });
+  }
 })();

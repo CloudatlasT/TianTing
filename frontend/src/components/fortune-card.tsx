@@ -16,6 +16,7 @@ import {
   getLocalHitokoto,
   loadCardDataFiles,
   normalizeCardData,
+  postCheckin,
   type CardDataFiles,
   type CardSnapshot,
 } from '../fortune-logic';
@@ -26,8 +27,6 @@ const CONTENT_BASE_WIDTH = 790;
 const CONTENT_BASE_HEIGHT = 474;
 const CONTENT_TALL_RATIO = 1.3333;
 const PANEL_MORPH_DURATION = 1200;
-const SIZE_LOCK_DATE_KEY = 'tianting_card_lock_date';
-const SIZE_LOCK_SIZE_KEY = 'tianting_card_lock_size';
 
 type OverlayHandle = {
   element: HTMLElement;
@@ -48,8 +47,9 @@ declare global {
 const EMPTY_SNAPSHOT = normalizeCardData({});
 
 // 开场遮罩底色随登录布景当刻主题：html[data-theme] 由 login-background.js
-// 头部脚本定死，取 .login-background 的解析底色（昼 #F8F4ED / 夜 #222），
-// 遮罩消散即无缝落回布景。
+// 头部脚本定死，取 .login-background 的解析底色（昼 #F8F4ED / 夜 #222）。
+// 必须是这枚实底——模块默认的半透明主题色叠在布景壁纸上会透出照片，
+// 整屏发白发灰；实底才是干净的色面 + 骨牌
 const pageVeilColor = () => {
   const bg = document.querySelector('.login-background');
   return bg ? getComputedStyle(bg).backgroundColor : '#222';
@@ -68,19 +68,26 @@ const DORMANT_IDLE_MS = 5 * 60 * 1000;
 // 底层先铺一遍清晰 cover 兜底，模糊层越界不透底。
 const bakeFrost = (img: HTMLImageElement): string | null => {
   try {
-    const W = 1400;
+    // 按蒙版显示分辨率烘焙：固定 1400px 在大窗口/高 DPR 下被拉大显示，磨砂连同
+    // JPEG 块一起放大——糊上叠脏。分辨率系数 k 同比放大模糊半径与外边距，观感
+    // 与 1400 基准一致；图源小于需求时不放大
+    const card = document.querySelector('.card');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const need = card ? Math.round((card.offsetWidth + 160) * dpr) : 1400;
+    const W = Math.max(700, Math.min(need, img.naturalWidth || 1400));
+    const k = W / 1400;
     const H = Math.round(img.naturalHeight * (W / img.naturalWidth)) || 900;
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    const m = 70;
+    const m = Math.round(70 * k);
     ctx.filter = 'none';
     ctx.drawImage(img, -m, -m, W + m * 2, H + m * 2);
-    ctx.filter = 'blur(26px)';
+    ctx.filter = `blur(${(26 * k).toFixed(1)}px)`;
     ctx.drawImage(img, -m, -m, W + m * 2, H + m * 2);
-    return canvas.toDataURL('image/jpeg', 0.9);
+    return canvas.toDataURL('image/jpeg', 0.95);
   } catch {
     return null;
   }
@@ -128,7 +135,6 @@ export default function FortuneCardPage({
   const stageRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const bgRef = useRef<HTMLDivElement>(null);
-  const lockSizeRef = useRef<(() => void) | null>(null);
   const signRef = useRef<() => void>(() => {});
   const veilRef = useRef<VeilHandle | null>(null);
   const veiledRef = useRef(false); // 待机期冻结 3D 倾斜：整面卡是点击区，不许在光标下飘
@@ -136,6 +142,8 @@ export default function FortuneCardPage({
   const signingRef = useRef(false); // 冬眠守卫：签到转场进行中不接管
   const wakeRef = useRef<() => void>(() => {});
   const frostUrlRef = useRef<string | null>(null); // 烘焙待机磨砂（loadWallpaper 产出）
+  const frostLayerRef = useRef<HTMLDivElement>(null); // 面板磨砂取景窗层（.card 内、card-bg 之上）
+  const frostSyncRef = useRef<(() => void) | null>(null); // 取景窗对位入口（布局引擎产出）
   const connectTiltSmoothlyRef = useRef<(() => void) | null>(null); // 揭开时以入场缓动接管 3D
   const catchUpRef = useRef<(() => void) | null>(null); // 揭开后的追位：把卡面对准当前指针（鼠标不动也追）
   const [stageVisible, setStageVisible] = useState(false);
@@ -156,8 +164,7 @@ export default function FortuneCardPage({
     const cardBg = bgRef.current;
     if (!cardWrap || !card) return;
 
-    // ================= 双固定尺寸管理与抽卡定格锁定状态机 =================
-    let isSizeLocked = false;
+    // ================= 双固定尺寸管理 =================
     let panelMorphProgress: number | null = null;
     let panelMorphTarget: number | null = null;
     let panelMorphFrame: number | null = null;
@@ -180,7 +187,11 @@ export default function FortuneCardPage({
         cardWrap.classList.add('morphing');
         cardWrap.classList.remove('size-wide', 'size-tall');
         cardWrap.classList.add(sizeClass);
-        setTimeout(() => cardWrap.classList.remove('morphing'), 800);
+        setTimeout(() => {
+          cardWrap.classList.remove('morphing');
+          snapCardToDevice(); // 形变后居中留白变了，重新对齐设备像素
+          syncFrostPanes(); // 形变落定按最终几何收位
+        }, 800);
       }
       setPanelLayoutTarget(sizeClass, animated);
     };
@@ -234,6 +245,7 @@ export default function FortuneCardPage({
       card.style.setProperty('--content-top-padding', `${30 + 10 * progress}px`);
       card.style.setProperty('--card-type-scale', `${typeScale}`);
       card.style.setProperty('--panel-type-scale', `${1 + 0.5 * Math.min(contentExpand, expand)}`);
+      syncFrostPanes(); // 缩放/形变全路径的对位钩子：面板几何随内容引擎变化，取景窗跟住
 
       if (progress === 0 && panelMorphProgress === 0) {
         card.classList.remove('content-reflow');
@@ -322,26 +334,73 @@ export default function FortuneCardPage({
     };
 
     const evaluateDeviceThreshold = () => {
-      if (isSizeLocked) return;
       const isWide = window.innerWidth >= SCREEN_THRESHOLD;
       const targetClass = isWide ? 'size-wide' : 'size-tall';
       if (!cardWrap.classList.contains(targetClass)) applyCardSize(targetClass, true);
     };
 
-    // 初始化卡片尺寸：若今日已定格则锁死，否则按初始视口设定
-    try {
-      const todayStr = new Date().toDateString();
-      if (localStorage.getItem(SIZE_LOCK_DATE_KEY) === todayStr) {
-        const savedSize = localStorage.getItem(SIZE_LOCK_SIZE_KEY);
-        if (savedSize === 'size-wide' || savedSize === 'size-tall') {
-          isSizeLocked = true;
-          applyCardSize(savedSize, false);
-        }
+    // ================= 设备像素对齐 =================
+    // card-wrap 的 perspective(800px) + preserve-3d 会关掉子树合成层的像素对齐：
+    // CSS 落点含任何小数（居中留白的 .5、DPR 换算产生的小数），整层就按分数原点
+    // 双线性重采样——壁纸全局发糊，DPR≠1 时几乎必中。relative 偏移把 wrap 与
+    // card-bg 推回整数设备像素，不动布局；卡内几何与取景窗随卡整体平移，无需重算。
+    // 卡在倾斜中时 rect 是投影包围盒，禁止此时取值；居中留白会随宽高过渡/字体
+    // 就绪微移，对齐后逐帧复核追到稳定为止
+    let snapChase = 0;
+    let cardBgLeft = -80;
+    let cardBgTop = -50;
+    const applySnap = (): boolean => {
+      const dpr = window.devicePixelRatio || 1;
+      let moved = false;
+      const wr = cardWrap.getBoundingClientRect();
+      if (wr.width || wr.height) {
+        // relative 偏移已含在当前 rect 里：布局基点 = rect − 已写入偏移（恒定），
+        // 修正量对基点求，才能一轮收敛而不是自我抵消
+        const curX = parseFloat(cardWrap.style.left) || 0;
+        const curY = parseFloat(cardWrap.style.top) || 0;
+        const baseX = wr.left - curX;
+        const baseY = wr.top - curY;
+        const dx = Math.round(baseX * dpr) / dpr - baseX;
+        const dy = Math.round(baseY * dpr) / dpr - baseY;
+        moved = dx !== curX || dy !== curY;
+        cardWrap.style.left = `${dx}px`;
+        cardWrap.style.top = `${dy}px`;
       }
-    } catch {
-      // localStorage 不可用时按视口实时判定
-    }
-    if (!isSizeLocked) evaluateDeviceThreshold();
+      if (cardBg) {
+        const br = cardBg.getBoundingClientRect();
+        // 背景基准 = wrap 落点 − 样式表偏移(−80/−50)；cardBgLeft/Top 记着当前
+        // 内联值，从当前 rect 反解基点（设备像素、恒定），对基点求整数修正
+        const baseDevX = br.left * dpr - (cardBgLeft + 80) * dpr;
+        const baseDevY = br.top * dpr - (cardBgTop + 50) * dpr;
+        const bx = -80 + (Math.round(baseDevX) - baseDevX) / dpr;
+        const by = -50 + (Math.round(baseDevY) - baseDevY) / dpr;
+        moved = moved || bx !== cardBgLeft || by !== cardBgTop;
+        cardBg.style.left = `${bx}px`;
+        cardBg.style.top = `${by}px`;
+        cardBgLeft = bx;
+        cardBgTop = by;
+      }
+      return moved;
+    };
+    const snapCardToDevice = () => {
+      if (cardWrap.classList.contains('tilt-tracking') || cardWrap.classList.contains('tilt-entering')) return;
+      snapChase = 0;
+      const chase = () => {
+        if (applySnap() && snapChase < 3) {
+          snapChase++;
+          requestAnimationFrame(chase);
+        }
+      };
+      chase();
+    };
+    const onWrapTransitionEnd = (e: TransitionEvent) => {
+      if (e.propertyName === 'width' || e.propertyName === 'height') snapCardToDevice();
+    };
+    cardWrap.addEventListener('transitionend', onWrapTransitionEnd);
+
+    // 初始化卡片尺寸：按初始视口设定（尺寸永远跟随窗口，签到不改——原版行为）
+    evaluateDeviceThreshold();
+    snapCardToDevice();
 
     card.classList.add('content-scaled');
     const contentSizeObserver = new ResizeObserver(([entry]) => updateCardContentScale(entry.contentRect));
@@ -358,18 +417,17 @@ export default function FortuneCardPage({
     let fontsCancelled = false;
     if (document.fonts) document.fonts.ready.then(() => { if (!fontsCancelled) refreshCardContentLayout(); });
 
-    window.addEventListener('resize', evaluateDeviceThreshold);
-
-    // 供签到动作调用的锁定接口：点击签到时定格当前尺寸，本日内永不改变
-    lockSizeRef.current = () => {
-      isSizeLocked = true;
-      const currentSize = cardWrap.classList.contains('size-wide') ? 'size-wide' : 'size-tall';
-      try {
-        localStorage.setItem(SIZE_LOCK_DATE_KEY, new Date().toDateString());
-        localStorage.setItem(SIZE_LOCK_SIZE_KEY, currentSize);
-      } catch {}
-      return currentSize;
+    const onWindowResize = () => {
+      evaluateDeviceThreshold();
+      snapCardToDevice();
     };
+    window.addEventListener('resize', onWindowResize);
+
+    // 旧版"签到定格当日尺寸"的遗留键，拆锁后清掉，免得死数据常驻
+    try {
+      localStorage.removeItem('tianting_card_lock_date');
+      localStorage.removeItem('tianting_card_lock_size');
+    } catch {}
 
     // ================= 3D 悬停透视与背景视差 =================
     let mouseX = 0;
@@ -377,6 +435,7 @@ export default function FortuneCardPage({
     let mouseLeaveDelay: ReturnType<typeof setTimeout> | null = null;
     let mouseIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let tiltEntryTimer: ReturnType<typeof setTimeout> | null = null;
+    let tiltFastTimer: ReturnType<typeof setTimeout> | null = null; // 追位软起手后补挂快档的短计时器
     let isTrackingOutside = false;
     let lastPointerX: number | null = null;
     let lastPointerY: number | null = null;
@@ -400,12 +459,20 @@ export default function FortuneCardPage({
 
       const rX = mousePX * 30;
       const rY = mousePY * -30;
+      // 变换串不挂 translateZ：800px 透视下任何非零 Z 都会把整卡投影成分数像素盒、
+      // 整层双线性重采样（壁纸发糊根因）；backdrop-filter 已弃，静止态降级无碍
       card.style.transform = `rotateY(${rX}deg) rotateX(${rY}deg)`;
 
       if (cardBg) {
-        const tX = mousePX * -160;
-        const tY = mousePY * -100;
+        // 视差量取整到 1px：非零小数位移会让背景层永远停在分数像素上重采样
+        // （发糊）。步进由 1s transform 过渡抹平，落定必在整数位；取景窗复制品
+        // 走同一取整量，对位不破
+        const tX = Math.round(mousePX * -160);
+        const tY = Math.round(mousePY * -100);
         cardBg.style.transform = `translateX(${tX}px) translateY(${tY}px)`;
+        // 取景窗内的背景复制品走同一视差量（合成器通道，见 syncFrostPanes 注释）
+        card.style.setProperty('--bg-parallax-x', `${tX}px`);
+        card.style.setProperty('--bg-parallax-y', `${tY}px`);
       }
     };
 
@@ -434,12 +501,129 @@ export default function FortuneCardPage({
       mouseLeaveDelay = null;
       if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
       tiltEntryTimer = null;
+      if (tiltFastTimer !== null) clearTimeout(tiltFastTimer);
+      tiltFastTimer = null;
       cardWrap.classList.remove('tilt-tracking', 'tilt-entering');
       mouseX = 0;
       mouseY = 0;
       updateCardTransform();
+      // 回正过渡（1s）走完才算落定，落定即补对位——清掉悬停/缩放期间错过的几何变化
+      if (frostRestTimer !== null) clearTimeout(frostRestTimer);
+      frostRestTimer = setTimeout(() => {
+        frostRestTimer = null;
+        frostSettled = true;
+        snapCardToDevice(); // 倾斜期间 resize 曾被跳过，落定后补一次（幂等）
+        syncFrostPanes();
+      }, 1100);
     };
     restCardRef.current = returnCardToRest;
+
+    // ================= 面板磨砂自绘取景窗（弃 backdrop-filter 采样） =================
+    // backdrop-filter 的采样在窗口级重组（划浏览器顶栏、刷新后 UI 落定）时会以
+    // 不同的分数像素取样原点重栅格化——own-layer 抬层减轻不了根，静态烘焙又与
+    // 活态（视差/提亮/辉光）永远对不齐，每次交接都是丑和闪二选一。这里干脆弃掉
+    // 采样管线：每块磨砂面板在 .card 层放一块取景窗（.frost-pane），窗内是卡面
+    // 背景的完整复制品（.frost-pane-inner：同源背景、同款视差位移与悬停提亮，
+    // 全走合成器通道），按面板圆角开窗、filter: blur 出磨砂。视觉与
+    // backdrop-filter 逐像素等价，但 blur 只吃自己层内的内容——重组没有可重估
+    // 的采样，闪烁机制性消失；且全程连续，不存在活/静两种表示的交接瞬间。
+    // 层序：card-bg(0) < 取景窗(1) < card-content(2)，面板自身半透明底色照旧
+    // 盖在窗上，与原采样管线的叠放次序完全一致
+    const frostPaneSpecs: Array<{ selector: string; blur: number }> = [
+      { selector: '.glass-card', blur: 25 },
+      { selector: '.header-info-bar', blur: 10 },
+      { selector: '.rarity-10 .exp-bar-container', blur: 6 },
+    ];
+    const frostPanes = new Map<HTMLElement, { pane: HTMLDivElement; inner: HTMLDivElement; radius: number; geo: string }>();
+    // 对位几何的两条来源：落定态用 rect（像素级精确）；倾斜中与回正过渡中的
+    // rect 是旋转投影包围盒，量出来就是错的（取景窗会按错几何开窗、糊到空隙上
+    // ——实测翻车过的坑）——改走 offset 布局链：offsetLeft/offsetWidth 是布局值，
+    // 不受 transform 影响，配合内容缩放 (--content-scale) 映射回卡面局部坐标。
+    // 两条路指向同一局部坐标系，交接处结构一致。engage 置未落定，
+    // 回正过渡走完（1.1s）置回落定并按 rect 补一次精确对位。
+    // 写入走几何比对缓存：没变的帧零写（getComputedStyle 只在补圆角缓存时跑
+    // 一次）——形变/缩放期间的逐帧对位只落真变化的笔，静态帧零成本
+    let frostSettled = true;
+    let frostRestTimer: ReturnType<typeof setTimeout> | null = null;
+    // offset 链累加：沿 offsetParent 一路加到指定祖先为止（布局值，旋转不变量）
+    const chainOffset = (el: HTMLElement, ancestor: HTMLElement) => {
+      let x = 0;
+      let y = 0;
+      let n: HTMLElement | null = el;
+      while (n && n !== ancestor) {
+        x += n.offsetLeft;
+        y += n.offsetTop;
+        n = n.offsetParent as HTMLElement | null;
+        if (!n) return null; // 链意外脱靶（结构变化），本帧放弃对位
+      }
+      return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+    };
+    const placePane = (entry: { pane: HTMLDivElement; inner: HTMLDivElement; radius: number; geo: string }, el: HTMLElement, px: number, py: number, pw: number, ph: number, s: number) => {
+      const radius = ((entry.radius ??= parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0)) * s;
+      const iw = card.offsetWidth + 160;
+      const ih = card.offsetHeight + 100;
+      const geo = `${px.toFixed(1)}|${py.toFixed(1)}|${pw.toFixed(1)}|${ph.toFixed(1)}|${radius.toFixed(2)}|${iw}x${ih}`;
+      if (entry.geo === geo) return; // 几何没变：一笔不写
+      entry.geo = geo;
+      entry.pane.style.left = `${px}px`;
+      entry.pane.style.top = `${py}px`;
+      entry.pane.style.width = `${pw}px`;
+      entry.pane.style.height = `${ph}px`;
+      entry.pane.style.borderRadius = `${radius}px`;
+      // 窗内复制品对齐 .card-bg 的实际盒（-80/-50 外延 + 视差行程，与
+      // fortune-card.css 的 .card-bg 规则成对，改那边要同步这边）
+      entry.inner.style.left = `${-80 - px}px`;
+      entry.inner.style.top = `${-50 - py}px`;
+      entry.inner.style.width = `${iw}px`;
+      entry.inner.style.height = `${ih}px`;
+    };
+    const syncFrostPanes = () => {
+      const layer = frostLayerRef.current;
+      if (!layer || !cardBg) return;
+      if (!card.offsetWidth || !card.offsetHeight) return;
+      const s = Math.max(0.1, parseFloat(card.style.getPropertyValue('--content-scale')) || 1);
+      const keep = new Set<HTMLElement>();
+      for (const spec of frostPaneSpecs) {
+        for (const el of card.querySelectorAll<HTMLElement>(spec.selector)) {
+          keep.add(el);
+          let entry = frostPanes.get(el);
+          if (!entry) {
+            const pane = document.createElement('div');
+            pane.className = 'frost-pane';
+            const inner = document.createElement('div');
+            inner.className = 'frost-pane-inner';
+            inner.style.filter = `blur(${spec.blur}px)`;
+            pane.appendChild(inner);
+            layer.appendChild(pane);
+            entry = { pane, inner, radius: 0, geo: '' };
+            frostPanes.set(el, entry);
+          }
+          if (frostSettled) {
+            const cardRect = card.getBoundingClientRect();
+            const rect = el.getBoundingClientRect();
+            if (!cardRect.width || !rect.width) continue;
+            placePane(entry, el, rect.left - cardRect.left, rect.top - cardRect.top, rect.width, rect.height, s);
+          } else {
+            // 倾斜中：布局链 + 内容缩放映射（面板在 .card-content 缩放子树内，
+            // 其布局盒经 --content-scale 与中心原点映射回卡面坐标）
+            const contentEl = card.querySelector<HTMLElement>('.card-content');
+            if (!contentEl) continue;
+            const contentBox = chainOffset(contentEl, card);
+            const local = chainOffset(el, contentEl);
+            if (!contentBox || !local) continue;
+            const px = contentBox.x + contentBox.w / 2 + (local.x - contentBox.w / 2) * s;
+            const py = contentBox.y + contentBox.h / 2 + (local.y - contentBox.h / 2) * s;
+            placePane(entry, el, px, py, local.w * s, local.h * s, s);
+          }
+        }
+      }
+      for (const [el, entry] of frostPanes) {
+        if (keep.has(el)) continue;
+        entry.pane.remove();
+        frostPanes.delete(el);
+      }
+    };
+    frostSyncRef.current = syncFrostPanes;
 
     const scheduleOutsideRest = () => {
       if (mouseIdleTimer !== null) clearTimeout(mouseIdleTimer);
@@ -461,35 +645,67 @@ export default function FortuneCardPage({
     // 否则毛玻璃散去后 transform 还挂在 1s 回弹缓动上，跟随会"一顿一顿"
     // 入场缓动：3D 管线接管（初次进入或待机/冬眠揭开）时用 0.8s 线性滑入，
     // 避免从正位按前载贝塞尔瞬跳到对鼠标的角度
-    const connectTiltSmoothly = () => {
+    const runTiltEntryExpiry = () => {
       if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
-      cardWrap.classList.add('tilt-entering');
       tiltEntryTimer = setTimeout(() => {
         cardWrap.classList.remove('tilt-entering');
         tiltEntryTimer = null;
       }, 800);
     };
+    const connectTiltSmoothly = () => {
+      cardWrap.classList.add('tilt-entering');
+      runTiltEntryExpiry();
+    };
     connectTiltSmoothlyRef.current = connectTiltSmoothly;
 
-    // 进卡登记与揭开后追位共用：档位登记 +（外围转场时）入场缓动 + 对准指针
-    const engagePointerAt = (clientX: number, clientY: number) => {
+    // 进卡登记与揭开后追位共用：档位登记 +（外围转场时）入场缓动 + 对准指针。
+    // softStart（揭开后追位起手）：先不挂快档，第一段落进常态 1s 缓入缓出——
+    // 从静止零速起步、零速到位滑向指针，250ms 后才补挂快档（进行中的过渡
+    // 不受档位切换影响）。按进卡档起手的话，前载贝塞尔从静止瞬间全速，
+    // 就是唤醒追位那口"突然"
+    const engagePointerAt = (clientX: number, clientY: number, opts?: { softStart?: boolean }) => {
       const continuing = isTrackingOutside;
       stopOutsideTracking();
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
       mouseLeaveDelay = null;
-      cardWrap.classList.add('tilt-tracking');
-      if (!continuing) connectTiltSmoothly();
+      // 进卡即离落定态（倾斜中量不得），顺带清掉挂起的回正补对位
+      frostSettled = false;
+      if (frostRestTimer !== null) clearTimeout(frostRestTimer);
+      frostRestTimer = null;
+      if (opts?.softStart) {
+        cardWrap.classList.remove('tilt-tracking');
+        if (tiltFastTimer !== null) clearTimeout(tiltFastTimer);
+        tiltFastTimer = setTimeout(() => {
+          cardWrap.classList.add('tilt-tracking');
+          tiltFastTimer = null;
+        }, 250);
+        connectTiltSmoothly();
+      } else {
+        cardWrap.classList.add('tilt-tracking');
+        if (!continuing) {
+          connectTiltSmoothly();
+        } else if (tiltEntryTimer === null && cardWrap.classList.contains('tilt-entering')) {
+          runTiltEntryExpiry(); // 外围冻结的慢速档回卡续期：重新计满才交快档
+        }
+      }
       trackCardPointer({ clientX, clientY });
     };
     const onMouseEnter = (e: MouseEvent) => engagePointerAt(e.clientX, e.clientY);
     const onMouseLeave = () => {
       isTrackingOutside = true;
       window.addEventListener('mousemove', trackOutsidePointer, { passive: true });
+      // 外围跟随继承入场慢速档：边缘摸进来、大角度还在慢滑途中就滑出卡外的话，
+      // 快档(0.6s 前载贝塞尔)会把慢速意图拦腰打断——外围期间冻结入场缓动的
+      // 到期倒计时（类保留、速度不变），回卡内重新计满才交快档，归位时一并清账
+      if (tiltEntryTimer !== null) {
+        clearTimeout(tiltEntryTimer);
+        tiltEntryTimer = null;
+      }
       scheduleOutsideRest();
     };
-    // 揭开后的追位：指针停在卡内→按进卡同款立即对准；停在卡外→接外围跟随档。
-    // 调用时机是磨砂散尽的回调（veiledRef 已摘），入场缓动由调用方先行接好——
-    // 跟随本身挂在 mousemove 上，鼠标不动就没有事件，卡面永远对不准指针
+    // 揭开后的追位：指针停在卡内→软起手滑向指针；停在卡外→接外围跟随档
+    // （常态 1s 缓入缓出，本就是零速起手的滑行）。跟随本身挂在 mousemove 上，
+    // 鼠标不动就没有事件，卡面永远对不准指针
     const catchUpToPointer = () => {
       if (lastClientX === null || lastClientY === null) return;
       const rect = cardWrap.getBoundingClientRect();
@@ -497,7 +713,7 @@ export default function FortuneCardPage({
         lastClientX >= rect.left && lastClientX <= rect.right &&
         lastClientY >= rect.top && lastClientY <= rect.bottom;
       if (inside) {
-        engagePointerAt(lastClientX, lastClientY);
+        engagePointerAt(lastClientX, lastClientY, { softStart: true });
       } else {
         if (!isTrackingOutside) onMouseLeave();
         trackCardPointer({ clientX: lastClientX, clientY: lastClientY });
@@ -514,7 +730,8 @@ export default function FortuneCardPage({
       if (panelMorphFrame !== null) cancelAnimationFrame(panelMorphFrame);
       contentSizeObserver.disconnect();
       contentObserver?.disconnect();
-      window.removeEventListener('resize', evaluateDeviceThreshold);
+      window.removeEventListener('resize', onWindowResize);
+      cardWrap.removeEventListener('transitionend', onWrapTransitionEnd);
       cardWrap.removeEventListener('mousemove', onMouseMove);
       cardWrap.removeEventListener('mouseenter', onMouseEnter);
       cardWrap.removeEventListener('mouseleave', onMouseLeave);
@@ -522,24 +739,27 @@ export default function FortuneCardPage({
       window.removeEventListener('mousemove', recordPointer);
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
       if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
+      if (tiltFastTimer !== null) clearTimeout(tiltFastTimer);
+      if (frostRestTimer !== null) clearTimeout(frostRestTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 进场编排：开演期间并行取数，完毕后按签到状态分岔。
-  // 卡页仪式按原版节奏重开一场：布景主题底 + 2.2s 最短驻留（原版 MIN_CYCLES_DURATION）；
-  // 登录场带来的开场遮罩（半透明、900ms）让位，在其之下消散。
+  // 进场遮罩全局只有一场——entry.tsx 开演（登录页同款，默认 900ms 最短驻留），
+  // 卡片页接管它的消散时机：数据就绪才放行；遮罩已失联（组件重挂）才就地重开。
+  // 接管时把底色换成卡页布景实底（pageVeilColor）：登录场的半透明主题色
+  // 会让布景壁纸透出来，整屏发白发灰——卡页开演只认实底
   useEffect(() => {
     let cancelled = false;
     let stageClearTimer: ReturnType<typeof setTimeout> | null = null;
-    const boot = bootOverlay && bootOverlay.element.isConnected ? bootOverlay : null;
-    boot?.dissolve();
     const overlay =
-      window.LoadingOverlay?.play({
-        force: true,
-        minShow: 2200,
-        background: pageVeilColor(),
-      }) ?? null;
+      bootOverlay && bootOverlay.element.isConnected
+        ? bootOverlay
+        : (window.LoadingOverlay?.play({ background: pageVeilColor() }) ?? null);
+    if (bootOverlay && overlay === bootOverlay) {
+      overlay.element.style.setProperty('--loading-overlay-bg', pageVeilColor());
+    }
     (async () => {
       const [snap, dataFiles, wallpaper] = await Promise.all([
         fetchCardSnapshot(),
@@ -583,6 +803,15 @@ export default function FortuneCardPage({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 取景窗首排：壁纸与数据就绪、卡面布局落定后按最终几何开窗（形变/尺寸变化
+  // 的重对位由布局引擎内的钩子负责）
+  useEffect(() => {
+    if (!bgUrl) return;
+    const timer = setTimeout(() => frostSyncRef.current?.(), 500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bgUrl, snapshot]);
 
   // 卡页沿用登录布景与右上角主题切换，仅锁滚动
   useEffect(() => {
@@ -667,28 +896,38 @@ export default function FortuneCardPage({
     if (signing) return;
     setSigning(true);
     signingRef.current = true;
-    // v1：签到域未接入，锁定本日尺寸后直接放行；后端就位后此处先 POST 再消散
-    lockSizeRef.current?.();
-    setJustSigned(true);
-    const veil = veilRef.current;
-    veilRef.current = null;
-    if (veil) {
-      // 摘掉 is-veiled：内衬环此刻随 2.5s 过渡淡回，前 0.8s 藏在正在消散的磨砂后面，
-      // 散尽时用户看到的卡面与原版无差。消散走遮罩资产的转场（transitionend 收场），
-      // 散尽才交还 3D 跟随
-      setVeilActive(false);
-      veil.dissolve(() => {
-        veiledRef.current = false;
+    // 先 POST 落账（幂等，重复请求返回已签状态），成功才揭幕——失败保持
+    // 磨砂待机可再点，绝不假装签上。揭幕时以服务端返回的快照刷新整卡，
+    // 经验/钱包/运势/事件与账本严格一致
+    (async () => {
+      const snapshot = await postCheckin();
+      if (!snapshot) {
         setSigning(false);
         signingRef.current = false;
-        // 揭开即接管：入场缓动让首次角度响应线性滑入，而非从正位突跳
-        connectTiltSmoothlyRef.current?.();
-        catchUpRef.current?.();
-      });
-    } else {
-      setSigning(false);
-      signingRef.current = false;
-    }
+        return;
+      }
+      setSnapshot(snapshot);
+      setJustSigned(true);
+      const veil = veilRef.current;
+      veilRef.current = null;
+      if (veil) {
+        // 摘掉 is-veiled：内衬环此刻随 2.5s 过渡淡回，前 0.8s 藏在正在消散的磨砂后面，
+        // 散尽时用户看到的卡面与原版无差。消散走遮罩资产的转场（transitionend 收场），
+        // 散尽才交还 3D 跟随
+        setVeilActive(false);
+        veil.dissolve(() => {
+          veiledRef.current = false;
+          setSigning(false);
+          signingRef.current = false;
+          // 揭开即接管：追位软起手，从正位零速滑向指针，而非瞬间全速
+          connectTiltSmoothlyRef.current?.();
+          catchUpRef.current?.();
+        });
+      } else {
+        setSigning(false);
+        signingRef.current = false;
+      }
+    })();
   };
   signRef.current = sign;
 
@@ -735,8 +974,14 @@ export default function FortuneCardPage({
   const signPeriod = signTime
     ? (files?.settings?.timeGreetings ?? []).find(item => signTime.getHours() >= item.range[0] && signTime.getHours() < item.range[1])?.period ?? null
     : null;
-  const numberText = (value: number | null) =>
-    value === null ? '—' : new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value);
+  // 金额表现（原身 utils/format.ts formatMoney 原样）：<10 万走千分位，
+  // ≥10 万转科学计数法简写（如 2.31^6）——大数额不再把卡面撑爆
+  const formatMoney = (value: number) => {
+    if (value < 100000) return value.toLocaleString('en-US');
+    const [mantissa, exponent] = value.toExponential(2).split('e');
+    return `${mantissa}^${parseInt(exponent, 10)}`;
+  };
+  const numberText = (value: number | null) => (value === null ? '—' : formatMoney(value));
 
   const cardStyle: CSSProperties = {
     '--exp-old-width': `${experience.oldPercent}%`,
@@ -744,6 +989,10 @@ export default function FortuneCardPage({
     '--exp-total-width': `${experience.oldPercent + experience.newPercent}%`,
     '--exp-old-display': experience.oldPercent > 0 ? 'block' : 'none',
     '--exp-new-display': experience.newPercent > 0 ? 'block' : 'none',
+    // 取景窗内的背景复制品与 .card-bg 同源（见 syncFrostPanes 注释）
+    '--card-bg-image': bgUrl
+      ? `linear-gradient(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.35)), url('${bgUrl}')`
+      : undefined,
   } as CSSProperties;
 
   const rarityClass = experience.rarity > 0 ? ` rarity-${experience.rarity}` : '';
@@ -767,6 +1016,7 @@ export default function FortuneCardPage({
                   : undefined,
               }}
             />
+            <div className="frost-pane-layer" ref={frostLayerRef} />
             <div className="card-content">
               <div className="header">
                 <div className="avatar-wrapper avatar-glow">

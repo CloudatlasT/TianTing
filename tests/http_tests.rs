@@ -4,7 +4,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tianting::storage::IdentityStore;
+use tianting::storage::{FortuneStore, IdentityStore};
 use tianting::limiter::AuthRateLimiter;
 use tianting::mail::{MailDeliveryError, Mailer};
 use tianting::http::{create_router, AppState};
@@ -55,6 +55,7 @@ pub fn harness(auth_limit: usize) -> TestHarness {
     let mailer = RecordingMailer::new();
     let state = AppState::new(
         Arc::new(store),
+        Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
         Arc::new(AuthRateLimiter::new(auth_limit, 60.0)),
         mailer.clone(),
         "avum.cc",
@@ -453,6 +454,7 @@ async fn unconfigured_mailer_returns_email_unavailable() {
     let store = IdentityStore::new(&db_path).expect("store");
     let state = AppState::new(
         Arc::new(store),
+        Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
         Arc::new(AuthRateLimiter::new(100, 60.0)),
         Arc::new(tianting::mail::UnavailableMailer),
         "avum.cc",

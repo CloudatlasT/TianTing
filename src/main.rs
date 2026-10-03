@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tianting::http::{create_router, AppState};
 use tianting::limiter::AuthRateLimiter;
 use tianting::mail::{config_path, configured_mailer};
-use tianting::storage::IdentityStore;
+use tianting::storage::{FortuneStore, IdentityStore};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 fn init_logging(log_dir: Option<PathBuf>) -> Option<tracing_appender::non_blocking::WorkerGuard> {
@@ -84,7 +84,56 @@ async fn main() {
             "发信配置未找到，验证码接口将返回 503"
         );
     }
-    let state = AppState::new(Arc::new(store), limiter, mailer, "avum.cc", public_dir);
+    // 签到域：事件库/等级表读 public/card-data/*.json（前端同源，单一数据源）。
+    // 必须在 IdentityStore 之后构建——库表迁移由身份域的 v4 迁移负责。
+    let fortune_store = match FortuneStore::new(&db, &public_dir) {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::error!(db = %db.display(), error = %error, "签到域初始化失败");
+            std::process::exit(1);
+        }
+    };
+    let state = AppState::new(
+        Arc::new(store),
+        Arc::new(fortune_store),
+        limiter,
+        mailer,
+        "avum.cc",
+        public_dir,
+    );
+    // 每日结算任务：北京时间 0 点跑市场日更新 + 全员计息（原身 Koishi 的
+    // 0 点 setTimeout 任务语义）；启动时先补跑错过的天（桌面部署会关机）。
+    {
+        let fortune = state.fortune.clone();
+        tokio::spawn(async move {
+            let today = tianting::domain::fortune::beijing_today();
+            let now = tianting::domain::fortune::beijing_now().to_rfc3339();
+            let catch_up_store = fortune.clone();
+            let catch_up = tokio::task::spawn_blocking(move || {
+                catch_up_store.catch_up_if_needed(&today, &now)
+            })
+            .await;
+            match catch_up {
+                Ok(Ok(true)) => tracing::info!("签到域：启动补偿结算完成"),
+                Ok(Ok(false)) => {}
+                Ok(Err(error)) => tracing::warn!(error = %error, "签到域：启动补偿结算失败"),
+                Err(_) => tracing::warn!("签到域：启动补偿结算任务崩溃"),
+            }
+            loop {
+                tokio::time::sleep(tianting::domain::fortune::duration_until_next_beijing_midnight())
+                    .await;
+                let fortune = fortune.clone();
+                let now = tianting::domain::fortune::beijing_now().to_rfc3339();
+                let settled =
+                    tokio::task::spawn_blocking(move || fortune.daily_settlement(&now)).await;
+                match settled {
+                    Ok(Ok(accounts)) => tracing::info!(accounts, "签到域：每日结算完成"),
+                    Ok(Err(error)) => tracing::warn!(error = %error, "签到域：每日结算失败"),
+                    Err(_) => tracing::warn!("签到域：每日结算任务崩溃"),
+                }
+            }
+        });
+    }
     let router = create_router(state);
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => listener,

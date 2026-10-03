@@ -38,6 +38,7 @@ lettre = { version = "0.11", default-features = false, features = [
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [profile.test]
 opt-level = 2

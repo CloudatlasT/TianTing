@@ -2,7 +2,8 @@
 // 自 Avum Hub 卡片逐行移植：window.setCardData 的字段语义以
 // 『生图/server/static/card/README.md』为准；缺失/非法数据一律落到占位，
 // 这不是降级而是协议的一等公民（"陌路人"、"—"、等级占位皆由此来）。
-// 后端签到域接入后，唯一变化是 fetchCardSnapshot 的返回内容。
+// 签到域已接入：fetchCardSnapshot 走 /api/card/snapshot，签到动作走
+// postCheckin（POST /api/card/checkin）；数值规则（奖励/运势/事件）在后端。
 
 export type CardSnapshot = {
   name: string | null;
@@ -109,7 +110,11 @@ export function getFortuneText(luck: number | null, settings: CardSettings | nul
   for (const entry of entries) {
     if (entry.luck <= luck && (!matched || entry.luck > matched.luck)) matched = entry;
   }
-  return cardText(matched?.desc);
+  // 原身 getFortuneInfo：同档描述有多条时随机取一条（每次渲染可不同）
+  const best = matched;
+  const candidates = best ? entries.filter(entry => entry.luck === best.luck) : [];
+  if (!candidates.length) return null;
+  return cardText(candidates[Math.floor(Math.random() * candidates.length)]?.desc);
 }
 
 export type ExperienceView = {
@@ -162,18 +167,34 @@ export function getExperienceView(data: CardSnapshot, settings: CardSettings | n
   };
 }
 
-// v1 数据源：会话里只有用户名；签到域未接入，signedIn 明确按 false 呈现
-// （面板显示"未签到"而非"签到状态"占位）。签到域接入后这里改为快照接口，
-// 其余分支逻辑（signedIn 三态、经验、事件、运势）已按协议就位。
+// 签到域快照接口：一次聚合身份名 + 档案（钱包/银行/经验/称号）+ 今日签到
+// （运势/事件/时间）。取数失败按契约空着放行：占位即是答案（未签待机）。
 export async function fetchCardSnapshot(): Promise<CardSnapshot> {
   try {
-    const response = await fetch('/api/auth/me', { credentials: 'same-origin', signal: AbortSignal.timeout(10000) });
+    const response = await fetch('/api/card/snapshot', { credentials: 'same-origin', signal: AbortSignal.timeout(10000) });
     if (!response.ok) return normalizeCardData({ signedIn: false });
-    const result = await response.json();
-    return normalizeCardData({ name: result?.user?.username, signedIn: false });
+    return normalizeCardData(await response.json());
   } catch {
-    // 取数失败按契约空着：占位即是答案（v1 唯独 signedIn 恒为 false）
     return normalizeCardData({ signedIn: false });
+  }
+}
+
+// 签到动作（POST 空对象，幂等）：后端结算奖励并返回签到后的快照。
+// 失败返回 null——调用方保持磨砂待机、可再点，不揭幕不假装成功。
+export async function postCheckin(): Promise<CardSnapshot | null> {
+  try {
+    const response = await fetch('/api/card/checkin', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return null;
+    const result = await response.json();
+    return result?.snapshot ? normalizeCardData(result.snapshot) : null;
+  } catch {
+    return null;
   }
 }
 

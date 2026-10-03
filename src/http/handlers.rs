@@ -335,3 +335,95 @@ pub async fn logout(State(state): State<crate::http::AppState>, request: Request
         .insert(header::SET_COOKIE, delete_session_cookie(&site));
     response
 }
+
+/// 卡片快照（GET /api/card/snapshot）：签到域全量一次聚合——档案
+/// （钱包/银行/经验/称号）+ 今日签到（运势/事件/时间）。字段名与前端
+/// CardSnapshot 逐一对齐；未登录 401，与会话域同款契约。
+pub async fn card_snapshot(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let Some(site) = request.extensions().get::<crate::http::site::Site>().cloned() else {
+        return internal_error().into_response();
+    };
+    let Some(token) = cookie_value(&request, site.cookie) else {
+        return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+    };
+    let store = state.store.clone();
+    let user = match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+        Ok(Ok(Some(user))) => user,
+        Ok(Ok(None)) | Ok(Err(StoreError::Domain(_))) => {
+            return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+        }
+        Ok(Err(error)) => return ApiError::from(error).into_response(),
+        Err(_) => return internal_error().into_response(),
+    };
+    let fortune = state.fortune.clone();
+    let today = crate::domain::fortune::beijing_today();
+    let snapshot =
+        tokio::task::spawn_blocking(move || fortune.snapshot(&user.id, &user.username, &today))
+            .await;
+    match snapshot {
+        Ok(Ok(snapshot)) => Json(snapshot).into_response(),
+        Ok(Err(error)) => ApiError::from(StoreError::from(error)).into_response(),
+        Err(_) => internal_error().into_response(),
+    }
+}
+
+/// 签到（POST /api/card/checkin，体为空对象）：幂等——同日重复请求返回
+/// alreadySigned 而非报错，前端照常揭幕。运势按 (用户, 北京日) 确定性生成
+/// （原身 fortune.js 种子算法），奖励随当前等级与运势即时结算（signin.js 全语义：
+/// 基础区间 × 等级倍率 → 高斯随机；连签跨断即重置、≥3 天有奖金）。
+pub async fn card_checkin(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let Some(site) = request.extensions().get::<crate::http::site::Site>().cloned() else {
+        return internal_error().into_response();
+    };
+    let client = client_address(&request, &site);
+    let token = cookie_value(&request, site.cookie);
+    let payload = match json_payload(request, &site.origin).await {
+        Ok(payload) => payload,
+        Err(error) => return error.into_response(),
+    };
+    if payload.as_object().map(|object| object.len()) != Some(0) {
+        return ApiError::new("签到请求应为空对象", 400, "invalid_fields").into_response();
+    }
+    if let Err(error) = state.card_limiter.check(&client) {
+        return auth_rate_error(error).into_response();
+    }
+    let Some(token) = token else {
+        return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+    };
+    let store = state.store.clone();
+    let user = match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+        Ok(Ok(Some(user))) => user,
+        Ok(Ok(None)) | Ok(Err(StoreError::Domain(_))) => {
+            return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+        }
+        Ok(Err(error)) => return ApiError::from(error).into_response(),
+        Err(_) => return internal_error().into_response(),
+    };
+    let fortune = state.fortune.clone();
+    let today = crate::domain::fortune::beijing_today();
+    let midnight = crate::domain::fortune::beijing_midnight_ms(&today).unwrap_or_default();
+    let luck = crate::domain::fortune::daily_luck(&user.id, midnight);
+    // signTime 对外契约是 ISO Z 串（前端 cardDate 只认这个形状）；
+    // 市场与档案时间戳用北京 RFC3339（市场补偿判断取前 10 位日历日）。
+    let signed_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let now_beijing = crate::domain::fortune::beijing_now().to_rfc3339();
+    let outcome = tokio::task::spawn_blocking(move || {
+        fortune.sign(&user.id, &user.username, &today, &signed_at, &now_beijing, luck)
+    })
+    .await;
+    match outcome {
+        Ok(Ok((snapshot, already))) => Json(serde_json::json!({
+            "alreadySigned": already,
+            "snapshot": snapshot,
+        }))
+        .into_response(),
+        Ok(Err(error)) => ApiError::from(StoreError::from(error)).into_response(),
+        Err(_) => internal_error().into_response(),
+    }
+}

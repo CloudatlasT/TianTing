@@ -131,6 +131,7 @@
       const { theme, variant } = current;
       if (animate) container.dataset.ready = '';
       document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme === 'day' ? 'light' : 'dark';
       container.dataset.theme = theme;
       container.style.setProperty('--star-background', THEMES[theme].background);
       container.style.setProperty('--star-dot-color', `rgb(${THEMES[theme].dot.join(',')})`);
@@ -672,7 +673,10 @@
 
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.effects = document.defaultView.matchMedia('(hover: none) and (pointer: coarse)').matches ? 'light' : 'full';
-    document.documentElement.dataset.theme = themeStore(document.defaultView).snapshot(true).theme;
+    const bootTheme = themeStore(document.defaultView).snapshot(true).theme;
+    document.documentElement.dataset.theme = bootTheme;
+    // 提交导航到首帧之间的浏览器画布也归主题管，不再露出 UA 的白底
+    document.documentElement.style.colorScheme = bootTheme === 'day' ? 'light' : 'dark';
     const start = () => {
       const background = document.getElementById('login-background');
       if (!background) return;

@@ -307,7 +307,7 @@ body.fortune-view {
 
 .fortune-stage .rarity-10 .exp-bar-container {
     background: transparent;
-    backdrop-filter: blur(6px);
+    /* 磨砂由 .frost-pane 取景窗自绘供给（见其注释），不再走 backdrop-filter */
 }
 
 /* 终焉彩虹：整段无缝流动极光，色阶宽度扩大 5 倍 */
@@ -385,14 +385,80 @@ body.fortune-view {
 
 .fortune-stage .glass-card {
     background: rgba(255, 255, 255, 0.08);
-    /* 只写标准属性：写成标准+前缀成对会被构建压缩器删掉标准侧，
-       运行时不认 -webkit- 别名，磨砂整体失效（原版卡面透明事故的根因） */
-    backdrop-filter: blur(25px);
+    /* 磨砂不再走 backdrop-filter 采样（窗口级重组重取样是平放闪烁的根源），
+       由 .frost-pane 取景窗自绘供给（见其注释）；这里的半透明底色照旧盖在
+       取景窗上，叠放次序与原采样管线一致 */
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 14px;
     box-shadow: inset 0 0 15px rgba(255, 255, 255, 0.05), 0 8px 24px rgba(0, 0, 0, 0.2);
     color: rgba(255, 255, 255, 0.95);
     padding: 14px 18px;
+}
+
+/* 活卡玻璃面板 own-layer 化：backdrop-filter 的采样在窗口级重组时
+   （悬停浏览器顶栏按钮、划标签栏——与当年待机分割线同源）会以不同的
+   分数像素取样原点重栅格化，面板内容左右跳线。抬成独立合成层后采样
+   纹理稳定——与待机蒙版 translateZ(0) 同一招。transform 不参与布局，
+   对 content-reflow 的盒测量零影响 */
+.fortune-stage .glass-card,
+.fortune-stage .header-info-bar,
+.fortune-stage .rarity-10 .exp-bar-container {
+    transform: translateZ(0);
+}
+
+/* 此处刻意不给 .card 任何静态变换：card-wrap 的 800px 透视下，任何非零
+   translateZ 都会把整卡投影成分数像素盒（800/(800−Z) 缩放），浏览器只能整层
+   双线性重采样——壁纸全局发糊（高频能量实测掉四成半）。静止态降级曾随之放开，
+   但降级后每次悬停重挂/休眠唤醒都要冷启动重栅格化三块模糊取景窗，代价是入卡
+   一顿。will-change 无变换地驻留合成层：纹理保温，倾斜切换零重栅格化；
+   identity 层会不会发糊取决于落点是否整数设备像素，由 JS 的 snapCardToDevice
+   在启动/缩放/形变落定/回正落定时对齐保证 */
+.fortune-stage .card {
+    will-change: transform;
+}
+
+/* ================= 面板磨砂自绘取景窗（弃 backdrop-filter 采样） =================
+   backdrop-filter 的采样在窗口级重组（划浏览器顶栏、刷新后 UI 落定）时会以不同
+   的分数像素取样原点重栅格化，这是平放闪烁的根源；抬层只能减轻、静态烘焙又与
+   活态（视差/提亮/辉光）永远对不齐。取景窗方案：每块磨砂面板一扇窗（JS 按
+   面板几何对位），窗内是卡面背景的完整复制品——同源背景、同款视差位移与悬停
+   提亮（均走合成器通道），按面板圆角开窗 + filter: blur 出磨砂。视觉与
+   backdrop-filter 逐像素等价，但 blur 只吃自己层内的内容，重组没有可重估的
+   采样；且全程连续，不存在活/静两种表示的交接瞬间。
+   层序：card-bg(0) < 取景窗(1) < card-content(2)，面板自身半透明底色照旧盖在
+   窗上，与原采样管线的叠放次序完全一致（内层复制品的透明度/位移过渡值与
+   .card-bg 逐字对齐） */
+.fortune-stage .frost-pane-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.fortune-stage .frost-pane {
+    position: absolute;
+    overflow: hidden;
+    background-color: #333333;
+}
+
+.fortune-stage .frost-pane-inner {
+    position: absolute;
+    /* 与 .card-bg 完全同源：--card-bg-image 已含 0.35 压暗层，这里不再叠一遍
+       （叠两遍磨砂会明显偏暗） */
+    background-image: var(--card-bg-image, linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0)));
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: cover;
+    opacity: 0.5;
+    transform: translate(var(--bg-parallax-x, 0px), var(--bg-parallax-y, 0px));
+    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95),
+        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95));
+}
+
+.fortune-stage .card-wrap:hover .frost-pane-inner {
+    opacity: 0.85;
+    transition: opacity 5s cubic-bezier(0.23, 1, 0.32, 1),
+        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95));
 }
 
 .fortune-stage .exp-bar-container {
@@ -514,8 +580,7 @@ body.fortune-view {
 
 .fortune-stage .header-info-bar {
     background: rgba(255, 255, 255, 0.1);
-    /* 同 .glass-card：只留标准属性，防止压缩器剥标准侧 */
-    backdrop-filter: blur(10px);
+    /* 磨砂由 .frost-pane 取景窗自绘供给（见其注释），不再走 backdrop-filter */
     padding: 6px 22px 9px 22px;
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.15);

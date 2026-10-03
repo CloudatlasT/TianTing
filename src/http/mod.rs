@@ -6,7 +6,7 @@ pub mod site;
 
 use crate::limiter::AuthRateLimiter;
 use crate::mail::Mailer;
-use crate::storage::IdentityStore;
+use crate::storage::{FortuneStore, IdentityStore};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -24,8 +24,10 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<IdentityStore>,
+    pub fortune: Arc<FortuneStore>,
     pub limiter: Arc<AuthRateLimiter>,
     pub username_limiter: Arc<AuthRateLimiter>,
+    pub card_limiter: Arc<AuthRateLimiter>,
     pub mailer: Arc<dyn Mailer>,
     pub password_slots: Arc<Semaphore>,
     pub mail_slots: Arc<Semaphore>,
@@ -37,6 +39,7 @@ impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<IdentityStore>,
+        fortune: Arc<FortuneStore>,
         limiter: Arc<AuthRateLimiter>,
         mailer: Arc<dyn Mailer>,
         public_host: &str,
@@ -44,10 +47,13 @@ impl AppState {
     ) -> Self {
         Self {
             store,
+            fortune,
             limiter,
             // 用户名查重是纯读接口，独立限流（30 次/分/IP），
             // 不与登录注册共享预算，避免打字查重把真实注册挤出配额。
             username_limiter: Arc::new(AuthRateLimiter::new(30, 60.0)),
+            // 签到是写接口（发奖励），独立小预算防连点/脚本：10 次/分/IP。
+            card_limiter: Arc::new(AuthRateLimiter::new(10, 60.0)),
             mailer,
             password_slots: Arc::new(Semaphore::new(2)),
             mail_slots: Arc::new(Semaphore::new(2)),
@@ -307,6 +313,14 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/api/auth/logout",
             post(handlers::logout).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/card/snapshot",
+            get(handlers::card_snapshot).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/card/checkin",
+            post(handlers::card_checkin).fallback(method_not_allowed),
         )
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。

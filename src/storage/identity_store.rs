@@ -181,10 +181,10 @@ impl IdentityStore {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|e| IdentityInitError(format!("user_version: {e}")))?;
-        if version == 3 {
+        if version == 4 {
             return Ok(());
         }
-        if !(0..=2).contains(&version) {
+        if !(0..=3).contains(&version) {
             return Err(IdentityInitError(format!(
                 "Unsupported identity database version: {version}"
             )));
@@ -222,22 +222,84 @@ impl IdentityStore {
                 )
                 .map_err(|e| IdentityInitError(format!("migrate v2: {e}")))?;
         }
-        transaction
-            .execute_batch(
-                "ALTER TABLE users ADD COLUMN email_verified_at TEXT;
-                CREATE TABLE email_codes (
-                    email TEXT PRIMARY KEY, request_id TEXT NOT NULL,
-                    code_hash BLOB NOT NULL, expires_at REAL NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE TABLE email_send_events (
-                    request_id TEXT PRIMARY KEY, email TEXT NOT NULL,
-                    source_hash BLOB NOT NULL, created_at REAL NOT NULL
-                );
-                CREATE INDEX email_events_created ON email_send_events(created_at);
-                PRAGMA user_version = 3;",
-            )
-            .map_err(|e| IdentityInitError(format!("migrate v3: {e}")))?;
+        if version < 3 {
+            transaction
+                .execute_batch(
+                    "ALTER TABLE users ADD COLUMN email_verified_at TEXT;
+                    CREATE TABLE email_codes (
+                        email TEXT PRIMARY KEY, request_id TEXT NOT NULL,
+                        code_hash BLOB NOT NULL, expires_at REAL NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE email_send_events (
+                        request_id TEXT PRIMARY KEY, email TEXT NOT NULL,
+                        source_hash BLOB NOT NULL, created_at REAL NOT NULL
+                    );
+                    CREATE INDEX email_events_created ON email_send_events(created_at);
+                    PRAGMA user_version = 3;",
+                )
+                .map_err(|e| IdentityInitError(format!("migrate v3: {e}")))?;
+        }
+        if version < 4 {
+            // 签到域（Cloudatlas 的 CA_signin / CA_bank / CA_monetary / CA_market 合流）：
+            // profiles = 经济与经验档案（wallet 对 monetary；活期/定期/未读利息对 CA_bank；
+            // total_exp/sign_count/streak/last_sign_day 对 CA_signin）；checkins = 签到流水，
+            // (user_id, day) 主键天然幂等；ledger = 账本，每笔变动一行、可审计，
+            // "今日经验增量"由账本按日求和得出；market = 市场状态单行（利率随机游走）。
+            transaction
+                .execute_batch(
+                    "CREATE TABLE profiles (
+                        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                        wallet INTEGER NOT NULL DEFAULT 0,
+                        bank_demand INTEGER NOT NULL DEFAULT 0,
+                        bank_fixed INTEGER NOT NULL DEFAULT 0,
+                        bank_fixed_rate REAL NOT NULL DEFAULT 0,
+                        interest_unseen_demand INTEGER NOT NULL DEFAULT 0,
+                        interest_unseen_fixed INTEGER NOT NULL DEFAULT 0,
+                        total_exp INTEGER NOT NULL DEFAULT 0,
+                        sign_count INTEGER NOT NULL DEFAULT 0,
+                        streak INTEGER NOT NULL DEFAULT 0,
+                        last_sign_day TEXT,
+                        title TEXT,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO profiles (user_id, updated_at) SELECT id, created_at FROM users;
+                    CREATE TABLE checkins (
+                        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        day TEXT NOT NULL,
+                        signed_at TEXT NOT NULL,
+                        luck INTEGER NOT NULL,
+                        exp_gained INTEGER NOT NULL,
+                        coin_gained INTEGER NOT NULL,
+                        streak INTEGER NOT NULL,
+                        streak_bonus INTEGER NOT NULL DEFAULT 0,
+                        event_name TEXT NOT NULL,
+                        event_desc TEXT NOT NULL,
+                        PRIMARY KEY (user_id, day)
+                    );
+                    CREATE TABLE ledger (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        kind TEXT NOT NULL CHECK (kind IN ('exp', 'coin')),
+                        amount INTEGER NOT NULL,
+                        balance_after INTEGER NOT NULL,
+                        source TEXT NOT NULL,
+                        day TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX ledger_user_day ON ledger(user_id, kind, day);
+                    CREATE TABLE market (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        trend TEXT NOT NULL DEFAULT 'flat',
+                        base_rate REAL NOT NULL DEFAULT 0.03,
+                        volatility REAL NOT NULL DEFAULT 0.05,
+                        last_update TEXT NOT NULL,
+                        history TEXT NOT NULL DEFAULT '[]'
+                    );
+                    PRAGMA user_version = 4;",
+                )
+                .map_err(|e| IdentityInitError(format!("migrate v4: {e}")))?;
+        }
         transaction
             .commit()
             .map_err(|e| IdentityInitError(format!("commit: {e}")))?;

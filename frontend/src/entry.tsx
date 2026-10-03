@@ -9,8 +9,17 @@ type OverlayHandle = ReturnType<NonNullable<Window['LoadingOverlay']>['play']>;
 
 // 进场仪式：遮罩先于一切立起（diagnostic=static 取材模式除外）。
 // 开演期间并行做开机判定（/api/auth/me），视图落定后由对应页面接管遮罩的消散时机。
+// 底色取登录布景的解析实底（昼 #F8F4ED / 夜 #222）——遮罩是全场唯一的开演面，
+// 必须是实底才干净；模块默认的半透明主题色会把布景壁纸洗出一层白发灰
+const bootVeilColor = () => {
+  const backdrop = document.querySelector('.login-background');
+  return backdrop ? getComputedStyle(backdrop).backgroundColor : '#222';
+};
 const diagnosticStatic = new URLSearchParams(location.search).get('diagnostic') === 'static';
-const bootOverlay: OverlayHandle | null = window.LoadingOverlay && !diagnosticStatic ? window.LoadingOverlay.play() : null;
+const bootOverlay: OverlayHandle | null =
+  window.LoadingOverlay && !diagnosticStatic
+    ? window.LoadingOverlay.play({ background: bootVeilColor() })
+    : null;
 
 const main = document.querySelector<HTMLElement>('.login-main');
 const container = document.getElementById('login-card');
