@@ -137,7 +137,10 @@ export default function FortuneCardPage({
   const bgRef = useRef<HTMLDivElement>(null);
   const signRef = useRef<() => void>(() => {});
   const veilRef = useRef<VeilHandle | null>(null);
-  const veiledRef = useRef(false); // 待机期冻结 3D 倾斜：整面卡是点击区，不许在光标下飘
+  // 卡面权威模式（命令式侧的唯一状态源）：boot 数据未定 / veiled 磨砂盖卡
+  // （开机待机+签到+休眠共用）/ active 跟随中 / dormant 盖严定格。
+  // veiled/dormant 都冻结倾斜跟随——整面卡是点击区，不许在光标下飘
+  const modeRef = useRef<'boot' | 'veiled' | 'active' | 'dormant'>('boot');
   const restCardRef = useRef<((immediate?: boolean) => void) | null>(null); // 冬眠用：tilt 回正接口（returnCardToRest 的桥）
   const signingRef = useRef(false); // 冬眠守卫：签到转场进行中不接管
   const wakeRef = useRef<() => void>(() => {});
@@ -523,8 +526,9 @@ export default function FortuneCardPage({
     // 指针 → 弹簧目标：不再每帧直写 transform（那由弹簧循环统一做），这里只
     // 归一化出目标位。档位/重定目标的整套接缝不存在了
     const trackCardPointer = (e: { clientX: number; clientY: number }) => {
-      // 待机期（毛玻璃未散）只冻结"跟随"本身：目标照常换算，散去由追位接上
-      if (veiledRef.current) return;
+      // veiled/dormant（磨砂盖卡或盖严定格）只冻结"跟随"本身：目标照常换算，
+      // 散去由追位接上
+      if (modeRef.current !== 'active') return;
       const rect = cardWrap.getBoundingClientRect();
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
@@ -588,15 +592,17 @@ export default function FortuneCardPage({
       { selector: '.rarity-10 .exp-bar-container', blur: 6 },
     ];
     const frostPanes = new Map<HTMLElement, { pane: HTMLDivElement; inner: HTMLDivElement; radius: number | null; geo: string }>();
-    // 对位几何的两条来源：落定态用 rect（像素级精确）；倾斜中与回正过渡中的
-    // rect 是旋转投影包围盒，量出来就是错的（取景窗会按错几何开窗、糊到空隙上
-    // ——实测翻车过的坑）——改走 offset 布局链：offsetLeft/offsetWidth 是布局值，
-    // 不受 transform 影响，配合内容缩放 (--content-scale) 映射回卡面局部坐标。
-    // 两条路指向同一局部坐标系，交接处结构一致。engage 置未落定，
-    // 回正过渡走完（1.1s）置回落定并按 rect 补一次精确对位。
+    // 对位几何只有一条来源：offset 布局链（offsetLeft/offsetWidth 是布局值，
+    // 不受 transform 影响）+ 内容缩放 (--content-scale) 中心原点映射回卡面
+    // 局部坐标。曾经的"落定态用 rect 补一次精确对位"已删——rect 在倾斜/滑行中
+    // 是旋转投影包围盒，量出来就是错的（取景窗按错几何开窗、糊到空隙上，实测
+    // 翻车过的坑），双路意味着每个调用点都要回答"现在能不能量 rect"；布局链在
+    // 任何姿态下都成立，这类 bug 从构造上不存在。已知边界：offset 系按规范取整，
+    // 静止态对位最大偏差 0.5px（实测 0.19~0.5px）——糊窗内容 25px 模糊下不可见
     // 写入走几何比对缓存：没变的帧零写（getComputedStyle 只在补圆角缓存时跑
     // 一次）——形变/缩放期间的逐帧对位只落真变化的笔，静态帧零成本。
-    // frostSettled 的声明与落定语义在弹簧系统里（"卡在正位且静止"）
+    // frostSettled 的声明与落定语义在弹簧系统里（"卡在正位且静止"），
+    // 现在只服务 snapCardToDevice 的 rect 可信守卫，与取景窗无关
     // offset 链累加：沿 offsetParent 一路加到指定祖先为止（布局值，旋转不变量）
     const chainOffset = (el: HTMLElement, ancestor: HTMLElement) => {
       let x = 0;
@@ -652,23 +658,16 @@ export default function FortuneCardPage({
             entry = { pane, inner, radius: null, geo: '' };
             frostPanes.set(el, entry);
           }
-          if (frostSettled) {
-            const cardRect = card.getBoundingClientRect();
-            const rect = el.getBoundingClientRect();
-            if (!cardRect.width || !rect.width) continue;
-            placePane(entry, el, rect.left - cardRect.left, rect.top - cardRect.top, rect.width, rect.height, s);
-          } else {
-            // 倾斜中：布局链 + 内容缩放映射（面板在 .card-content 缩放子树内，
-            // 其布局盒经 --content-scale 与中心原点映射回卡面坐标）
-            const contentEl = card.querySelector<HTMLElement>('.card-content');
-            if (!contentEl) continue;
-            const contentBox = chainOffset(contentEl, card);
-            const local = chainOffset(el, contentEl);
-            if (!contentBox || !local) continue;
-            const px = contentBox.x + contentBox.w / 2 + (local.x - contentBox.w / 2) * s;
-            const py = contentBox.y + contentBox.h / 2 + (local.y - contentBox.h / 2) * s;
-            placePane(entry, el, px, py, local.w * s, local.h * s, s);
-          }
+          // 布局链 + 内容缩放映射（面板在 .card-content 缩放子树内，
+          // 其布局盒经 --content-scale 与中心原点映射回卡面坐标）
+          const contentEl = card.querySelector<HTMLElement>('.card-content');
+          if (!contentEl) continue;
+          const contentBox = chainOffset(contentEl, card);
+          const local = chainOffset(el, contentEl);
+          if (!contentBox || !local) continue;
+          const px = contentBox.x + contentBox.w / 2 + (local.x - contentBox.w / 2) * s;
+          const py = contentBox.y + contentBox.h / 2 + (local.y - contentBox.h / 2) * s;
+          placePane(entry, el, px, py, local.w * s, local.h * s, s);
         }
       }
       for (const [el, entry] of frostPanes) {
@@ -790,11 +789,14 @@ export default function FortuneCardPage({
         applyFrost(veil, frostUrlRef.current);
         veil.element.addEventListener('click', () => signRef.current());
         veilRef.current = veil;
-        veiledRef.current = true;
+        modeRef.current = 'veiled';
         setVeilActive(true);
       }
       overlay?.dissolve(undefined, () => {
         setStageVisible(true);
+        // 已签用户不建 veil，模式在开机散场即转 active；未签用户停在
+        // veiled（签到揭幕才转 active），不能在这里盖掉
+        if (modeRef.current === 'boot') modeRef.current = 'active';
         // 原版 blur-in 的残留 filter: blur(0px) 会让 fixed 舞台每帧背着渲染表面走
         // （虚拟光标每帧成本 2~3 倍的最大单因子）：转场（0.2s 延迟 + 0.8s）结束后
         // 清成 none，视觉无差、合成成本归零
@@ -839,7 +841,7 @@ export default function FortuneCardPage({
       if (signingRef.current) return;
       const card = cardRef.current;
       const stage = stageRef.current;
-      if (!card || !stage || veiledRef.current) return;
+      if (!card || !stage || modeRef.current !== 'active') return;
       const hint = document.createElement('div');
       hint.className = 'sign-text';
       hint.textContent = '-- 轻触唤醒 --';
@@ -848,13 +850,17 @@ export default function FortuneCardPage({
       applyFrost(veil, frostUrlRef.current);
       veil.element.addEventListener('click', () => wakeRef.current());
       veilRef.current = veil;
-      veiledRef.current = true;
+      modeRef.current = 'veiled';
       setVeilActive(true);
+      const setDormant = () => {
+        modeRef.current = 'dormant';
+        stage.classList.add('dormant');
+      };
       if (document.hidden) {
         // 切屏休眠：后台页 rAF 与定时器全冻结，弹簧滑行会停在半途悬着旧角度。
         // 当场写死正位（immediate）+ 磨砂直接盖严，一切在用户看不见时就位，
         // 回来只有静止的正位卡和满幕磨砂
-        stage.classList.add('dormant');
+        setDormant();
         restCardRef.current?.(true);
       } else {
         // 前台空闲休眠：先归位再盖幕——归位走弹簧滑行（活着的循环），与磨砂
@@ -867,7 +873,7 @@ export default function FortuneCardPage({
         }));
         const freeze = () => {
           if (veilRef.current !== veil) return; // 定格前已被唤醒，不再动过渡
-          stage.classList.add('dormant');
+          setDormant();
           restCardRef.current?.();
         };
         veil.element.addEventListener('transitionend', function onFade(event) {
@@ -922,7 +928,7 @@ export default function FortuneCardPage({
         // 散尽才交还 3D 跟随
         setVeilActive(false);
         veil.dissolve(() => {
-          veiledRef.current = false;
+          modeRef.current = 'active';
           setSigning(false);
           signingRef.current = false;
           // 揭开即接管：弹簧从正位零速滑向指针（软起手是固有性质）
@@ -944,10 +950,12 @@ export default function FortuneCardPage({
     if (!veil) return;
     veilRef.current = null;
     restCardRef.current?.();
+    // 摘 dormant：磨砂还在消散，模式退回 veiled（跟随仍冻结），散尽才 active
     stageRef.current?.classList.remove('dormant');
+    modeRef.current = 'veiled';
     setVeilActive(false);
     veil.dissolve(() => {
-      veiledRef.current = false;
+      modeRef.current = 'active';
       catchUpRef.current?.();
     });
   };
