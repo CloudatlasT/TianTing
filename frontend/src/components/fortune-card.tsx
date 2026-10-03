@@ -138,13 +138,12 @@ export default function FortuneCardPage({
   const signRef = useRef<() => void>(() => {});
   const veilRef = useRef<VeilHandle | null>(null);
   const veiledRef = useRef(false); // 待机期冻结 3D 倾斜：整面卡是点击区，不许在光标下飘
-  const restCardRef = useRef<(() => void) | null>(null); // 冬眠用：tilt 回正接口（returnCardToRest 的桥）
+  const restCardRef = useRef<((immediate?: boolean) => void) | null>(null); // 冬眠用：tilt 回正接口（returnCardToRest 的桥）
   const signingRef = useRef(false); // 冬眠守卫：签到转场进行中不接管
   const wakeRef = useRef<() => void>(() => {});
   const frostUrlRef = useRef<string | null>(null); // 烘焙待机磨砂（loadWallpaper 产出）
   const frostLayerRef = useRef<HTMLDivElement>(null); // 面板磨砂取景窗层（.card 内、card-bg 之上）
   const frostSyncRef = useRef<(() => void) | null>(null); // 取景窗对位入口（布局引擎产出）
-  const connectTiltSmoothlyRef = useRef<(() => void) | null>(null); // 揭开时以入场缓动接管 3D
   const catchUpRef = useRef<(() => void) | null>(null); // 揭开后的追位：把卡面对准当前指针（鼠标不动也追）
   const [stageVisible, setStageVisible] = useState(false);
   const [snapshot, setSnapshot] = useState<CardSnapshot | null>(null);
@@ -382,8 +381,82 @@ export default function FortuneCardPage({
       }
       return moved;
     };
+    // ================= 弹簧动力学（整体替代 CSS 过渡档位体系） =================
+    // 归一指针位 mx/my（-0.5..0.5）各挂一根临界阻尼弹簧，倾斜角与视差都由它
+    // 派生（同一信号源，取景窗复制品与背景天然同步）。每帧朝目标加速、按距离
+    // 衰减：静止入卡速度自然为零（防瞬跳）、跟随指数收敛（无粘滞）、鼠标停后
+    // 平滑落位——档位类、缓启/快档计时器、外围冻结续期整套机制不复存在。
+    // frostSettled 语义收严为"卡在正位且静止"：只有此时 rect 才可信
+    // （倾斜/滑行中是投影包围盒，量不得），snapCardToDevice 的守卫由它承担
+    let frostSettled = true;
+    const SPRING_STIFFNESS = 180;
+    const SPRING_OMEGA = Math.sqrt(SPRING_STIFFNESS);       // ω：15° 摆幅约 0.5s 落位
+    const SPRING_POS_EPS = 5e-4;  // 收敛位移阈：≈0.015° / 0.08px，落点瞬跳不可见
+    const SPRING_VEL_EPS = 2e-3;  // 收敛速度阈：≈0.06°/s / 0.32px/s
+    type Spring = { x: number; v: number; target: number };
+    const mkSpring = (): Spring => ({ x: 0, v: 0, target: 0 });
+    const springMX = mkSpring();
+    const springMY = mkSpring();
+    let springRaf: number | null = null;
+    let springLastT = 0;
+    const applySprings = () => {
+      const rX = springMX.x * 30;
+      const rY = springMY.x * -30;
+      card.style.transform = `rotateY(${rX}deg) rotateX(${rY}deg)`;
+      if (cardBg) {
+        // 视差逐帧取整到 1px（分数像素落点重采样是发糊老根因），落定写精确
+        // 整数目标；取景窗复制品走同一派生值，对位不破
+        const tX = Math.round(springMX.x * -160);
+        const tY = Math.round(springMY.x * -100);
+        cardBg.style.transform = `translateX(${tX}px) translateY(${tY}px)`;
+        card.style.setProperty('--bg-parallax-x', `${tX}px`);
+        card.style.setProperty('--bg-parallax-y', `${tY}px`);
+      }
+    };
+    const settleCard = () => {
+      springRaf = null;
+      if (springMX.target === 0 && springMY.target === 0) {
+        // 只在回正落定做收尾：倾斜姿态停驻（指针停在卡内）时 rect 仍是投影
+        // 包围盒，对位与取景窗都只认布局值路径（frostSettled 维持 false）
+        frostSettled = true;
+        snapCardToDevice(); // 倾斜期间 resize 曾被跳过，落定后补一次（幂等）
+        syncFrostPanes();
+      }
+    };
+    const springTick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0.001, (now - springLastT) / 1000));
+      springLastT = now;
+      const w = Math.sqrt(SPRING_STIFFNESS); // ω（临界阻尼 ζ=1）
+      let moving = false;
+      for (const s of [springMX, springMY]) {
+        // 临界阻尼闭式解逐步积分：d(t) = (d0 + (v0 + ω·d0)·t)·e^(−ωt)。
+        // 数值积分（半隐式欧拉）在临界阻尼上有 ~3% 过冲（实测 15° 目标摆到
+        // 15.4°），闭式解精确无过冲，且切屏归来的大 dt 一步收敛不爆
+        const d0 = s.x - s.target;
+        const b = s.v + w * d0;
+        const e = Math.exp(-w * dt);
+        s.x = s.target + (d0 + b * dt) * e;
+        s.v = (b - w * (d0 + b * dt)) * e;
+        if (Math.abs(s.target - s.x) > SPRING_POS_EPS || Math.abs(s.v) > SPRING_VEL_EPS) moving = true;
+      }
+      if (moving) {
+        applySprings();
+        springRaf = requestAnimationFrame(springTick);
+      } else {
+        springMX.x = springMX.target; springMX.v = 0;
+        springMY.x = springMY.target; springMY.v = 0;
+        applySprings();
+        settleCard();
+      }
+    };
+    const ensureSpringLoop = () => {
+      if (springRaf !== null) return;
+      springLastT = performance.now();
+      springRaf = requestAnimationFrame(springTick);
+    };
+
     const snapCardToDevice = () => {
-      if (cardWrap.classList.contains('tilt-tracking') || cardWrap.classList.contains('tilt-entering')) return;
+      if (!frostSettled) return;
       snapChase = 0;
       const chase = () => {
         if (applySnap() && snapChase < 3) {
@@ -434,8 +507,6 @@ export default function FortuneCardPage({
     let mouseY = 0;
     let mouseLeaveDelay: ReturnType<typeof setTimeout> | null = null;
     let mouseIdleTimer: ReturnType<typeof setTimeout> | null = null;
-    let tiltEntryTimer: ReturnType<typeof setTimeout> | null = null;
-    let tiltFastTimer: ReturnType<typeof setTimeout> | null = null; // 追位软起手后补挂快档的短计时器
     let isTrackingOutside = false;
     let lastPointerX: number | null = null;
     let lastPointerY: number | null = null;
@@ -449,35 +520,10 @@ export default function FortuneCardPage({
     };
     window.addEventListener('mousemove', recordPointer, { passive: true });
 
-    const updateCardTransform = () => {
-      const width = cardWrap.offsetWidth;
-      const height = cardWrap.offsetHeight;
-      if (!width || !height) return;
-      const extent = Math.max(1, Math.abs(mouseX / width) * 2, Math.abs(mouseY / height) * 2);
-      const mousePX = mouseX / width / extent;
-      const mousePY = mouseY / height / extent;
-
-      const rX = mousePX * 30;
-      const rY = mousePY * -30;
-      // 变换串不挂 translateZ：800px 透视下任何非零 Z 都会把整卡投影成分数像素盒、
-      // 整层双线性重采样（壁纸发糊根因）；backdrop-filter 已弃，静止态降级无碍
-      card.style.transform = `rotateY(${rX}deg) rotateX(${rY}deg)`;
-
-      if (cardBg) {
-        // 视差量取整到 1px：非零小数位移会让背景层永远停在分数像素上重采样
-        // （发糊）。步进由 1s transform 过渡抹平，落定必在整数位；取景窗复制品
-        // 走同一取整量，对位不破
-        const tX = Math.round(mousePX * -160);
-        const tY = Math.round(mousePY * -100);
-        cardBg.style.transform = `translateX(${tX}px) translateY(${tY}px)`;
-        // 取景窗内的背景复制品走同一视差量（合成器通道，见 syncFrostPanes 注释）
-        card.style.setProperty('--bg-parallax-x', `${tX}px`);
-        card.style.setProperty('--bg-parallax-y', `${tY}px`);
-      }
-    };
-
+    // 指针 → 弹簧目标：不再每帧直写 transform（那由弹簧循环统一做），这里只
+    // 归一化出目标位。档位/重定目标的整套接缝不存在了
     const trackCardPointer = (e: { clientX: number; clientY: number }) => {
-      // 待机期（毛玻璃未散）只冻结"跟随"本身：档位登记照常，散去即刻无缝接上
+      // 待机期（毛玻璃未散）只冻结"跟随"本身：目标照常换算，散去由追位接上
       if (veiledRef.current) return;
       const rect = cardWrap.getBoundingClientRect();
       lastPointerX = e.clientX;
@@ -485,7 +531,14 @@ export default function FortuneCardPage({
       // 严格对齐原版: e.pageX - offsetLeft - width/2
       mouseX = e.clientX - rect.left - cardWrap.offsetWidth / 2;
       mouseY = e.clientY - rect.top - cardWrap.offsetHeight / 2;
-      updateCardTransform();
+      const width = cardWrap.offsetWidth;
+      const height = cardWrap.offsetHeight;
+      if (!width || !height) return;
+      const extent = Math.max(1, Math.abs(mouseX / width) * 2, Math.abs(mouseY / height) * 2);
+      springMX.target = mouseX / width / extent;
+      springMY.target = mouseY / height / extent;
+      frostSettled = false; // 目标离零即离落定态：rect 不可信，snap 守卫靠它
+      ensureSpringLoop();
     };
 
     const stopOutsideTracking = () => {
@@ -495,26 +548,26 @@ export default function FortuneCardPage({
       mouseIdleTimer = null;
     };
 
-    const returnCardToRest = () => {
+    // immediate：切屏休眠专用——后台 rAF 冻结，弹簧滑不回去，必须当场写死正位
+    // （旧体系靠 dormant 的 transition:none 达成同一效果）
+    const returnCardToRest = (immediate = false) => {
       stopOutsideTracking();
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
       mouseLeaveDelay = null;
-      if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
-      tiltEntryTimer = null;
-      if (tiltFastTimer !== null) clearTimeout(tiltFastTimer);
-      tiltFastTimer = null;
-      cardWrap.classList.remove('tilt-tracking', 'tilt-entering');
       mouseX = 0;
       mouseY = 0;
-      updateCardTransform();
-      // 回正过渡（1s）走完才算落定，落定即补对位——清掉悬停/缩放期间错过的几何变化
-      if (frostRestTimer !== null) clearTimeout(frostRestTimer);
-      frostRestTimer = setTimeout(() => {
-        frostRestTimer = null;
-        frostSettled = true;
-        snapCardToDevice(); // 倾斜期间 resize 曾被跳过，落定后补一次（幂等）
-        syncFrostPanes();
-      }, 1100);
+      springMX.target = 0;
+      springMY.target = 0;
+      if (immediate) {
+        springMX.x = 0; springMX.v = 0;
+        springMY.x = 0; springMY.v = 0;
+        if (springRaf !== null) { cancelAnimationFrame(springRaf); springRaf = null; }
+        applySprings();
+        settleCard();
+        return;
+      }
+      frostSettled = false; // 滑行期间 rect 不可信；落定任务由弹簧 settle 统一执行
+      ensureSpringLoop();
     };
     restCardRef.current = returnCardToRest;
 
@@ -542,9 +595,8 @@ export default function FortuneCardPage({
     // 两条路指向同一局部坐标系，交接处结构一致。engage 置未落定，
     // 回正过渡走完（1.1s）置回落定并按 rect 补一次精确对位。
     // 写入走几何比对缓存：没变的帧零写（getComputedStyle 只在补圆角缓存时跑
-    // 一次）——形变/缩放期间的逐帧对位只落真变化的笔，静态帧零成本
-    let frostSettled = true;
-    let frostRestTimer: ReturnType<typeof setTimeout> | null = null;
+    // 一次）——形变/缩放期间的逐帧对位只落真变化的笔，静态帧零成本。
+    // frostSettled 的声明与落定语义在弹簧系统里（"卡在正位且静止"）
     // offset 链累加：沿 offsetParent 一路加到指定祖先为止（布局值，旋转不变量）
     const chainOffset = (el: HTMLElement, ancestor: HTMLElement) => {
       let x = 0;
@@ -643,72 +695,26 @@ export default function FortuneCardPage({
     };
 
     const onMouseMove = (e: MouseEvent) => trackCardPointer(e);
-    // 进出场登记不设待机守卫：tilt-tracking 档位必须在待机期就挂上，
-    // 否则毛玻璃散去后 transform 还挂在 1s 回弹缓动上，跟随会"一顿一顿"
-    // 入场缓动：3D 管线接管（初次进入或待机/冬眠揭开）时用 0.45s S 曲线滑入，
-    // 避免从正位按前载贝塞尔瞬跳到对鼠标的角度；时长须与 CSS 缓启档同步，
-    // 线性长档会产生恒速滑行的粘滞感（见 fortune-card.css 缓启档注释）
-    const runTiltEntryExpiry = () => {
-      if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
-      tiltEntryTimer = setTimeout(() => {
-        cardWrap.classList.remove('tilt-entering');
-        tiltEntryTimer = null;
-      }, 500);
-    };
-    const connectTiltSmoothly = () => {
-      cardWrap.classList.add('tilt-entering');
-      runTiltEntryExpiry();
-    };
-    connectTiltSmoothlyRef.current = connectTiltSmoothly;
-
-    // 进卡登记与揭开后追位共用：档位登记 +（外围转场时）入场缓动 + 对准指针。
-    // softStart（揭开后追位起手）：先不挂快档，第一段落进常态 1s 缓入缓出——
-    // 从静止零速起步、零速到位滑向指针，250ms 后才补挂快档（进行中的过渡
-    // 不受档位切换影响）。按进卡档起手的话，前载贝塞尔从静止瞬间全速，
-    // 就是唤醒追位那口"突然"
-    const engagePointerAt = (clientX: number, clientY: number, opts?: { softStart?: boolean }) => {
-      const continuing = isTrackingOutside;
+    // 入卡接管：弹簧从当前值（静止=0，速度=0）滑向指针目标——零速起步是弹簧
+    // 的固有性质，不需要入场缓动档与到期计时器；唤醒追位同走此路
+    const engagePointerAt = (clientX: number, clientY: number) => {
       stopOutsideTracking();
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
       mouseLeaveDelay = null;
       // 进卡即离落定态（倾斜中量不得），顺带清掉挂起的回正补对位
       frostSettled = false;
-      if (frostRestTimer !== null) clearTimeout(frostRestTimer);
-      frostRestTimer = null;
-      if (opts?.softStart) {
-        cardWrap.classList.remove('tilt-tracking');
-        if (tiltFastTimer !== null) clearTimeout(tiltFastTimer);
-        tiltFastTimer = setTimeout(() => {
-          cardWrap.classList.add('tilt-tracking');
-          tiltFastTimer = null;
-        }, 250);
-        connectTiltSmoothly();
-      } else {
-        cardWrap.classList.add('tilt-tracking');
-        if (!continuing) {
-          connectTiltSmoothly();
-        } else if (tiltEntryTimer === null && cardWrap.classList.contains('tilt-entering')) {
-          runTiltEntryExpiry(); // 外围冻结的慢速档回卡续期：重新计满才交快档
-        }
-      }
       trackCardPointer({ clientX, clientY });
     };
     const onMouseEnter = (e: MouseEvent) => engagePointerAt(e.clientX, e.clientY);
     const onMouseLeave = () => {
       isTrackingOutside = true;
       window.addEventListener('mousemove', trackOutsidePointer, { passive: true });
-      // 外围跟随继承入场慢速档：边缘摸进来、大角度还在慢滑途中就滑出卡外的话，
-      // 快档(0.6s 前载贝塞尔)会把慢速意图拦腰打断——外围期间冻结入场缓动的
-      // 到期倒计时（类保留、速度不变），回卡内重新计满才交快档，归位时一并清账
-      if (tiltEntryTimer !== null) {
-        clearTimeout(tiltEntryTimer);
-        tiltEntryTimer = null;
-      }
+      // 外围跟随与卡内同一条弹簧信号：不存在"快档打断慢滑"的档位接缝，
+      // 无需冻结任何东西；1s 无移动即回正（scheduleOutsideRest）
       scheduleOutsideRest();
     };
-    // 揭开后的追位：指针停在卡内→软起手滑向指针；停在卡外→接外围跟随档
-    // （常态 1s 缓入缓出，本就是零速起手的滑行）。跟随本身挂在 mousemove 上，
-    // 鼠标不动就没有事件，卡面永远对不准指针
+    // 揭开后的追位：指针停在卡内→接管滑向指针；停在卡外→接外围跟随档。
+    // 跟随本身挂在 mousemove 上，鼠标不动就没有事件，卡面永远对不准指针
     const catchUpToPointer = () => {
       if (lastClientX === null || lastClientY === null) return;
       const rect = cardWrap.getBoundingClientRect();
@@ -716,7 +722,7 @@ export default function FortuneCardPage({
         lastClientX >= rect.left && lastClientX <= rect.right &&
         lastClientY >= rect.top && lastClientY <= rect.bottom;
       if (inside) {
-        engagePointerAt(lastClientX, lastClientY, { softStart: true });
+        engagePointerAt(lastClientX, lastClientY);
       } else {
         if (!isTrackingOutside) onMouseLeave();
         trackCardPointer({ clientX: lastClientX, clientY: lastClientY });
@@ -741,9 +747,7 @@ export default function FortuneCardPage({
       stopOutsideTracking();
       window.removeEventListener('mousemove', recordPointer);
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
-      if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
-      if (tiltFastTimer !== null) clearTimeout(tiltFastTimer);
-      if (frostRestTimer !== null) clearTimeout(frostRestTimer);
+      if (springRaf !== null) cancelAnimationFrame(springRaf);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -847,16 +851,15 @@ export default function FortuneCardPage({
       veiledRef.current = true;
       setVeilActive(true);
       if (document.hidden) {
-        // 切屏休眠：后台页 rAF 与定时器全冻结，淡入/定格若按前台节奏等
-        // transitionend，整条链路会推迟到回来的那一帧齐爆——旧角度悬着、
-        // 磨砂突现、归位闪跳。改为当场掐过渡瞬时归位定格、磨砂直接盖严，
-        // 一切在用户看不见时就位，回来只有静止的正位卡和满幕磨砂。
+        // 切屏休眠：后台页 rAF 与定时器全冻结，弹簧滑行会停在半途悬着旧角度。
+        // 当场写死正位（immediate）+ 磨砂直接盖严，一切在用户看不见时就位，
+        // 回来只有静止的正位卡和满幕磨砂
         stage.classList.add('dormant');
-        restCardRef.current?.();
+        restCardRef.current?.(true);
       } else {
-        // 前台空闲休眠：先归位再盖幕——归位走活着的过渡动画（悬停 0.6s /
-        // 常态 1s 档原样），与磨砂 0.8s 淡入同步铺开、藏在幕布后面；盖严
-        // （transitionend 或兜底）才 dormant 定格收尾差，全程无可见跳变。
+        // 前台空闲休眠：先归位再盖幕——归位走弹簧滑行（活着的循环），与磨砂
+        // 0.8s 淡入同步铺开、藏在幕布后面；盖严（transitionend 或兜底）才
+        // dormant 定格收尾差，全程无可见跳变
         restCardRef.current?.();
         veil.element.classList.add('loading-fade');
         requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -922,8 +925,7 @@ export default function FortuneCardPage({
           veiledRef.current = false;
           setSigning(false);
           signingRef.current = false;
-          // 揭开即接管：追位软起手，从正位零速滑向指针，而非瞬间全速
-          connectTiltSmoothlyRef.current?.();
+          // 揭开即接管：弹簧从正位零速滑向指针（软起手是固有性质）
           catchUpRef.current?.();
         });
       } else {
@@ -946,7 +948,6 @@ export default function FortuneCardPage({
     setVeilActive(false);
     veil.dissolve(() => {
       veiledRef.current = false;
-      connectTiltSmoothlyRef.current?.();
       catchUpRef.current?.();
     });
   };

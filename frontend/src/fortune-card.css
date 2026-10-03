@@ -140,19 +140,9 @@ body.fortune-view {
     height: calc(var(--w-wide) * 0.6);
 }
 
-.fortune-stage .card-wrap.tilt-tracking {
-    --tilt-duration: 0.6s;
-    --tilt-easing: cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-/* 入卡缓启档：S 曲线起步速度≈0（防从正位瞬跳到对鼠标角度的职责不变），
-   但不用线性——线性无减速段（鼠标停后恒速滑完剩余角度）且逐帧重定位时
-   滞后≈光标速度×时长（0.8s 就是持续的粘滞感）；0.45s S 曲线带加减速，
-   落位收得住，到期计时见 runTiltEntryExpiry（两者要同步改） */
-.fortune-stage .card-wrap.tilt-tracking.tilt-entering {
-    --tilt-duration: 0.45s;
-    --tilt-easing: cubic-bezier(0.445, 0.05, 0.55, 0.95);
-}
+/* 倾斜/视差不走 CSS 过渡档位：由 TSX 弹簧动力学逐帧直写（零速起步防瞬跳、
+   指数收敛无粘滞、落位有减速，档位切换接缝与冻结续期特判整套消失）。
+   下面各元素的 transition 只保留 opacity/box-shadow 类属性 */
 
 /* ================= 卡片主体与高光柔和消散 ================= */
 .fortune-stage .card {
@@ -175,7 +165,6 @@ body.fortune-view {
         inset #333333 0 0 0 5px,
         inset rgba(255, 255, 255, 0.45) 0 0 0 6px;
     transition:
-        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
         box-shadow 2.5s cubic-bezier(0.445, 0.05, 0.55, 0.95);
     will-change: transform, box-shadow;
     transform-style: preserve-3d;
@@ -184,7 +173,6 @@ body.fortune-view {
 /* 悬停状态：1.5s 柔和点亮白色辉光与高光轮廓 */
 .fortune-stage .card-wrap:hover .card {
     transition:
-        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
         box-shadow 1.5s cubic-bezier(0.23, 1, 0.32, 1);
     box-shadow:
         rgba(255, 255, 255, 0.22) 0 0 45px 6px,
@@ -460,14 +448,12 @@ body.fortune-view {
     background-size: cover;
     opacity: 0.5;
     transform: translate(var(--bg-parallax-x, 0px), var(--bg-parallax-y, 0px));
-    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95),
-        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95));
+    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95);
 }
 
 .fortune-stage .card-wrap:hover .frost-pane-inner {
     opacity: 0.85;
-    transition: opacity 5s cubic-bezier(0.23, 1, 0.32, 1),
-        transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95));
+    transition: opacity 5s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .fortune-stage .exp-bar-container {
@@ -568,15 +554,13 @@ body.fortune-view {
     pointer-events: none;
     z-index: 0;
     opacity: 0.5;
-    transition: transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
-        opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95);
+    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95);
     will-change: transform, opacity;
 }
 
 .fortune-stage .card-wrap:hover .card-bg {
     opacity: 0.85;
-    transition: transform var(--tilt-duration, 1s) var(--tilt-easing, cubic-bezier(0.445, 0.05, 0.55, 0.95)),
-        opacity 5s cubic-bezier(0.23, 1, 0.32, 1);
+    transition: opacity 5s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* 压暗已并入 .card-bg 的背景层（gradient+url 同层绘制），独立 overlay 节点已移除 */
