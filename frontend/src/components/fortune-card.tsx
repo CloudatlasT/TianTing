@@ -534,7 +534,7 @@ export default function FortuneCardPage({
       { selector: '.header-info-bar', blur: 10 },
       { selector: '.rarity-10 .exp-bar-container', blur: 6 },
     ];
-    const frostPanes = new Map<HTMLElement, { pane: HTMLDivElement; inner: HTMLDivElement; radius: number; geo: string }>();
+    const frostPanes = new Map<HTMLElement, { pane: HTMLDivElement; inner: HTMLDivElement; radius: number | null; geo: string }>();
     // 对位几何的两条来源：落定态用 rect（像素级精确）；倾斜中与回正过渡中的
     // rect 是旋转投影包围盒，量出来就是错的（取景窗会按错几何开窗、糊到空隙上
     // ——实测翻车过的坑）——改走 offset 布局链：offsetLeft/offsetWidth 是布局值，
@@ -558,7 +558,9 @@ export default function FortuneCardPage({
       }
       return { x, y, w: el.offsetWidth, h: el.offsetHeight };
     };
-    const placePane = (entry: { pane: HTMLDivElement; inner: HTMLDivElement; radius: number; geo: string }, el: HTMLElement, px: number, py: number, pw: number, ph: number, s: number) => {
+    const placePane = (entry: { pane: HTMLDivElement; inner: HTMLDivElement; radius: number | null; geo: string }, el: HTMLElement, px: number, py: number, pw: number, ph: number, s: number) => {
+      // 圆角缓存必须以 null 起步：??= 对 0 不生效，0 起步会让首次读值永不执行，
+      // 所有取景窗停在 0 圆角、方角从面板圆角外凸
       const radius = ((entry.radius ??= parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0)) * s;
       const iw = card.offsetWidth + 160;
       const ih = card.offsetHeight + 100;
@@ -595,7 +597,7 @@ export default function FortuneCardPage({
             inner.style.filter = `blur(${spec.blur}px)`;
             pane.appendChild(inner);
             layer.appendChild(pane);
-            entry = { pane, inner, radius: 0, geo: '' };
+            entry = { pane, inner, radius: null, geo: '' };
             frostPanes.set(el, entry);
           }
           if (frostSettled) {
@@ -643,14 +645,15 @@ export default function FortuneCardPage({
     const onMouseMove = (e: MouseEvent) => trackCardPointer(e);
     // 进出场登记不设待机守卫：tilt-tracking 档位必须在待机期就挂上，
     // 否则毛玻璃散去后 transform 还挂在 1s 回弹缓动上，跟随会"一顿一顿"
-    // 入场缓动：3D 管线接管（初次进入或待机/冬眠揭开）时用 0.8s 线性滑入，
-    // 避免从正位按前载贝塞尔瞬跳到对鼠标的角度
+    // 入场缓动：3D 管线接管（初次进入或待机/冬眠揭开）时用 0.45s S 曲线滑入，
+    // 避免从正位按前载贝塞尔瞬跳到对鼠标的角度；时长须与 CSS 缓启档同步，
+    // 线性长档会产生恒速滑行的粘滞感（见 fortune-card.css 缓启档注释）
     const runTiltEntryExpiry = () => {
       if (tiltEntryTimer !== null) clearTimeout(tiltEntryTimer);
       tiltEntryTimer = setTimeout(() => {
         cardWrap.classList.remove('tilt-entering');
         tiltEntryTimer = null;
-      }, 800);
+      }, 500);
     };
     const connectTiltSmoothly = () => {
       cardWrap.classList.add('tilt-entering');

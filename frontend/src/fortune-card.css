@@ -145,9 +145,13 @@ body.fortune-view {
     --tilt-easing: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+/* 入卡缓启档：S 曲线起步速度≈0（防从正位瞬跳到对鼠标角度的职责不变），
+   但不用线性——线性无减速段（鼠标停后恒速滑完剩余角度）且逐帧重定位时
+   滞后≈光标速度×时长（0.8s 就是持续的粘滞感）；0.45s S 曲线带加减速，
+   落位收得住，到期计时见 runTiltEntryExpiry（两者要同步改） */
 .fortune-stage .card-wrap.tilt-tracking.tilt-entering {
-    --tilt-duration: 0.8s;
-    --tilt-easing: linear;
+    --tilt-duration: 0.45s;
+    --tilt-easing: cubic-bezier(0.445, 0.05, 0.55, 0.95);
 }
 
 /* ================= 卡片主体与高光柔和消散 ================= */
@@ -439,6 +443,11 @@ body.fortune-view {
     position: absolute;
     overflow: hidden;
     background-color: #333333;
+    /* 窗要圆角裁切的内层复制品是合成层（blur+transform），裁切者自身若不提升，
+       圆角在合成器走无抗锯齿 scissor——圆角边缘毛刺、动画中尤甚。提升后裁切
+       改走合成器遮罩，边缘平滑。透视下 z=0 缩放恰为 1；窗内是已模糊内容加
+       实底，即便分数像素落点也无高频可糊 */
+    transform: translateZ(0);
 }
 
 .fortune-stage .frost-pane-inner {
