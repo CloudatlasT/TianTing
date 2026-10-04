@@ -14,11 +14,19 @@
   <script src="/assets/login-background.js"></script>
   <link rel="stylesheet" href="/assets/loading-overlay.css" id="loading-overlay-style">
   <script src="/assets/loading-overlay.js" data-autoplay></script>
+  <link rel="stylesheet" href="/assets/plove.css">
   <script src="/assets/plove-boot.js" defer></script>
 </head>
 
 <body>
   <div class="login-background" id="login-background" aria-hidden="true"></div>
+  <!-- 三栏骨架：左右是小窗位（后续做可折叠），中栏是主体位（后续上下分层、
+       折叠分级）。骨架期三格均分、上下通顶底，样式全在 plove.css（CSP 禁内联） -->
+  <main class="plove-layout" aria-label="plove 工作台">
+    <section class="plove-pane" id="plove-left" aria-label="左栏"></section>
+    <section class="plove-pane" id="plove-main" aria-label="主栏"></section>
+    <section class="plove-pane" id="plove-right" aria-label="右栏"></section>
+  </main>
   <button class="theme-toggle" id="theme-toggle" type="button" aria-label="夜间模式" aria-pressed="false">
     <svg class="theme-icon theme-icon--odd" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"
       focusable="false">

@@ -183,6 +183,7 @@ asset_handler!(
     "loading-overlay.js",
     "text/javascript; charset=utf-8"
 );
+asset_handler!(plove_style, "plove.css", "text/css; charset=utf-8");
 asset_handler!(
     plove_boot_script,
     "plove-boot.js",
@@ -292,6 +293,10 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/assets/loading-overlay.js",
             get(loading_overlay_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/plove.css",
+            get(plove_style).fallback(method_not_allowed),
         )
         .route(
             "/assets/plove-boot.js",
