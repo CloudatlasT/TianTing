@@ -241,6 +241,9 @@ async fn login_page_and_assets_are_served() {
         ("/login/", "text/html; charset=utf-8"),
         ("/assets/login-background.css", "text/css; charset=utf-8"),
         ("/assets/login-background.js", "text/javascript; charset=utf-8"),
+        ("/assets/loading-overlay.css", "text/css; charset=utf-8"),
+        ("/assets/loading-overlay.js", "text/javascript; charset=utf-8"),
+        ("/assets/plove-boot.js", "text/javascript; charset=utf-8"),
         ("/assets/comet-card.css", "text/css; charset=utf-8"),
         ("/assets/comet-card.js", "text/javascript; charset=utf-8"),
     ] {
@@ -251,6 +254,19 @@ async fn login_page_and_assets_are_served() {
     let reply = send(&harness.router, get("/assets/comet-day.webp", "avum.cc")).await;
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("content-type").as_deref(), Some("image/webp"));
+}
+
+#[tokio::test]
+async fn plove_page_is_served() {
+    let harness = harness(100);
+    for path in ["/plove", "/plove/"] {
+        let reply = send(&harness.router, get(path, "avum.cc")).await;
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(
+            reply.header("content-type").as_deref(),
+            Some("text/html; charset=utf-8")
+        );
+    }
 }
 
 #[tokio::test]

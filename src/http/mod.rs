@@ -127,6 +127,23 @@ async fn card_page(State(state): State<AppState>, request: Request) -> Response 
     .await
 }
 
+/// /plove：空白工作页。不挂 login.html 壳——那会跑登录/卡页逻辑；零脚本零样式，
+/// CSP 下天然合规。未加会话守卫：页面暂无内容可保护，有内容时再上门槛
+async fn plove_page(State(state): State<AppState>, request: Request) -> Response {
+    let if_none_match = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    assets::serve_public(
+        &state,
+        "plove.html",
+        "text/html; charset=utf-8",
+        if_none_match.as_deref(),
+    )
+    .await
+}
+
 macro_rules! asset_handler {
     ($name:ident, $file:literal, $media:literal) => {
         async fn $name(State(state): State<AppState>, request: Request) -> Response {
@@ -164,6 +181,11 @@ asset_handler!(
 asset_handler!(
     loading_overlay_script,
     "loading-overlay.js",
+    "text/javascript; charset=utf-8"
+);
+asset_handler!(
+    plove_boot_script,
+    "plove-boot.js",
     "text/javascript; charset=utf-8"
 );
 asset_handler!(comet_day_image, "comet-day.webp", "image/webp");
@@ -245,6 +267,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/login/", get(login_page).fallback(method_not_allowed))
         .route("/card", get(card_page).fallback(method_not_allowed))
         .route("/card/", get(card_page).fallback(method_not_allowed))
+        .route("/plove", get(plove_page).fallback(method_not_allowed))
+        .route("/plove/", get(plove_page).fallback(method_not_allowed))
         .route(
             "/assets/login-background.css",
             get(login_background_style).fallback(method_not_allowed),
@@ -268,6 +292,10 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/assets/loading-overlay.js",
             get(loading_overlay_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/plove-boot.js",
+            get(plove_boot_script).fallback(method_not_allowed),
         )
         .route(
             "/assets/comet-day.webp",
