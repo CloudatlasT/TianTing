@@ -162,11 +162,45 @@
   // 原生右键菜单退场：右键交互以后走自研菜单（暂未提供前，右键不响应）
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  // —— 涂抹点灯 × 触屏滚动仲裁 ——
+  // 星野的涂抹点灯（login-background.js）靠 pointermove 连续喂点亮；触屏上
+  // 竖直拖动会被 .plove-layout 的 pan-y 滚动裁决抢走（pointercancel 掐断
+  // pointer 流，只有落笔那一下亮，横斜方向没有可滚的轴所以丝滑）。
+  // 仲裁：只对「起手在栏目卡/固定组件之外」的触摸，从第一个 touchmove 起
+  // preventDefault 屏蔽默认滚动——赶在浏览器起滚之前，pointer 流不断，
+  // 点灯全程跟手；栏目卡上的触摸不拦，列表滚动照旧，画画与滚列表各得其所
+  let drawingPanBlock = null;
+  const stopPanBlock = () => {
+    if (drawingPanBlock) {
+      document.removeEventListener('touchmove', drawingPanBlock);
+      drawingPanBlock = null;
+    }
+  };
+  const PLOVE_SCROLL_ZONES = '.plove-pane, .plove-add-pane, .plove-sync-badge, .plove-identity, .theme-toggle';
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse') return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target && target.closest(PLOVE_SCROLL_ZONES)) return;
+    stopPanBlock();
+    drawingPanBlock = (ev) => { ev.preventDefault(); };
+    document.addEventListener('touchmove', drawingPanBlock, { passive: false });
+  }, true);
+  document.addEventListener('pointerup', stopPanBlock, true);
+  document.addEventListener('pointercancel', stopPanBlock, true);
+
   // 多击梯子截断（用户定档）：三击及以上不再升级成整行/整段选择。
   // 读视图的三击是浏览器默认动作，preventDefault 即可；
-  // 编辑器里整行选择是 CodeMirror 自己按 detail>=3 实现的，
-  // 必须连事件一起拦下不让它看见。单击定位、双击选词不受影响
+  // 剧透块内：任何连击都不起选区，点按=干净开关遮盖（手机端原生即如此，
+  // 桌面端这里对齐）——preventDefault 掐掉选区起点，click 照常触发切换；
+  // 双击及以上的取词/选行连事件一起拦下不让 CodeMirror 和浏览器看见
   document.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.plove-spoiler')) {
+      e.preventDefault();
+      if (e.detail >= 2) e.stopPropagation();
+      return;
+    }
+    // 编辑器里整行选择是 CodeMirror 自己按 detail>=3 实现的，
+    // 必须连事件一起拦下不让它看见。单击定位、双击选词不受影响
     if (e.detail >= 3 && e.target.closest('.plove-article-view, .cm-editor')) {
       e.preventDefault();
       e.stopPropagation();
@@ -229,14 +263,19 @@
     const sameSnapshot = (a, b) =>
       a.title === b.title && a.subtitle === b.subtitle && a.content === b.content;
 
-    // 云端静默自动保存（每栏目独立防抖；新栏目首存由服务端发真实 id）
+    // 云端静默自动保存（每栏目独立防抖；新栏目首存由服务端发真实 id）。
+    // pendingSaves 记「排队中的请求」数：防抖重排不计重（clearTimeout 吞掉
+    // 的那次不会再来，重复 +1 会让计数永远回不到 0——"同步中"焊死的根源）
     const scheduleSave = (section) => {
       if (!canEdit) return;
       const snapshot = snapshotOf(section);
       if (section.lastSaved && sameSnapshot(section.lastSaved, snapshot)) return; // 脏检查
 
-      if (pendingSaves === 0) setBadge('同步中...', true);
-      pendingSaves += 1;
+      if (!section.saveQueued) {
+        if (pendingSaves === 0) setBadge('同步中...', true);
+        pendingSaves += 1;
+        section.saveQueued = true;
+      }
       clearTimeout(section.saveTimer);
       section.saveTimer = setTimeout(async () => {
         try {
@@ -266,7 +305,13 @@
           lastSaveFailed = true;
         }
         pendingSaves -= 1;
+        section.saveQueued = false;
         if (pendingSaves === 0) setBadge(lastSaveFailed ? '未保存' : '云端已同步', false);
+        // 请求飞行期间的再编辑不会进已发出的请求体：落定后复查脏标记，
+        // 没同步完就再排一轮（否则那些字要等下一次输入才会被保存）
+        if (!section.lastSaved || !sameSnapshot(section.lastSaved, snapshotOf(section))) {
+          scheduleSave(section);
+        }
       }, 600);
     };
 
@@ -514,7 +559,9 @@
       const header = section.els.header;
       header.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || !layout.classList.contains('is-editing')) return;
-        if (isHeaderWidget(e.target)) return; // 输入框/按钮上的按压归它们自己
+        // 输入框/铅笔上的按压归它们自己（把手不排除——它就是起手区的一部分，
+        // 排除了它六点把手反而拖不动）
+        if (e.target.closest('.plove-edit-btn, .plove-title-input, .plove-subtitle-input')) return;
         e.preventDefault(); // 按住标题栏别变成框选/原生拖拽
         const pane = section.els.pane;
         const pointerId = e.pointerId;
@@ -526,8 +573,8 @@
         // 元素与其高度，换位时才交换。事件路径上零布局读取；且必须走 offset
         // 链——getBoundingClientRect 会被进行中的 transform 污染（"吸附"病根）
         const GAP = 12; // 卡列缝，与 .plove-layout 的 gap 同数（指针领地判据的半缝容差用）
-        const els = domPanes();
-        const tops = els.map((p) => p.offsetTop);
+        let els = domPanes();
+        let tops = els.map((p) => p.offsetTop);
         let curIndex = els.indexOf(pane);
         // 指针锚定：面板顶始终跟到「指针内容坐标 - 按点」——跟手且与槽位无关，
         // 换位判据=指针落在哪个槽位的领地，高栏再高也挡不住跨越（中线判据的病根）
@@ -554,13 +601,21 @@
         // 所以每次换位后必须重新捕获，否则下一帧事件就断了（拖拽冻死）
         const moveSlot = (dir) => {
           const otherIndex = curIndex + dir;
-          if (dir > 0) els[otherIndex].after(pane);
-          else els[otherIndex].before(pane);
-          // 邻栏从旧位（tops[other]）让到新位（tops[cur]）：回摆量 = 旧 - 新，
-          // 写反了就会镜像跳到新位另一侧再滑回（"闪到某处"）
-          flip(els[otherIndex], tops[otherIndex] - tops[curIndex]);
+          const neighbor = els[otherIndex];
+          // 换位前后各读一次真实布局（offsetTop 是布局值，不受 transform 污染）：
+          // 栏高不一致时，冻结快照与现实差出一个「高度差」且随换位累积——拖高卡
+          // 下移越过矮卡后，卡体骑到手指上方、鼠标"握着"变成卡尾（实测病根）。
+          // 邻栏回摆量 = 其旧位顶 - 新位顶，同样取真实值
+          const neighborOldTop = neighbor.offsetTop;
+          if (dir > 0) neighbor.after(pane);
+          else neighbor.before(pane);
           [els[curIndex], els[otherIndex]] = [els[otherIndex], els[curIndex]];
+          tops = els.map((p) => p.offsetTop);
+          flip(neighbor, neighborOldTop - tops[curIndex]);
           curIndex = otherIndex;
+          // 当帧就把拖拽面板写到位：不等下一帧 step，换位瞬间零闪跳
+          const pointerY = pendingY + layout.scrollTop;
+          pane.style.transform = `translateY(${pointerY - grabOffset - tops[curIndex]}px)`;
           header.setPointerCapture(pointerId);
           moved = true;
         };

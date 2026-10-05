@@ -9,9 +9,8 @@ html {
   --star-background: #222;
   --star-dot-color: #666;
   --star-night-opacity: 1;
-  background: linear-gradient(110deg, #333 0.6%, #222);
-  background-size: 1920px 1080px;
-  background-repeat: no-repeat;
+  /* 只留纯色底：夜里那层渐变由 .login-background::before 按透明度过渡绘制——
+     html 层若烘着渐变图，昼夜切换就是图片替换（瞬变），颜色过渡救不了它 */
   background-color: #222;
   transition: background-color 1.2s linear;
 }
@@ -20,7 +19,7 @@ html[data-theme="day"] {
   --star-background: #F8F4ED;
   --star-dot-color: rgb(184, 176, 165);
   --star-night-opacity: 0;
-  background: #F8F4ED;
+  background-color: #F8F4ED;
 }
 
 body {

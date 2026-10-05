@@ -15,6 +15,11 @@ body {
   touch-action: manipulation;
 }
 
+/* 安卓默认点按高亮退场：淡蓝直角块不跟圆角裁切，和玻璃件不搭 */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
 .login-main {
   position: fixed;
   inset: 0;

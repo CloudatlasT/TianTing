@@ -21,6 +21,11 @@
 /* ================= 卡页页面壳：沿用登录布景与主题切换 ================= */
 body.fortune-view {
     overflow: hidden !important;
+    /* 根滚动的最后一钉：body 定死在视口上——html/viewport 层面再无可滚动轴，
+       浏览器没有任何竖直手势可抢（横竖拖动不对称=滚动轴存在的特征） */
+    position: fixed;
+    inset: 0;
+    width: 100%;
 }
 
 /* ================= 全屏舞台：随消散遮罩同步登场 ================= */
@@ -114,16 +119,10 @@ body.fortune-view {
     margin: 10px;
     transform: perspective(800px);
     transform-style: preserve-3d;
-    /* 卡片投影（厚度/悬浮感的来源）：挂在未旋转的 wrap 上——影子方向恒定
-       （光从上来），卡体倾斜时影子纹丝不动，比跟着卡转的 box-shadow 更像
-       真实悬浮；影层不参与卡面重栅格化，倾斜零额外成本 */
-    border-radius: 12px;
-    box-shadow:
-        0 28px 60px -12px rgba(0, 0, 0, 0.5),
-        0 12px 24px -8px rgba(0, 0, 0, 0.35);
-    /* 尺寸不走 CSS 过渡：width/height 由 TSX 尺寸弹簧逐帧直写（窗口拖拽目标
-       连续移动、跨阈 morph 一次自然滑行，皆无重启/掐死接缝），与指针弹簧
-       同一哲学。此处 width/height 规则只是弹簧写入前的首帧回退 */
+    /* 此处刻意不放任何投影：wrap 不随卡体旋转，它的影子在倾斜时会露出
+       一圈不跟着转的圆角"底板"（两轮实测都被认成"透明的固定的底"）。
+       厚度感由 .card 自身随卡旋转的阴影承担；此处 width/height 规则只是
+       弹簧写入前的首帧回退 */
 }
 
 .fortune-stage .card-wrap,
@@ -169,7 +168,7 @@ body.fortune-view {
     box-shadow:
         rgba(255, 255, 255, 0) 0 0 0 0,
         rgba(255, 255, 255, 0) 0 0 0 0,
-        0 12px 28px -4px rgba(0, 0, 0, 0.45),
+        0 18px 42px -6px rgba(0, 0, 0, 0.55),
         inset #333333 0 0 0 5px,
         inset rgba(255, 255, 255, 0.45) 0 0 0 6px;
     transition:
@@ -448,15 +447,18 @@ body.fortune-view {
 
 .fortune-stage .frost-pane-inner {
     position: absolute;
-    /* 与 .card-bg 完全同源：--card-bg-image 已含 0.35 压暗层，这里不再叠一遍
-       （叠两遍磨砂会明显偏暗） */
+    /* 与 .card-bg 完全同源：压暗走 background-color + multiply（见 .card-bg 注释），
+       图片层本身不再带渐变 */
     background-image: var(--card-bg-image, linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0)));
+    background-color: rgba(0, 0, 0, var(--face-dim, 0.35));
+    background-blend-mode: multiply;
     background-repeat: no-repeat;
     background-position: center;
     background-size: cover;
     opacity: 0.5;
     transform: translate(var(--bg-parallax-x, 0px), var(--bg-parallax-y, 0px));
-    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95);
+    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95),
+        background-color 1.2s linear;
 }
 
 .fortune-stage .card-wrap:hover .frost-pane-inner {
@@ -553,22 +555,27 @@ body.fortune-view {
     left: -80px;
     width: calc(100% + 160px);
     height: calc(100% + 100px);
-    /* 压暗 tint 与壁纸同层绘制（gradient 在上、图在下）。原版是独立 overlay 兄弟层，
-       但磨砂(backdrop-filter)重栅格化时会和底层图层组踩不同步，闪出一条缺压暗的
-       更亮横带（0.35 这个生效值即原版 overlay 的值，详见原版 card.css 0.42 之辨） */
+    /* 压暗不再烘进图片渐变：图片层只放 url（永不变），压暗走 background-color
+       + multiply（黑 × 图 = 按透明度压暗，等价原渐变叠层）。昼夜切换只动
+       background-color——纯颜色过渡，磨砂取景窗的模糊复制层不再整图重栅格化，
+       瓦片"扩散漂移"从机制上消失。压暗若与图同层烘死，切换就是一次图片替换 */
+    background-color: rgba(0, 0, 0, var(--face-dim, 0.35));
+    background-blend-mode: multiply;
     background-repeat: no-repeat;
     background-position: center;
     background-size: cover;
     pointer-events: none;
     z-index: 0;
     opacity: 0.5;
-    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95);
+    transition: opacity 5s 1s cubic-bezier(0.445, 0.05, 0.55, 0.95),
+        background-color 1.2s linear;
     will-change: transform, opacity;
 }
 
 .fortune-stage .card-wrap:hover .card-bg {
     opacity: 0.85;
-    transition: opacity 5s cubic-bezier(0.23, 1, 0.32, 1);
+    transition: opacity 5s cubic-bezier(0.23, 1, 0.32, 1),
+        background-color 1.2s linear;
 }
 
 /* 压暗已并入 .card-bg 的背景层（gradient+url 同层绘制），独立 overlay 节点已移除 */
@@ -906,9 +913,14 @@ body.fortune-view {
     }
 
     body.fortune-view .login-background,
+    body.fortune-view .login-background::before,
     body.fortune-view .login-background *,
     body.fortune-view .theme-toggle,
     body.fortune-view .theme-toggle * {
+        transition: none !important;
+    }
+
+    html {
         transition: none !important;
     }
 }

@@ -170,11 +170,11 @@ export default function FortuneCardPage({
     observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
   }, []);
-  // 卡面压暗档：夜晚维持原版 0.35，白天减到 0.12（浅色布景下整卡显得死黑）
+  // 卡面压暗档：夜晚维持原版 0.35，白天减到 0.12（浅色布景下整卡显得死黑）。
+  // 压暗走 --face-dim + multiply 混合（见 .card-bg 注释），图片层永不变——
+  // 昼夜切换是纯颜色过渡，磨砂窗不再整图重栅格化
   const faceDim = theme === 'day' ? 0.12 : 0.35;
-  const cardFaceImage = bgUrl
-    ? `linear-gradient(rgba(0, 0, 0, ${faceDim}), rgba(0, 0, 0, ${faceDim})), url('${bgUrl}')`
-    : undefined;
+  const cardFaceImage = bgUrl ? `url('${bgUrl}')` : undefined;
 
   // 布局引擎 + 3D 透视引擎：原版逐行移植，只把 getElementById 换成 refs
   useEffect(() => {
@@ -1286,6 +1286,7 @@ export default function FortuneCardPage({
     '--exp-new-display': experience.newPercent > 0 ? 'block' : 'none',
     // 取景窗内的背景复制品与 .card-bg 同源（见 syncFrostPanes 注释）
     '--card-bg-image': cardFaceImage,
+    '--face-dim': faceDim,
   } as CSSProperties;
 
   const rarityClass = experience.rarity > 0 ? ` rarity-${experience.rarity}` : '';

@@ -11,6 +11,8 @@ html {
   /* 触屏兜底：双击放大退场（iOS 无视 viewport 的 user-scalable=no）；
      .plove-layout 另收 pan-y，滚动保留、捏合也退场 */
   touch-action: manipulation;
+  /* 安卓默认点按高亮退场：淡蓝直角块不跟圆角裁切，和玻璃件不搭 */
+  -webkit-tap-highlight-color: transparent;
 }
 
 html[data-theme="day"] {
@@ -746,6 +748,19 @@ html[data-theme="day"] .plv-spoiler.is-open {
              calc(5px + env(safe-area-inset-right, 0px))
              calc(24px + env(safe-area-inset-bottom, 0px))
              calc(5px + env(safe-area-inset-left, 0px));
+  }
+}
+
+/* 触屏：昼夜切换瞬时换装——1.2s 全屏颜色渐变会让玻璃卡的 backdrop-filter
+   每帧重采样，手机上画面抽搐（卡页早有同款处理，两页同拍）；
+   桌面端保留渐变仪式感 */
+@media (hover: none) and (pointer: coarse) {
+  html,
+  .login-background,
+  .login-background::before,
+  .theme-toggle,
+  .theme-toggle * {
+    transition: none !important;
   }
 }
 

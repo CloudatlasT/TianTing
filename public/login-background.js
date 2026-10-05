@@ -564,6 +564,9 @@
     function onPointerDown(event) {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (event.target instanceof Element && event.target.closest('.login-main')) return;
+      // 卡页：摸在卡片上（倾斜/面板交互）不是画画——不然每次落卡都 beginStroke
+      // 即时点亮一笔，背景跟着闪一下
+      if (event.target instanceof Element && event.target.closest('.card-wrap')) return;
       pointer.active = true;
       pointer.x = event.clientX;
       pointer.y = event.clientY;
