@@ -8,6 +8,13 @@
   initial-value: 0;
 }
 
+/* 触屏兜底：双击放大全站退场（iOS 无视 viewport 的 user-scalable=no，
+   touch-action 是唯一可靠开关；点按与滚动不受影响，
+   卡页舞台另有 touch-action:none 全接管手势） */
+body {
+  touch-action: manipulation;
+}
+
 .login-main {
   position: fixed;
   inset: 0;

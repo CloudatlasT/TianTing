@@ -157,6 +157,24 @@ export default function FortuneCardPage({
   // className 是 React 受控属性，命令式加的类会被下一次渲染抹掉
   const [veilActive, setVeilActive] = useState(false);
   const [bgUrl, setBgUrl] = useState<string | null>(null);
+  // 昼夜主题跟随：布景脚本把主题写在 <html data-theme>，属性一变即重算
+  // 卡面压暗档（白天提亮）——卡面与磨砂取景窗共用同一变量，天然同步
+  const [theme, setTheme] = useState<'day' | 'night'>(() =>
+    document.documentElement.dataset.theme === 'day' ? 'day' : 'night',
+  );
+  useEffect(() => {
+    const root = document.documentElement;
+    const observer = new MutationObserver(() =>
+      setTheme(root.dataset.theme === 'day' ? 'day' : 'night'),
+    );
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+  // 卡面压暗档：夜晚维持原版 0.35，白天减到 0.12（浅色布景下整卡显得死黑）
+  const faceDim = theme === 'day' ? 0.12 : 0.35;
+  const cardFaceImage = bgUrl
+    ? `linear-gradient(rgba(0, 0, 0, ${faceDim}), rgba(0, 0, 0, ${faceDim})), url('${bgUrl}')`
+    : undefined;
 
   // 布局引擎 + 3D 透视引擎：原版逐行移植，只把 getElementById 换成 refs
   useEffect(() => {
@@ -615,15 +633,16 @@ export default function FortuneCardPage({
     let isTrackingOutside = false;
     let lastPointerX: number | null = null;
     let lastPointerY: number | null = null;
-    // 全窗实时记最后一帧指针位：唤醒/签到揭开后追位用——跟随挂在 mousemove 上，
-    // 鼠标按住不动时永远不来事件，卡面得自己朝指针已有的方位追一下
+    // 全窗实时记最后一帧指针位：唤醒/签到揭开后追位用——跟随挂在 pointermove
+    // 上，指针按住不动时永远不来事件，卡面得自己朝指针已有的方位追一下
+    // （pointer 系：鼠标/触摸/触控笔统一事件流，触摸拖动不再只响应首点）
     let lastClientX: number | null = null;
     let lastClientY: number | null = null;
-    const recordPointer = (e: MouseEvent) => {
+    const recordPointer = (e: PointerEvent) => {
       lastClientX = e.clientX;
       lastClientY = e.clientY;
     };
-    window.addEventListener('mousemove', recordPointer, { passive: true });
+    window.addEventListener('pointermove', recordPointer, { passive: true });
 
     // 指针 → 弹簧目标：不再每帧直写 transform（那由弹簧循环统一做），这里只
     // 归一化出目标位。档位/重定目标的整套接缝不存在了
@@ -789,13 +808,13 @@ export default function FortuneCardPage({
       }, 1000);
     };
 
-    const trackOutsidePointer = (e: MouseEvent) => {
+    const trackOutsidePointer = (e: PointerEvent) => {
       if (e.clientX === lastPointerX && e.clientY === lastPointerY) return;
       trackCardPointer(e);
       scheduleOutsideRest();
     };
 
-    const onMouseMove = (e: MouseEvent) => trackCardPointer(e);
+    const onPointerMove = (e: PointerEvent) => trackCardPointer(e);
     // 入卡接管：弹簧从当前值（静止=0，速度=0）滑向指针目标——零速起步是弹簧
     // 的固有性质，不需要入场缓动档与到期计时器；唤醒追位同走此路
     const engagePointerAt = (clientX: number, clientY: number) => {
@@ -806,16 +825,17 @@ export default function FortuneCardPage({
       frostSettled = false;
       trackCardPointer({ clientX, clientY });
     };
-    const onMouseEnter = (e: MouseEvent) => engagePointerAt(e.clientX, e.clientY);
-    const onMouseLeave = () => {
+    const onPointerEnter = (e: PointerEvent) => engagePointerAt(e.clientX, e.clientY);
+    const onPointerLeave = () => {
       isTrackingOutside = true;
-      window.addEventListener('mousemove', trackOutsidePointer, { passive: true });
-      // 外围跟随与卡内同一条弹簧信号：不存在"快档打断慢滑"的档位接缝，
-      // 无需冻结任何东西；1s 无移动即回正（scheduleOutsideRest）
-      scheduleOutsideRest();
+      window.addEventListener('pointermove', trackOutsidePointer, { passive: true });
+      // 外围跟随与卡内同一条弹簧信号，不存在档位接缝。闲置回正只在无体感时
+      // 安排：体感接管后 1s 无移动回正会与陀螺仪目标互相拉扯，抬指后的
+      // "回正"本就由体感基线承担
+      if (!gyroLive) scheduleOutsideRest();
     };
     // 揭开后的追位：指针停在卡内→接管滑向指针；停在卡外→接外围跟随档。
-    // 跟随本身挂在 mousemove 上，鼠标不动就没有事件，卡面永远对不准指针
+    // 跟随本身挂在 pointermove 上，指针不动就没有事件，卡面永远对不准指针
     const catchUpToPointer = () => {
       if (lastClientX === null || lastClientY === null) return;
       const rect = cardWrap.getBoundingClientRect();
@@ -831,9 +851,160 @@ export default function FortuneCardPage({
     };
     catchUpRef.current = catchUpToPointer;
 
-    cardWrap.addEventListener('mousemove', onMouseMove);
-    cardWrap.addEventListener('mouseenter', onMouseEnter);
-    cardWrap.addEventListener('mouseleave', onMouseLeave);
+    cardWrap.addEventListener('pointermove', onPointerMove);
+    cardWrap.addEventListener('pointerenter', onPointerEnter);
+    cardWrap.addEventListener('pointerleave', onPointerLeave);
+
+    // ================= 体感/手动仲裁：手动永远优先，几秒不动自动放平 =================
+    // 触摸期间（卡上或背景都算）体感让位——否则 60Hz 的陀螺仪会把手指刚摆的
+    // 方向一把盖掉；抬指后目标位驻留 AUTO_FLAT_MS，期间不动就自动放平，放平即
+    // 体感回归（基线姿态≈放平，衔接无跳变）。鼠标不算手动占用：桌面本无体感，
+    // 悬停跟随另有自己的闲置回正节奏
+    const touchIds = new Set<number>();
+    let flatTimer: ReturnType<typeof setTimeout> | null = null;
+    const AUTO_FLAT_MS = 4000;
+    // 体感只在"手指还按着"时让位：放平待发不算忙——"不动才放平"的"不动"
+    // 指手机本身，手机一动体感立刻接管（否则刷新后一碰屏幕，体感要干等 4s）
+    const gyroBusy = () => touchIds.size > 0;
+    const scheduleAutoFlat = () => {
+      if (flatTimer !== null) clearTimeout(flatTimer);
+      flatTimer = setTimeout(() => {
+        flatTimer = null;
+        if (touchIds.size === 0 && modeRef.current === 'active') returnCardToRest();
+      }, AUTO_FLAT_MS);
+    };
+    const holdManual = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') return;
+      touchIds.add(e.pointerId);
+      if (flatTimer !== null) { clearTimeout(flatTimer); flatTimer = null; }
+    };
+    const releaseManual = (e: PointerEvent) => {
+      if (!touchIds.delete(e.pointerId)) return;
+      if (touchIds.size === 0) scheduleAutoFlat();
+    };
+
+    // ================= 陀螺仪体感倾斜（触屏专属，与指针共用同一对弹簧） =================
+    // 无触摸时由 deviceorientation 接管弹簧目标位（手机姿态 ±30° 摆满 ±0.5 的
+    // 目标行程，等价指针行程），gyroBusy（触摸中/放平待发）期间让位。iOS 13+ 的
+    // 权限申请必须发生在用户手势调用栈里：首次按压捕获式触发；Android 无需
+    // 权限直接订阅。基线取订阅后首个有效姿态（此刻=正位），横竖屏切换重取
+    let gyroLive = false; // 首个有效传感器事件才置位：桌面无数据，鼠标外围跟随不受影响
+    let gyroFilt: { dx: number; dy: number } | null = null; // 低通后的姿态（掐手抖）
+    let gyroBase: { dx: number; dy: number } | null = null; // 慢漂基线（姿势变化自愈回中）
+    let gyroSubscribed = false;
+    const GYRO_SPAN = 30;         // 手机姿态 ±30° 摆满 ±0.5 目标行程
+    const GYRO_SMOOTH = 0.2;      // 低通系数：高频手抖退场，刻意倾斜保留
+    const GYRO_CENTERING = 0.006; // 基线漂移步长：持机姿势变了 ~3s 内回中
+    const mapOrientation = (beta: number, gamma: number) => {
+      const angle = screen.orientation?.angle ?? 0;
+      if (angle === 90) return { dx: -beta, dy: gamma };
+      if (angle === 270 || angle === -90) return { dx: beta, dy: -gamma };
+      if (angle === 180) return { dx: -gamma, dy: -beta };
+      return { dx: gamma, dy: beta };
+    };
+    const onDeviceOrientation = (e: DeviceOrientationEvent) => {
+      if (e.beta === null || e.gamma === null) return;
+      gyroLive = true;
+      const pose = mapOrientation(e.beta, e.gamma);
+      if (!gyroFilt || !gyroBase) {
+        gyroFilt = { ...pose };
+        gyroBase = { ...pose };
+        return;
+      }
+      // 低通滤波：传感器原始值连手抖都逐帧可见（"精度太高"），高频全掐，
+      // 刻意倾斜（低频）保留
+      gyroFilt.dx += (pose.dx - gyroFilt.dx) * GYRO_SMOOTH;
+      gyroFilt.dy += (pose.dy - gyroFilt.dy) * GYRO_SMOOTH;
+      // 基线慢漂：持机姿势变了会逐渐回中——不会卡死在某个固定方向，
+      // 开局基线取的是页面加载瞬间的姿势也不要紧
+      gyroBase.dx += (gyroFilt.dx - gyroBase.dx) * GYRO_CENTERING;
+      gyroBase.dy += (gyroFilt.dy - gyroBase.dy) * GYRO_CENTERING;
+      if (gyroBusy() || modeRef.current !== 'active') return;
+      const clamp = (value: number) => Math.max(-0.5, Math.min(0.5, value / GYRO_SPAN));
+      springMX.target = clamp(gyroFilt.dx - gyroBase.dx);
+      springMY.target = clamp(gyroFilt.dy - gyroBase.dy);
+      frostSettled = false; // 倾斜中 rect 不可信：snap 守卫与指针路径同一约定
+      ensureSpringLoop();
+    };
+    const subscribeGyro = () => {
+      if (gyroSubscribed) return;
+      gyroSubscribed = true;
+      window.addEventListener('deviceorientation', onDeviceOrientation);
+    };
+    const requestGyro = () => {
+      if (!('DeviceOrientationEvent' in window)) return;
+      const DOE = window.DeviceOrientationEvent as { requestPermission?: () => Promise<string> } | undefined;
+      if (DOE && typeof DOE.requestPermission === 'function') {
+        // iOS/WebKit：权限申请必须在手势调用栈里；无手势时申请会被拒——
+        // 落在 catch 里，等下一次按压再试（授权过则静默通过）
+        DOE.requestPermission().then((state) => { if (state === 'granted') subscribeGyro(); }).catch(() => { /* 拒绝即无体感，静默降级 */ });
+      } else {
+        subscribeGyro();
+      }
+    };
+    // 挂载即订阅：免权限平台（Android/Chromium）刷新后事件立刻就位，不存在
+    // "开局没体感"；iOS 未授权时事件压根不触发，靠按压补申请点亮
+    subscribeGyro();
+    window.addEventListener('pointerdown', requestGyro, { capture: true });
+    const onOrientationChange = () => { gyroBaseline = null; };
+    screen.orientation?.addEventListener('change', onOrientationChange);
+
+    // 拖拽指针记账：cancel 只认拖拽中那根指针（多指误触不许掀桌）；
+    // 卡上起手的拖拽捕获指针——拖出卡面事件流不断，跟手到底
+    let activePointerId: number | null = null;
+    const onCardPointerDown = (e: PointerEvent) => {
+      activePointerId = e.pointerId;
+      try { cardWrap.setPointerCapture(e.pointerId); } catch { /* 指针已失效等场景忽略 */ }
+    };
+    const onWindowPointerUp = (e: PointerEvent) => {
+      releaseManual(e);
+      if (e.pointerId === activePointerId) activePointerId = null;
+    };
+    const onWindowPointerCancel = (e: PointerEvent) => {
+      releaseManual(e);
+      if (e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      // 不再立即回正：cancel 后 touch 流仍在续喂弹簧（见 onStageTouchMove），
+      // 手指没抬就跟手到底，收尾交给放平定时
+    };
+    cardWrap.addEventListener('pointerdown', onCardPointerDown);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerCancel);
+
+    // 背景触点也接管：触屏没有 hover/leave 语义，首次按压就在卡外时，
+    // 外围跟随得显式挂上（之后跟随/体感/回正走同一条编排）。
+    // 手动占用的记账在这里统一做（卡上触点也会冒泡到舞台）
+    const stage = stageRef.current;
+    const onStagePointerDown = (e: PointerEvent) => {
+      holdManual(e);
+      if (cardWrap.contains(e.target as Node)) return;
+      onPointerLeave();
+      trackCardPointer(e);
+    };
+    // 手势裁决的最后一道闸 + 事件流保险：touchmove 一律 preventDefault，
+    // 浏览器从此没有任何借口把按住拖动判定成滚动/缩放/下拉刷新再
+    // pointercancel 掐流（与 touch-action:none 互为正反面：CSS 管裁决前，
+    // 这里管裁决后）。顺带把触摸位移并行喂进弹簧——个别浏览器对特定方向
+    // 的拖动仍会抢手势 pointercancel（如底部工具栏的上滑），pointer 流断了
+    // touch 流还在，跟手不断
+    const onStageTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (touch) trackCardPointer({ clientX: touch.clientX, clientY: touch.clientY });
+    };
+    // 指针流的收尾在个别浏览器上可能漏掉：所有手指抬离时兜底清账，
+    // 进入放平倒计时
+    const onStageTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length > 0) return;
+      touchIds.clear();
+      scheduleAutoFlat();
+    };
+    if (stage) {
+      stage.addEventListener('pointerdown', onStagePointerDown);
+      stage.addEventListener('touchmove', onStageTouchMove, { passive: false });
+      stage.addEventListener('touchend', onStageTouchEnd);
+      stage.addEventListener('touchcancel', onStageTouchEnd);
+    }
 
     return () => {
       fontsCancelled = true;
@@ -841,12 +1012,23 @@ export default function FortuneCardPage({
       contentObserver?.disconnect();
       window.removeEventListener('resize', onWindowResize);
       if (sizeRaf !== null) cancelAnimationFrame(sizeRaf);
-      cardWrap.removeEventListener('mousemove', onMouseMove);
-      cardWrap.removeEventListener('mouseenter', onMouseEnter);
-      cardWrap.removeEventListener('mouseleave', onMouseLeave);
+      cardWrap.removeEventListener('pointermove', onPointerMove);
+      cardWrap.removeEventListener('pointerenter', onPointerEnter);
+      cardWrap.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('deviceorientation', onDeviceOrientation);
+      window.removeEventListener('pointerdown', requestGyro);
+      screen.orientation?.removeEventListener('change', onOrientationChange);
+      cardWrap.removeEventListener('pointerdown', onCardPointerDown);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerCancel);
+      if (stage) {
+        stage.removeEventListener('pointerdown', onStagePointerDown);
+        stage.removeEventListener('touchmove', onStageTouchMove);
+      }
       stopOutsideTracking();
-      window.removeEventListener('mousemove', recordPointer);
+      window.removeEventListener('pointermove', recordPointer);
       if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
+      if (flatTimer !== null) clearTimeout(flatTimer);
       if (springRaf !== null) cancelAnimationFrame(springRaf);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1103,9 +1285,7 @@ export default function FortuneCardPage({
     '--exp-old-display': experience.oldPercent > 0 ? 'block' : 'none',
     '--exp-new-display': experience.newPercent > 0 ? 'block' : 'none',
     // 取景窗内的背景复制品与 .card-bg 同源（见 syncFrostPanes 注释）
-    '--card-bg-image': bgUrl
-      ? `linear-gradient(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.35)), url('${bgUrl}')`
-      : undefined,
+    '--card-bg-image': cardFaceImage,
   } as CSSProperties;
 
   const rarityClass = experience.rarity > 0 ? ` rarity-${experience.rarity}` : '';
@@ -1123,11 +1303,7 @@ export default function FortuneCardPage({
             <div
               className="card-bg"
               ref={bgRef}
-              style={{
-                backgroundImage: bgUrl
-                  ? `linear-gradient(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.35)), url('${bgUrl}')`
-                  : undefined,
-              }}
+              style={{ backgroundImage: cardFaceImage }}
             />
             <div className="frost-pane-layer" ref={frostLayerRef} />
             <div className="card-content">

@@ -509,12 +509,17 @@
     };
 
     const attachDrag = (section) => {
-      const handle = section.els.dragHandle;
-      handle.addEventListener('pointerdown', (e) => {
+      // 起手区=整条标题栏（输入框/铅笔/手柄除外）：把手热区太小、贴屏幕左缘
+      // 起手还容易被系统边缘返回手势吃掉——手机上尤甚
+      const header = section.els.header;
+      header.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || !layout.classList.contains('is-editing')) return;
-        e.preventDefault(); // 按住手柄别变成框选/原生拖拽
+        if (isHeaderWidget(e.target)) return; // 输入框/按钮上的按压归它们自己
+        e.preventDefault(); // 按住标题栏别变成框选/原生拖拽
         const pane = section.els.pane;
         const pointerId = e.pointerId;
+        const startY = e.clientY;
+        let suppressClick = false;
 
         // 布局快照：tops 是槽位几何——按索引固定、不随元素走（相邻换位只让
         // 两个槽位互换占用者，其余槽位坐标纹丝不动）；els/hs 是各槽位上的
@@ -531,7 +536,7 @@
         let raf = null;
         let moved = false;
         pane.classList.add('is-dragging');
-        handle.setPointerCapture(pointerId);
+        header.setPointerCapture(pointerId);
 
         // FLIP：邻栏从旧位补间滑到新位。同步强制回流让旧位先"落定"，
         // 再释放交还样式表过渡——跨帧 rAF 释放会在连跨多格时被下一次
@@ -556,7 +561,7 @@
           flip(els[otherIndex], tops[otherIndex] - tops[curIndex]);
           [els[curIndex], els[otherIndex]] = [els[otherIndex], els[curIndex]];
           curIndex = otherIndex;
-          handle.setPointerCapture(pointerId);
+          header.setPointerCapture(pointerId);
           moved = true;
         };
 
@@ -576,6 +581,8 @@
 
         const onMove = (ev) => {
           if (ev.pointerId !== pointerId) return;
+          // 拖过 6px 才算真拖拽：之后的 click（折叠/展开切换）就地吞掉
+          if (!suppressClick && Math.abs(ev.clientY - startY) > 6) suppressClick = true;
           pendingY = ev.clientY;
           if (raf === null) raf = requestAnimationFrame(step);
         };
@@ -588,6 +595,12 @@
           pane.classList.remove('is-dragging');
           pane.style.transform = ''; // 样式表过渡接管，滑回卡槽
           if (moved) persistOrder();
+          if (suppressClick) {
+            window.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              ev.preventDefault();
+            }, { capture: true, once: true });
+          }
         };
 
         // 事件挂 window：换位摘插面板子树会打断捕获链，

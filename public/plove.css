@@ -8,6 +8,9 @@ html {
   --plove-pane-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
   --plove-text: rgba(255, 255, 255, 0.9);
   --plove-text-muted: rgba(255, 255, 255, 0.55);
+  /* 触屏兜底：双击放大退场（iOS 无视 viewport 的 user-scalable=no）；
+     .plove-layout 另收 pan-y，滚动保留、捏合也退场 */
+  touch-action: manipulation;
 }
 
 html[data-theme="day"] {
@@ -29,6 +32,9 @@ html[data-theme="day"] {
   padding: 24px 16px;
   overflow-y: auto;
   box-sizing: border-box;
+  /* 触屏：只保竖向滚动——双击放大/横向捏合退场（html 层兜 manipulation，
+     布局层收紧到 pan-y）；桌面无感 */
+  touch-action: pan-y;
   /* 选字只发生在正文/输入框里：卡外背景与卡头拖不出选区，
      也就不会触发浏览器（如 Edge）的选中文本快捷按钮 */
   user-select: none;
@@ -76,6 +82,18 @@ html[data-theme="day"] {
 .plove-header:focus-visible {
   outline: 2px solid var(--plove-pane-border);
   outline-offset: -2px;
+}
+
+/* 编辑态：整条标题栏（输入框/铅笔/手柄除外）都是拖拽起手区——手机上把手
+   热区太小、贴边起手还容易被系统边缘返回手势吃掉。touch-action:none 让
+   竖向触摸拖动流式进事件（非编辑态保持 pan-y：滚动照旧、也没有拖拽） */
+.plove-layout.is-editing .plove-header {
+  touch-action: none;
+  cursor: grab;
+}
+
+.plove-layout.is-editing .plove-header:active {
+  cursor: grabbing;
 }
 
 .plove-header-left {
@@ -716,6 +734,18 @@ html[data-theme="day"] .plv-spoiler.is-open {
   .plove-add-pane,
   .plove-sync-badge {
     width: 100%;
+  }
+}
+
+/* 最窄档：≤600px（手机竖屏）——栏目卡左右近乎贯贴到两头（仅留 5px 呼吸缝 +
+   刘海安全区）。顶部让高到 68px：昼夜切换钮（top 16 + 高 44）悬在首栏上方的
+   星野带里，不让月亮压住贴边卡头的折叠箭头与铅笔 */
+@media (max-width: 600px) {
+  .plove-layout {
+    padding: calc(68px + env(safe-area-inset-top, 0px))
+             calc(5px + env(safe-area-inset-right, 0px))
+             calc(24px + env(safe-area-inset-bottom, 0px))
+             calc(5px + env(safe-area-inset-left, 0px));
   }
 }
 

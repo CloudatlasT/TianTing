@@ -114,6 +114,13 @@ body.fortune-view {
     margin: 10px;
     transform: perspective(800px);
     transform-style: preserve-3d;
+    /* 卡片投影（厚度/悬浮感的来源）：挂在未旋转的 wrap 上——影子方向恒定
+       （光从上来），卡体倾斜时影子纹丝不动，比跟着卡转的 box-shadow 更像
+       真实悬浮；影层不参与卡面重栅格化，倾斜零额外成本 */
+    border-radius: 12px;
+    box-shadow:
+        0 28px 60px -12px rgba(0, 0, 0, 0.5),
+        0 12px 24px -8px rgba(0, 0, 0, 0.35);
     /* 尺寸不走 CSS 过渡：width/height 由 TSX 尺寸弹簧逐帧直写（窗口拖拽目标
        连续移动、跨阈 morph 一次自然滑行，皆无重启/掐死接缝），与指针弹簧
        同一哲学。此处 width/height 规则只是弹簧写入前的首帧回退 */
@@ -844,4 +851,64 @@ body.fortune-view {
     max-width: calc(100% - var(--exp-label-space));
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* ================= 触屏降载（手机 GPU 救命档，桌面端不受影响） =================
+   手机真机实测：倾斜卡片或切换昼夜会整屏闪烁、卡面整层消失、磨砂窗烂成
+   灰色实块——preserve-3d 下每帧倾斜都要按新角度重栅格化全部模糊子层
+   （三块磨砂取景窗 25/10/6px + 辉光/扫描等无限动画），手机 GPU 瓦片耗尽
+   后直接丢层；昼夜切换的全屏 1.2s 过渡是同一场重绘风暴的最后一根稻草。
+   桌面端余量足够，保持原样；触屏（hover:none + coarse）三板斧：
+   ① 拍平 3D：透视保留（倾斜手感不变），嵌套 3D 上下文砍掉——卡面连同
+     子层合成单层纹理，倾斜只是整体变换，不再逐子层重栅格化；
+   ② 摘模糊：磨砂取景窗的内层复制（blur 层）不再栅格化，窗体改半透明
+     实底，玻璃感由 .glass-card 自身 tint 兜底；
+   ③ 停逐帧动画：卡内装饰动画全数斩断（与冬眠同一配方，唤醒态也静止）；
+     星野与切换钮的昼夜过渡改为瞬时换装 */
+@media (hover: none) and (pointer: coarse) {
+    .fortune-stage .card-wrap,
+    .fortune-stage .card {
+        transform-style: flat;
+    }
+
+    /* 舞台全接管手势：触摸按住拖动才能以 pointermove 流式驱动倾斜（否则
+       浏览器把拖动判定为滚动/缩放手势、pointercancel 掐断事件流——这是
+       触摸跟手的前提）。卡页本就锁滚动，无副作用 */
+    .fortune-stage {
+        touch-action: none;
+        /* 下拉刷新/过滚动会 pointercancel 掐断拖动，一并退场 */
+        overscroll-behavior: none;
+    }
+
+    /* 卡与包裹层亲手钉死：老版 iOS Safari 对"祖先链 touch-action"实现有缺，
+       光靠舞台层拦不住——手势裁决查的是触点全链，触点上必须有值 */
+    .fortune-stage .card-wrap,
+    .fortune-stage .card {
+        touch-action: none;
+        -webkit-touch-callout: none; /* iOS 长按呼出菜单/选择退场 */
+    }
+
+    body.fortune-view {
+        overscroll-behavior: none;
+    }
+
+    .fortune-stage .frost-pane {
+        background-color: rgba(38, 38, 42, 0.6);
+    }
+
+    .fortune-stage .frost-pane-inner {
+        display: none;
+    }
+
+    .fortune-stage .card-wrap,
+    .fortune-stage .card-wrap * {
+        animation: none !important;
+    }
+
+    body.fortune-view .login-background,
+    body.fortune-view .login-background *,
+    body.fortune-view .theme-toggle,
+    body.fortune-view .theme-toggle * {
+        transition: none !important;
+    }
 }

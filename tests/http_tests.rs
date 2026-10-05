@@ -307,9 +307,14 @@ async fn mismatched_origin_is_rejected() {
 }
 
 #[tokio::test]
-async fn unknown_host_is_invalid() {
+async fn subdomain_hosts_are_public_but_foreign_hosts_invalid() {
     let harness = harness(100);
-    let reply = send(&harness.router, get("/", "sub.avum.cc")).await;
+    // 主域与其子域同待遇：隧道/CDN 以具体子域名（如 plove.avum.cc）到达
+    let apex = send(&harness.router, get("/", "avum.cc")).await;
+    let sub = send(&harness.router, get("/", "plove.avum.cc")).await;
+    assert_eq!(sub.status, apex.status);
+    // 主域之外的域仍然拒收
+    let reply = send(&harness.router, get("/", "sub.notavum.cc")).await;
     assert_eq!(reply.status, 400);
     assert_eq!(reply.error_code(), "invalid_host");
 }

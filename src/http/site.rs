@@ -46,7 +46,12 @@ pub fn request_site(
         None => None,
         Some(text) => Some(text.parse::<u16>().map_err(|_| invalid())?),
     };
-    if hostname_part == public_host && port.is_none_or(|value| value == 443) {
+    // 公网站点：主域或其子域（隧道/CDN 以具体子域名到达，如 plove.avum.cc），
+    // 端口只认空（443 隐含）；一律按 https 记账
+    let is_public = (hostname_part == public_host
+        || hostname_part.ends_with(&format!(".{public_host}")))
+        && port.is_none_or(|value| value == 443);
+    if is_public {
         return Ok(Site {
             origin: format!("https://{authority}"),
             secure: true,
@@ -90,4 +95,58 @@ pub fn cookie_value(request: &Request, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(host: &str) -> Result<Site, ApiError> {
+        let value = HeaderValue::from_str(host).unwrap();
+        request_site(Some(&value), "avum.cc")
+    }
+
+    #[test]
+    fn apex_host_is_public() {
+        let site = site("avum.cc").unwrap();
+        assert!(site.secure);
+        assert_eq!(site.origin, "https://avum.cc");
+        assert_eq!(site.cookie, "__Host-avum_session");
+    }
+
+    #[test]
+    fn subdomain_is_public_site() {
+        let site = site("plove.avum.cc").unwrap();
+        assert!(site.secure);
+        assert_eq!(site.origin, "https://plove.avum.cc");
+    }
+
+    #[test]
+    fn subdomain_with_explicit_443_is_public() {
+        assert!(site("plove.avum.cc:443").is_ok());
+    }
+
+    #[test]
+    fn subdomain_with_other_port_is_invalid() {
+        assert!(site("plove.avum.cc:8443").is_err());
+    }
+
+    #[test]
+    fn lookalike_suffix_is_invalid() {
+        assert!(site("notavum.cc").is_err());
+        assert!(site("evil.example").is_err());
+    }
+
+    #[test]
+    fn host_header_is_case_insensitive() {
+        let site = site("PLOVE.AVUM.CC").unwrap();
+        assert_eq!(site.origin, "https://plove.avum.cc");
+    }
+
+    #[test]
+    fn loopback_is_dev_site() {
+        let site = site("127.0.0.1:8189").unwrap();
+        assert!(!site.secure);
+        assert_eq!(site.cookie, "avum_dev_session");
+    }
 }
