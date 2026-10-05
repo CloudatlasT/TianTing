@@ -12,32 +12,6 @@
     else window.addEventListener('load', release, { once: true });
   };
 
-  const setupAccordion = () => {
-    const pane = document.getElementById('plove-main');
-    const header = document.getElementById('plove-header');
-    if (!pane || !header) return;
-
-    const toggle = () => {
-      const isExpanded = pane.getAttribute('data-expanded') === 'true';
-      const nextState = !isExpanded;
-      pane.setAttribute('data-expanded', String(nextState));
-      header.setAttribute('aria-expanded', String(nextState));
-    };
-
-    header.addEventListener('click', (e) => {
-      // 若点击的是编辑切换按钮，不触发折叠切换
-      if (e.target.closest('#plove-edit-toggle')) return;
-      toggle();
-    });
-
-    header.addEventListener('keydown', (e) => {
-      if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('#plove-edit-toggle')) {
-        e.preventDefault();
-        toggle();
-      }
-    });
-  };
-
   // 左下角身份角标：名字与动作分离——名字纯展示，动作（登录/退出登录）
   // 是唯一可点项。HTML 预置未登录缺省，这里查明登录态后改写；查明前点击按未登录处理
   const setupIdentity = () => {
@@ -118,6 +92,9 @@
       const trimmed = line.trim();
       if (!trimmed) {
         flushParagraph();
+        // 空行逐行落地成真实空行（仅空格的行同样算空行）：所见即所得，
+        // 编辑器里有几个空行读视图就落几个，不再折叠成一段
+        result.push('<p class="plove-p plove-blank" aria-hidden="true">&nbsp;</p>');
         continue;
       }
 
@@ -144,13 +121,32 @@
     return result.join('\n');
   };
 
-  // 全局剧透黑块揭晓切换交互。框选复制松手也会派发 click——此刻选区仍
-  // 非折叠，这次点击只是框选收尾，不能当"点击恢复隐藏"把剧透翻回去
+  // 全局剧透黑块揭晓切换交互。并非所有 click 都算"点击"：框选松手、双击选词
+  // 都会派发 click。判据是这次按下→点击之间选区动没动：
+  // · 动了（这次手势拖出新选区/选了词）→ 只是选择手势的收尾，不翻转；
+  // · 没动 → 真点击，照常翻转。遮盖块 user-select:none 会吃掉 mousedown 的
+  //   收拢动作，旧选区原样保留——这种"带着旧选区的点击"必须放行，
+  //   否则从外部框选连入黑块后就再也点不开它
+  let downSelection = null;
+  document.addEventListener('mousedown', () => {
+    const sel = document.getSelection();
+    downSelection = sel && sel.rangeCount > 0
+      ? { collapsed: sel.isCollapsed, text: sel.toString() }
+      : null;
+  }, true);
+
   document.addEventListener('click', (e) => {
     const spoiler = e.target.closest('.plove-spoiler');
     if (!spoiler) return;
     const sel = document.getSelection();
-    if (sel.rangeCount > 0 && !sel.isCollapsed) return;
+    const now = sel && sel.rangeCount > 0
+      ? { collapsed: sel.isCollapsed, text: sel.toString() }
+      : null;
+    const untouched = (downSelection === null && now === null)
+      || (downSelection !== null && now !== null
+        && downSelection.collapsed === now.collapsed
+        && downSelection.text === now.text);
+    if (!untouched) return;
     const isRevealed = spoiler.getAttribute('data-revealed') === 'true';
     spoiler.setAttribute('data-revealed', String(!isRevealed));
   });
@@ -163,126 +159,193 @@
     }
   });
 
-  // ================= 内容加载与 Obsidian 行级原地编辑 =================
+  // 原生右键菜单退场：右键交互以后走自研菜单（暂未提供前，右键不响应）
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // 多击梯子截断（用户定档）：三击及以上不再升级成整行/整段选择。
+  // 读视图的三击是浏览器默认动作，preventDefault 即可；
+  // 编辑器里整行选择是 CodeMirror 自己按 detail>=3 实现的，
+  // 必须连事件一起拦下不让它看见。单击定位、双击选词不受影响
+  document.addEventListener('mousedown', (e) => {
+    if (e.detail >= 3 && e.target.closest('.plove-article-view, .cm-editor')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  // ================= 栏目化中枢台：渲染 / 手风琴 / 全局编辑模式 =================
+  // 一个栏目 = 一张玻璃卡（标题 + 副标题 + 可折叠正文）。编辑模式是全局开关：
+  // 所有栏目同时进编辑器、标题副标题就地成输入框、卡列尾部亮出"添加下一栏目"
   const initPloveContent = async () => {
-    const article = document.getElementById('plove-article-view');
-    const bodyInner = document.getElementById('plove-body-inner');
-    if (!article || !bodyInner) return;
+    const layout = document.getElementById('plove-layout');
+    if (!layout) return;
 
-    let content = '';
     let canEdit = false;
-
+    let rawSections = [];
     try {
-      const res = await fetch('/api/plove/content');
+      const res = await fetch('/api/plove/content', {
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(10000),
+      });
       if (res.ok) {
         const data = await res.json();
-        content = data.content || '';
+        rawSections = Array.isArray(data.sections) ? data.sections : [];
         canEdit = Boolean(data.can_edit);
       }
     } catch (e) {
-      console.warn('获取中枢台文档失败', e);
+      console.warn('获取中枢台栏目失败', e);
     }
 
-    // 核心文本内容状态与脏检查基准
-    let currentContent = content || '# 欢迎来到『绘妄』酒馆\n这是中枢台前言。支持 **粗体**、*斜体*，以及 ||剧透黑块||。';
-    let lastSavedContent = currentContent;
-    let isEditMode = false;
-    let editorView = null;
+    // 网络失败按缺省前言兜底展示（只读）；正常路径下库里有种子栏目
+    if (!rawSections.length && !canEdit) {
+      rawSections = [{
+        id: 'intro',
+        title: '『绘妄』酒馆',
+        subtitle: '前言',
+        content: '# 欢迎来到『绘妄』酒馆\n\n中枢台已建立。支持 **粗体**、*斜体*、~~删除线~~，以及 ||剧透黑块（点击可揭秘）||。\n\n管理终端支持随敲即存。',
+      }];
+    }
 
-    const editorMount = document.getElementById('plove-editor-mount');
-
-    // 渲染只读静态 HTML（显隐全走类切换，CSP 禁内联 style）
-    const renderReadOnly = () => {
-      article.innerHTML = renderDiscordMarkdown(currentContent);
-      article.classList.remove('is-hidden');
-      if (editorMount) {
-        editorMount.classList.remove('is-active');
-        editorMount.innerHTML = '';
-      }
-    };
-
-    // 云端静默自动保存调度器（带脏检查）
-    let saveTimer = null;
+    // —— 栏目状态：数据 + DOM 引用 + 编辑器实例 + 保存调度 ——
+    const sectionStates = [];
+    let editorModule = null; // 编辑内核模块（import 一次，全栏目共用）
+    let pendingSaves = 0;
+    let lastSaveFailed = false;
     let syncDot = null;
     let syncText = null;
 
-    const triggerSave = (newContent) => {
-      if (!canEdit) return;
-      if (newContent === lastSavedContent) return; // 脏检查：未改动不发送
+    const setBadge = (text, syncing) => {
+      if (!syncDot) return;
+      syncDot.classList.toggle('is-syncing', syncing);
+      if (syncText) syncText.textContent = text;
+    };
 
-      if (syncDot) {
-        syncDot.classList.add('is-syncing');
-        if (syncText) syncText.textContent = '同步中...';
-      }
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(async () => {
+    const snapshotOf = (section) => ({
+      title: section.title,
+      subtitle: section.subtitle,
+      content: section.content,
+    });
+
+    const sameSnapshot = (a, b) =>
+      a.title === b.title && a.subtitle === b.subtitle && a.content === b.content;
+
+    // 云端静默自动保存（每栏目独立防抖；新栏目首存由服务端发真实 id）
+    const scheduleSave = (section) => {
+      if (!canEdit) return;
+      const snapshot = snapshotOf(section);
+      if (section.lastSaved && sameSnapshot(section.lastSaved, snapshot)) return; // 脏检查
+
+      if (pendingSaves === 0) setBadge('同步中...', true);
+      pendingSaves += 1;
+      clearTimeout(section.saveTimer);
+      section.saveTimer = setTimeout(async () => {
         try {
-          const saveRes = await fetch('/api/plove/content', {
+          const res = await fetch('/api/plove/content', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content: newContent }),
+            body: JSON.stringify({
+              id: section.id ?? undefined, // 无 id = 新建，服务端回发 id
+              title: section.title,
+              subtitle: section.subtitle,
+              content: section.content,
+              // 新栏目首存带上当前视觉位（拖过再写也落在拖到的位置）
+              position: section.id ? undefined : Math.max(0, domIndexOf(section)),
+            }),
+            signal: AbortSignal.timeout(10000),
           });
-          if (saveRes.ok) {
-            lastSavedContent = newContent;
-            if (syncDot) {
-              syncDot.classList.remove('is-syncing');
-              if (syncText) syncText.textContent = '云端已同步';
-            }
+          if (res.ok) {
+            const data = await res.json();
+            if (typeof data.id === 'string') section.id = data.id;
+            section.lastSaved = snapshot;
+            lastSaveFailed = false;
+          } else {
+            lastSaveFailed = true;
           }
         } catch (err) {
-          if (syncDot) {
-            syncDot.classList.remove('is-syncing');
-            if (syncText) syncText.textContent = '未保存';
-          }
+          lastSaveFailed = true;
         }
+        pendingSaves -= 1;
+        if (pendingSaves === 0) setBadge(lastSaveFailed ? '未保存' : '云端已同步', false);
       }, 600);
     };
 
-    // 切换到编辑器（仅限管理员按需动态加载）
-    const activateEditor = async () => {
-      try {
-        // 动态引入：普通访客永远不触发该请求。导入完成前只读视图保持原样——
-        // 若先清空挂载位再等网络，面板会塌成只剩同步徽标再弹回（进编辑闪一下的根源）；
-        // 类切换与内核构建在同一同步段完成，中间不产生空帧
-        const { createPloveEditor } = await import('/assets/plove-live-preview.js');
-        article.classList.add('is-hidden');
-        if (editorMount) {
-          editorMount.classList.add('is-active');
-          editorMount.innerHTML = '';
-        }
-        editorView = createPloveEditor({
-          parent: editorMount,
-          initialContent: currentContent,
-          onChange: (val) => {
-            currentContent = val;
-            triggerSave(val);
-          }
-        });
-        editorView.focus();
-      } catch (err) {
-        console.error('动态加载即时预览内核失败:', err);
-        renderReadOnly();
-      }
+    // 手风琴白名单：铅笔、拖拽手柄、标题/副标题输入框不是折叠开关
+    const isHeaderWidget = (target) =>
+      target.closest('.plove-edit-btn, .plove-drag-handle, .plove-title-input, .plove-subtitle-input');
+
+    // 折叠/展开：高度帽（max-height）不与 0fr 折叠轨道打架，可以一直挂在
+    // 内联样式上——折叠动画从帽值高度直接平滑压到 0，不会先弹回完整尺寸
+    const togglePane = (section) => {
+      const next = section.els.pane.dataset.expanded !== 'true';
+      section.els.pane.dataset.expanded = String(next);
+      section.els.header.setAttribute('aria-expanded', String(next));
     };
 
-    // 退出编辑器
-    const deactivateEditor = () => {
-      if (editorView) {
-        currentContent = editorView.state.doc.toString();
-        editorView.destroy();
-        editorView = null;
-      }
-      renderReadOnly();
+    const syncHeaderFields = (section) => {
+      section.els.titleSpan.textContent = section.title || '未命名栏目';
+      section.els.subtitleSpan.textContent = section.subtitle;
+      if (section.els.titleInput.value !== section.title) section.els.titleInput.value = section.title;
+      if (section.els.subtitleInput.value !== section.subtitle) section.els.subtitleInput.value = section.subtitle;
     };
 
-    // 仅管理员：在指示箭头左侧注入专属铅笔按钮
-    if (canEdit) {
-      const headerRight = document.getElementById('plove-header-right');
-      const indicator = headerRight?.querySelector('.plove-collapse-indicator');
-      if (headerRight && indicator && !document.getElementById('plove-edit-toggle')) {
-        const editBtn = document.createElement('button');
+    const makePane = (section) => {
+      const pane = document.createElement('section');
+      pane.className = 'plove-pane';
+      pane.dataset.expanded = 'false';
+
+      const header = document.createElement('header');
+      header.className = 'plove-header';
+      header.setAttribute('role', 'button');
+      header.tabIndex = 0;
+      header.setAttribute('aria-expanded', 'false');
+
+      const left = document.createElement('div');
+      left.className = 'plove-header-left';
+      const dragHandle = document.createElement('div');
+      dragHandle.className = 'plove-drag-handle';
+      dragHandle.title = '拖动调整栏目顺序';
+      dragHandle.innerHTML = `
+        <svg viewBox="0 0 9 14" width="9" height="14" fill="currentColor" aria-hidden="true">
+          <circle cx="1.5" cy="2" r="1.3"></circle>
+          <circle cx="7.5" cy="2" r="1.3"></circle>
+          <circle cx="1.5" cy="7" r="1.3"></circle>
+          <circle cx="7.5" cy="7" r="1.3"></circle>
+          <circle cx="1.5" cy="12" r="1.3"></circle>
+          <circle cx="7.5" cy="12" r="1.3"></circle>
+        </svg>
+      `;
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'plove-title';
+      titleSpan.textContent = section.title || '未命名栏目';
+      const titleInput = document.createElement('input');
+      titleInput.className = 'plove-title-input';
+      titleInput.type = 'text';
+      titleInput.maxLength = 100;
+      titleInput.placeholder = '栏目标题';
+      titleInput.value = section.title;
+      left.append(dragHandle, titleSpan, titleInput);
+
+      const center = document.createElement('div');
+      center.className = 'plove-header-center';
+      const subtitleSpan = document.createElement('span');
+      subtitleSpan.className = 'plove-subtitle';
+      subtitleSpan.textContent = section.subtitle;
+      const subtitleInput = document.createElement('input');
+      subtitleInput.className = 'plove-subtitle-input';
+      subtitleInput.type = 'text';
+      subtitleInput.maxLength = 100;
+      subtitleInput.placeholder = '副标题';
+      subtitleInput.value = section.subtitle;
+      center.append(subtitleSpan, subtitleInput);
+
+      const right = document.createElement('div');
+      right.className = 'plove-header-right';
+
+      let editBtn = null;
+      if (canEdit) {
+        editBtn = document.createElement('button');
         editBtn.className = 'plove-edit-btn';
-        editBtn.id = 'plove-edit-toggle';
         editBtn.type = 'button';
         editBtn.setAttribute('aria-label', '编辑文档');
         editBtn.title = '编辑文档';
@@ -291,71 +354,372 @@
             <path d="M11.5 2.5a1.414 1.414 0 0 1 2 2L4.5 13.5 1.5 14.5l1-3 9-9z"></path>
           </svg>
         `;
-
-        editBtn.addEventListener('click', async (e) => {
+        editBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          const pane = document.getElementById('plove-main');
-          const header = document.getElementById('plove-header');
-          if (pane && pane.getAttribute('data-expanded') !== 'true') {
-            pane.setAttribute('data-expanded', 'true');
-            if (header) header.setAttribute('aria-expanded', 'true');
-          }
-          isEditMode = !isEditMode;
-          editBtn.classList.toggle('is-active', isEditMode);
-          editBtn.setAttribute('title', isEditMode ? '完成编辑' : '编辑文档');
-          editBtn.setAttribute('aria-label', isEditMode ? '完成编辑' : '编辑文档');
+          setSectionEditing(section, !section.isEditing);
+        });
+        right.appendChild(editBtn);
+      }
 
-          if (isEditMode) {
-            await activateEditor();
-          } else {
-            deactivateEditor();
+      const indicator = document.createElement('div');
+      indicator.className = 'plove-collapse-indicator';
+      indicator.setAttribute('aria-hidden', 'true');
+      indicator.innerHTML = `
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 6 8 10 12 6"></polyline>
+        </svg>
+      `;
+      right.appendChild(indicator);
+
+      header.append(left, center, right);
+
+      const body = document.createElement('div');
+      body.className = 'plove-body';
+      const bodyInner = document.createElement('div');
+      bodyInner.className = 'plove-body-inner';
+      const article = document.createElement('article');
+      article.className = 'plove-article-view';
+      const editorMount = document.createElement('div');
+      editorMount.className = 'plove-editor-mount';
+      bodyInner.append(article, editorMount);
+      const resizeGrip = document.createElement('div');
+      resizeGrip.className = 'plove-resize-grip';
+      resizeGrip.title = '拖动调整正文区高度（双击复位）';
+      body.append(bodyInner, resizeGrip);
+
+      pane.append(header, body);
+      attachResize(section, resizeGrip);
+
+      header.addEventListener('click', (e) => {
+        if (isHeaderWidget(e.target)) return;
+        togglePane(section);
+      });
+      header.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !isHeaderWidget(e.target)) {
+          e.preventDefault();
+          togglePane(section);
+        }
+      });
+
+      // 标题/副标题就地编辑：改动即入保存队列；失焦把值收回展示态
+      for (const [input, key] of [[titleInput, 'title'], [subtitleInput, 'subtitle']]) {
+        input.addEventListener('input', () => {
+          section[key] = input.value;
+          scheduleSave(section);
+        });
+        input.addEventListener('blur', () => syncHeaderFields(section));
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            input.blur();
           }
         });
-
-        headerRight.insertBefore(editBtn, indicator);
       }
-    }
 
-    renderReadOnly();
+      section.els = { pane, header, article, editorMount, bodyInner, titleSpan, titleInput, subtitleSpan, subtitleInput, editBtn, dragHandle };
+      attachDrag(section);
+      return pane;
+    };
 
-    // 面板底收尾行：管理员是同步呼吸徽标；访客没有徽标，补一条等高空行，
-    // 两边底边距节奏一致（内容都不贴死面板底缘）
-    if (canEdit && !document.getElementById('plove-sync-badge')) {
-      const badge = document.createElement('div');
-      badge.className = 'plove-sync-badge';
-      badge.id = 'plove-sync-badge';
-      badge.innerHTML = `
+    const renderSectionReadOnly = (section) => {
+      section.els.article.innerHTML = renderDiscordMarkdown(section.content);
+      section.els.article.classList.remove('is-hidden');
+      section.els.editorMount.classList.remove('is-active');
+      section.els.editorMount.innerHTML = '';
+    };
+
+    const mountSectionEditor = (section) => {
+      section.els.article.classList.add('is-hidden');
+      section.els.editorMount.classList.add('is-active');
+      section.els.editorMount.innerHTML = '';
+      section.editorView = editorModule.createPloveEditor({
+        parent: section.els.editorMount,
+        initialContent: section.content,
+        onChange: (val) => {
+          section.content = val;
+          scheduleSave(section);
+        },
+      });
+    };
+
+    const isAnyEditing = () => sectionStates.some((s) => s.isEditing);
+
+    const syncEditButtons = () => {
+      for (const section of sectionStates) {
+        if (!section.els.editBtn) continue;
+        section.els.editBtn.classList.toggle('is-active', section.isEditing);
+        const label = section.isEditing ? '完成编辑' : '编辑文档';
+        section.els.editBtn.title = label;
+        section.els.editBtn.setAttribute('aria-label', label);
+      }
+      // 布局级"编辑中"标记：任一栏目在编即亮——管虚线添加框与拖拽手柄的显隐
+      layout.classList.toggle('is-editing', isAnyEditing());
+    };
+
+    // 按栏目开关编辑：铅笔只动本栏，不自动展开；多栏可各自在编
+    const setSectionEditing = async (section, on) => {
+      if (section.editPending || section.isEditing === on) return;
+      section.editPending = true;
+      try {
+        if (on) {
+          if (!editorModule) {
+            editorModule = await import('/assets/plove-live-preview.js');
+          }
+          section.isEditing = true;
+          section.els.pane.classList.add('is-editing');
+          mountSectionEditor(section);
+        } else {
+          section.isEditing = false;
+          if (section.editorView) {
+            section.content = section.editorView.state.doc.toString();
+            section.editorView.destroy();
+            section.editorView = null;
+          }
+          section.els.pane.classList.remove('is-editing');
+          syncHeaderFields(section);
+          renderSectionReadOnly(section);
+        }
+      } catch (err) {
+        console.error('动态加载即时预览内核失败:', err);
+        section.isEditing = false;
+        section.els.pane.classList.remove('is-editing');
+        renderSectionReadOnly(section);
+      }
+      section.editPending = false;
+      syncEditButtons();
+    };
+
+    // —— 拖拽排序：手柄按住拖动，越过邻栏中线即换位（邻栏 FLIP 补间），松手落库 ——
+    const domPanes = () => [...layout.querySelectorAll('.plove-pane')];
+    const domIndexOf = (section) => domPanes().indexOf(section.els.pane);
+
+    const persistOrder = () => {
+      if (!canEdit) return;
+      const ids = domPanes()
+        .map((pane) => sectionStates.find((s) => s.els.pane === pane))
+        .filter((s) => s && s.id)
+        .map((s) => s.id);
+      fetch('/api/plove/reorder', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => {});
+    };
+
+    const attachDrag = (section) => {
+      const handle = section.els.dragHandle;
+      handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || !layout.classList.contains('is-editing')) return;
+        e.preventDefault(); // 按住手柄别变成框选/原生拖拽
+        const pane = section.els.pane;
+        const pointerId = e.pointerId;
+
+        // 布局快照：tops 是槽位几何——按索引固定、不随元素走（相邻换位只让
+        // 两个槽位互换占用者，其余槽位坐标纹丝不动）；els/hs 是各槽位上的
+        // 元素与其高度，换位时才交换。事件路径上零布局读取；且必须走 offset
+        // 链——getBoundingClientRect 会被进行中的 transform 污染（"吸附"病根）
+        const GAP = 12; // 卡列缝，与 .plove-layout 的 gap 同数（指针领地判据的半缝容差用）
+        const els = domPanes();
+        const tops = els.map((p) => p.offsetTop);
+        let curIndex = els.indexOf(pane);
+        // 指针锚定：面板顶始终跟到「指针内容坐标 - 按点」——跟手且与槽位无关，
+        // 换位判据=指针落在哪个槽位的领地，高栏再高也挡不住跨越（中线判据的病根）
+        const grabOffset = (e.clientY + layout.scrollTop) - tops[curIndex];
+        let pendingY = e.clientY;
+        let raf = null;
+        let moved = false;
+        pane.classList.add('is-dragging');
+        handle.setPointerCapture(pointerId);
+
+        // FLIP：邻栏从旧位补间滑到新位。同步强制回流让旧位先"落定"，
+        // 再释放交还样式表过渡——跨帧 rAF 释放会在连跨多格时被下一次
+        // 清写抢先抹掉旧位态，回位动画没起步就到终点（瞬间跳跃的病根）
+        const flip = (el, delta) => {
+          if (!delta) return;
+          el.style.transition = 'none';
+          el.style.transform = `translateY(${delta}px)`;
+          void el.offsetWidth; // 强制回流：提交旧位
+          el.style.transition = '';
+          el.style.transform = '';
+        };
+
+        // 换位会把面板子树摘下再插回——指针捕获随之被隐式释放，
+        // 所以每次换位后必须重新捕获，否则下一帧事件就断了（拖拽冻死）
+        const moveSlot = (dir) => {
+          const otherIndex = curIndex + dir;
+          if (dir > 0) els[otherIndex].after(pane);
+          else els[otherIndex].before(pane);
+          // 邻栏从旧位（tops[other]）让到新位（tops[cur]）：回摆量 = 旧 - 新，
+          // 写反了就会镜像跳到新位另一侧再滑回（"闪到某处"）
+          flip(els[otherIndex], tops[otherIndex] - tops[curIndex]);
+          [els[curIndex], els[otherIndex]] = [els[otherIndex], els[curIndex]];
+          curIndex = otherIndex;
+          handle.setPointerCapture(pointerId);
+          moved = true;
+        };
+
+        const step = () => {
+          raf = null;
+          const pointerY = pendingY + layout.scrollTop; // 指针在卡列内容坐标系里的位置
+          const paneTop = pointerY - grabOffset;
+          // 目标槽位：最后一个顶边（含半缝容差）在指针之上的槽位
+          let target = 0;
+          for (let k = 0; k < tops.length; k++) {
+            if (pointerY >= tops[k] - GAP / 2) target = k;
+          }
+          while (curIndex < target) moveSlot(+1);
+          while (curIndex > target) moveSlot(-1);
+          pane.style.transform = `translateY(${paneTop - tops[curIndex]}px)`;
+        };
+
+        const onMove = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          pendingY = ev.clientY;
+          if (raf === null) raf = requestAnimationFrame(step);
+        };
+        const onUp = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          window.removeEventListener('pointercancel', onUp, true);
+          if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
+          pane.classList.remove('is-dragging');
+          pane.style.transform = ''; // 样式表过渡接管，滑回卡槽
+          if (moved) persistOrder();
+        };
+
+        // 事件挂 window：换位摘插面板子树会打断捕获链，
+        // 挂手柄上的监听会在第一次换位后集体失聪（拖拽冻死的根源）
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+        window.addEventListener('pointercancel', onUp, true);
+      });
+    };
+
+    // —— 正文底缘尺寸手柄：竖向拖动调「高度帽」（max-height：内容短就贴着
+    // 内容走，超出帽值才内滚——面板永远不会被定死在高做空壳上）；
+    // 只动 .plove-body-inner，标题栏高度不参与；展开态才亮出，双击复位 ——
+    const attachResize = (section, grip) => {
+      grip.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const inner = section.els.bodyInner;
+        const pointerId = e.pointerId;
+        const startY = e.clientY;
+        const startCap = parseFloat(inner.style.maxHeight) || inner.offsetHeight;
+        const maxHeight = Math.max(200, window.innerHeight - 160);
+
+        const onMove = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const next = Math.min(Math.max(startCap + (ev.clientY - startY), 60), maxHeight);
+          inner.classList.add('has-height-cap');
+          inner.style.maxHeight = `${next}px`;
+        };
+        const onUp = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          window.removeEventListener('pointercancel', onUp, true);
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+        window.addEventListener('pointercancel', onUp, true);
+      });
+
+      grip.addEventListener('dblclick', () => {
+        section.els.bodyInner.classList.remove('has-height-cap');
+        section.els.bodyInner.style.maxHeight = '';
+      });
+    };
+
+    // 编辑模式的"添加下一栏目"虚线框：点一下追加一栏空白栏目并就地开编，
+    // 只有真正动过笔（改标题/写正文）才会落库——加了又走不留空壳行
+    const addPane = document.createElement('button');
+    addPane.type = 'button';
+    addPane.className = 'plove-add-pane';
+    addPane.textContent = '＋ 添加下一栏目';
+    addPane.addEventListener('click', async () => {
+      if (!canEdit) return;
+      try {
+        if (!editorModule) {
+          editorModule = await import('/assets/plove-live-preview.js');
+        }
+      } catch (err) {
+        console.error('动态加载即时预览内核失败:', err);
+        return;
+      }
+      const section = {
+        id: null, title: '', subtitle: '', content: '',
+        lastSaved: null, saveTimer: null, editorView: null, els: null,
+        isEditing: false, editPending: false,
+      };
+      sectionStates.push(section);
+      layout.insertBefore(makePane(section), tailRow);
+      section.els.pane.dataset.expanded = 'true';
+      section.els.header.setAttribute('aria-expanded', 'true');
+      section.isEditing = true;
+      section.els.pane.classList.add('is-editing');
+      mountSectionEditor(section);
+      syncEditButtons();
+      section.els.titleInput.focus();
+    });
+
+    // 面板底收尾行：管理员是同步呼吸徽标；访客是等高空行。
+    // 栏目化后它从卡内移到卡列尾部，管整列的底边距节奏
+    const tailRow = document.createElement('div');
+    if (canEdit) {
+      tailRow.className = 'plove-sync-badge';
+      tailRow.innerHTML = `
         <span class="plove-sync-dot"></span>
         <span class="plove-sync-text">云端已同步</span>
       `;
-      bodyInner.appendChild(badge);
-      syncDot = badge.querySelector('.plove-sync-dot');
-      syncText = badge.querySelector('.plove-sync-text');
-    } else if (!canEdit && !document.getElementById('plove-bottom-spacer')) {
-      const spacer = document.createElement('div');
-      spacer.className = 'plove-bottom-spacer';
-      spacer.id = 'plove-bottom-spacer';
-      spacer.setAttribute('aria-hidden', 'true');
-      bodyInner.appendChild(spacer);
+      syncDot = tailRow.querySelector('.plove-sync-dot');
+      syncText = tailRow.querySelector('.plove-sync-text');
+    } else {
+      tailRow.className = 'plove-bottom-spacer';
+      tailRow.setAttribute('aria-hidden', 'true');
     }
 
-    // 管理员预温编辑内核（import 本身有模块缓存，activateEditor 里拿到的是同一份）：
-    // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载；普通访客不触发该请求
+    for (const raw of rawSections) {
+      const section = {
+        id: typeof raw.id === 'string' ? raw.id : null,
+        title: typeof raw.title === 'string' ? raw.title : '',
+        subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : '',
+        content: typeof raw.content === 'string' ? raw.content : '',
+        lastSaved: null,
+        saveTimer: null,
+        editorView: null,
+        els: null,
+        isEditing: false,
+        editPending: false,
+      };
+      section.lastSaved = snapshotOf(section);
+      layout.append(makePane(section));
+      renderSectionReadOnly(section);
+      sectionStates.push(section);
+    }
+
+    layout.append(tailRow);
     if (canEdit) {
-      import('/assets/plove-live-preview.js').catch(() => {});
+      layout.append(addPane);
+      // 预温编辑内核（模块缓存共享，activateEditors 拿到的是同一份）：
+      // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载
+      import('/assets/plove-live-preview.js')
+        .then((mod) => { editorModule = mod; })
+        .catch(() => {});
     }
   };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       boot();
-      setupAccordion();
       setupIdentity();
       initPloveContent();
     }, { once: true });
   } else {
     boot();
-    setupAccordion();
     setupIdentity();
     initPloveContent();
   }

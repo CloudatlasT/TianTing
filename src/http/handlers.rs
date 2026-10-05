@@ -428,7 +428,7 @@ pub async fn card_checkin(
     }
 }
 
-/// 获取中枢台文档（公开可读，附带当前用户是否为管理员的权限指示）
+/// 获取中枢台栏目列表（公开可读，附带当前用户是否为管理员的权限指示）
 pub async fn plove_get_content(
     State(state): State<crate::http::AppState>,
     request: Request,
@@ -451,22 +451,33 @@ pub async fn plove_get_content(
     };
 
     let plove = state.plove.clone();
-    let content = tokio::task::spawn_blocking(move || plove.get_document("intro"))
+    let sections = tokio::task::spawn_blocking(move || plove.list_sections())
         .await
         .ok()
-        .and_then(|res| res.ok().flatten())
-        .unwrap_or_else(|| {
-            "# 欢迎来到『绘妄』酒馆\n\n中枢台已建立。支持 **粗体**、*斜体*、~~删除线~~，以及 ||剧透黑块（点击可揭秘）||。\n\n管理终端支持随敲即存。".to_string()
-        });
+        .and_then(|res| res.ok())
+        .unwrap_or_default();
+
+    let sections: Vec<serde_json::Value> = sections
+        .into_iter()
+        .map(|section| {
+            serde_json::json!({
+                "id": section.id,
+                "title": section.title,
+                "subtitle": section.subtitle,
+                "content": section.content,
+            })
+        })
+        .collect();
 
     Json(serde_json::json!({
-        "content": content,
+        "sections": sections,
         "can_edit": is_admin,
     }))
     .into_response()
 }
 
-/// 保存中枢台文档（仅管理员苏迁安硬鉴权可写）
+/// 保存中枢台栏目（仅管理员苏迁安硬鉴权可写）：
+/// 带 id 更新已有栏目，不带 id（或 id 不存在）新建并返回真实 id
 pub async fn plove_save_content(
     State(state): State<crate::http::AppState>,
     request: Request,
@@ -486,9 +497,32 @@ pub async fn plove_save_content(
     let Some(content) = payload.get("content").and_then(|v| v.as_str()) else {
         return ApiError::new("缺少 content 字段", 400, "invalid_fields").into_response();
     };
+    let content = content.to_string();
+    let title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let subtitle = payload
+        .get("subtitle")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let section_id = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string());
+    // 新建栏目可带插入位（前端拖拽排序后首存落位用）
+    let position = payload
+        .get("position")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize);
 
     if content.len() > 100_000 {
         return ApiError::new("内容超出最大长度限制", 400, "content_too_large").into_response();
+    }
+    if title.chars().count() > 100 || subtitle.chars().count() > 100 {
+        return ApiError::new("标题或副标题过长", 400, "invalid_fields").into_response();
     }
 
     let store = state.store.clone();
@@ -503,15 +537,66 @@ pub async fn plove_save_content(
     }
 
     let plove = state.plove.clone();
-    let content_to_save = content.to_string();
     let save_res = tokio::task::spawn_blocking(move || {
-        plove.save_document("intro", &content_to_save)
+        if let Some(id) = section_id {
+            if plove.update_section(&id, &title, &subtitle, &content)? {
+                return Ok(id);
+            }
+        }
+        plove.create_section(&title, &subtitle, &content, position)
     })
     .await;
 
     match save_res {
+        Ok(Ok(id)) => Json(serde_json::json!({ "ok": true, "id": id })).into_response(),
+        Ok(Err(_)) | Err(_) => {
+            ApiError::new("保存失败，请稍后重试", 500, "save_error").into_response()
+        }
+    }
+}
+
+/// 重排中枢台栏目（仅管理员）：按给定 id 顺序落 position
+pub async fn plove_reorder_sections(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let Some(site) = request.extensions().get::<crate::http::site::Site>().cloned() else {
+        return internal_error().into_response();
+    };
+    let Some(token) = cookie_value(&request, site.cookie) else {
+        return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+    };
+
+    let payload = match json_payload(request, &site.origin).await {
+        Ok(payload) => payload,
+        Err(error) => return error.into_response(),
+    };
+
+    let Some(raw_ids) = payload.get("ids").and_then(|v| v.as_array()) else {
+        return ApiError::new("缺少 ids 字段", 400, "invalid_fields").into_response();
+    };
+    let ids: Vec<String> = raw_ids
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+
+    let store = state.store.clone();
+    let user = match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+        Ok(Ok(Some(user))) => user,
+        _ => return ApiError::new("用户状态无效", 401, "unauthenticated").into_response(),
+    };
+
+    // 硬鉴权：仅苏迁安可写
+    if user.username != crate::storage::ADMIN_USERNAME {
+        return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
+    }
+
+    let plove = state.plove.clone();
+    let reorder_res = tokio::task::spawn_blocking(move || plove.reorder_sections(&ids)).await;
+
+    match reorder_res {
         Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
-        _ => ApiError::new("保存失败，请稍后重试", 500, "save_error").into_response(),
+        _ => ApiError::new("重排失败，请稍后重试", 500, "save_error").into_response(),
     }
 }
 

@@ -23,16 +23,21 @@ html[data-theme="day"] {
   inset: 0;
   z-index: 1; /* 星野(-1)之上，日夜切换钮(2)之下 */
   display: flex;
-  justify-content: center;
-  align-items: flex-start;
+  flex-direction: column; /* 栏目卡竖向堆叠：中栏"上下分多层" */
+  align-items: center;
+  gap: 12px;
   padding: 24px 16px;
   overflow-y: auto;
   box-sizing: border-box;
+  /* 选字只发生在正文/输入框里：卡外背景与卡头拖不出选区，
+     也就不会触发浏览器（如 Edge）的选中文本快捷按钮 */
+  user-select: none;
   /* 登录卡片同款缓动曲线，放缓至 0.75s */
   transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .plove-pane {
+  position: relative; /* 拖拽时 z-index 抬升的定位锚 */
   width: 50%;
   margin: 0 auto;
   min-width: 0;
@@ -46,9 +51,10 @@ html[data-theme="day"] {
   backdrop-filter: blur(14px) saturate(1.15);
   -webkit-backdrop-filter: blur(14px) saturate(1.15);
   color: var(--plove-text);
-  /* 尺寸形变与位置追踪过渡：放缓至 0.75s */
+  /* 尺寸形变与位置追踪过渡：放缓至 0.75s；transform 专供拖拽换位补间 */
   transition:
     width 0.75s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 1.2s linear,
     border-color 1.2s linear,
     box-shadow 1.2s linear,
@@ -157,7 +163,7 @@ html[data-theme="day"] .plove-edit-btn.is-active {
 
 .plove-body {
   display: grid;
-  grid-template-rows: 0fr;
+  grid-template-rows: 0fr auto; /* 第二行是正文底缘的尺寸手柄（收起时隐藏归零） */
   border-top: 1px solid transparent;
   transition:
     grid-template-rows 0.7s cubic-bezier(0.22, 1, 0.36, 1),
@@ -165,7 +171,7 @@ html[data-theme="day"] .plove-edit-btn.is-active {
 }
 
 .plove-pane[data-expanded="true"] .plove-body {
-  grid-template-rows: 1fr;
+  grid-template-rows: 1fr auto;
   border-top-color: var(--plove-pane-border);
 }
 
@@ -173,22 +179,66 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   min-height: 0;
   overflow: hidden;
   opacity: 0;
-  transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+  /* visibility 才能彻底退出命中/框选——opacity:0 的文字照样能被拖选拖走；
+     收起时延迟到淡出完毕再隐，展开即刻可见 */
+  visibility: hidden;
+  transition:
+    opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.5s;
 }
 
 .plove-pane[data-expanded="true"] .plove-body-inner {
   opacity: 1;
-  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
+  visibility: visible;
+  transition:
+    opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.05s,
+    visibility 0s;
+}
+
+/* 正文底缘尺寸手柄：展开才亮出，竖向拖动改正文区高度；
+   只动 .plove-body-inner，标题栏高度不参与 */
+.plove-resize-grip {
+  display: none;
+  height: 12px;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  color: var(--plove-text-muted);
+  touch-action: none; /* 手柄上禁掉滚动，指针事件全程归拖拽 */
+}
+
+.plove-pane[data-expanded="true"] .plove-resize-grip {
+  display: flex;
+}
+
+.plove-resize-grip::before {
+  content: "";
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.4;
+  transition: opacity 0.2s ease;
+}
+
+.plove-resize-grip:hover::before,
+.plove-resize-grip:active::before {
+  opacity: 0.9;
+}
+
+/* 正文带高度帽时：内容超出帽值走内滚；帽值随收起摘下、展开戴回 */
+.plove-body-inner.has-height-cap {
+  overflow-y: auto;
 }
 
 .plove-article-view {
-  /* 底边距归零，与编辑视图同规：面板底收尾只留一行——
-     管理员是同步徽标，访客是等高空行（.plove-bottom-spacer） */
-  padding: 16px 20px 0;
+  /* 底距 12px：收尾行（徽标/访客空行）已移到卡列尾部，卡内自己兜住底缘 */
+  padding: 16px 20px 12px;
   font-size: 14px;
   line-height: 1.8;
   color: var(--plove-text);
   word-break: break-word;
+  user-select: text; /* 布局层禁选，正文还原文选 */
 }
 
 /* 标题梯：14px 正文上 24/20/16 三档（用户反馈原 18/16/14 区分不大），
@@ -226,12 +276,8 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   line-height: 1.8;
 }
 
-/* 空行=段落分隔符（Discord 同语义）：分隔符本身不渲染成空行，
-   但相邻段落之间给出可见段距——源文里有一个空行，读视图就有一段呼吸；
-   行内换行（单换行）走 <br>，不吃这段距 */
-.plove-p + .plove-p {
-  margin-top: 1em;
-}
+/* 空行不靠段距假装：渲染器把每个空行（含仅空格的行）落成 .plove-blank
+   真实空行，高度就是一行行高——编辑器里几行，读视图就几行 */
 
 .plove-code {
   font-family: Consolas, Monaco, "Courier New", monospace;
@@ -271,9 +317,9 @@ html[data-theme="day"] .plove-code {
   user-select: none;
   background: rgba(255, 255, 255, 0.22);
   color: transparent;
-  transition:
-    background-color 0.25s ease,
-    color 0.25s ease;
+  /* 只过渡底色，文字色瞬时切换：底色淡出与文字淡入并行时，
+     半透明文字叠着半透明遮罩，显隐瞬间会闪（用户报告的偶闪嫌疑） */
+  transition: background-color 0.25s ease;
 }
 
 html[data-theme="day"] .plove-spoiler {
@@ -290,12 +336,15 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
   background: rgba(28, 28, 30, 0.08);
 }
 
-/* 右下角极简呼吸同步指示 */
+/* 卡列尾部收尾行：管理员是同步呼吸徽标，访客是等高空行（原来在卡内，
+   栏目化后移到卡列尾，管整列的底边距节奏） */
 .plove-sync-badge {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 10px 20px 4px;
+  width: 50%;
+  box-sizing: border-box;
+  padding: 2px 20px 4px;
   justify-content: flex-end;
   font-size: 11px;
   color: var(--plove-text-muted);
@@ -320,10 +369,131 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
   50% { opacity: 0.4; }
 }
 
-/* 访客没有同步徽标行——补一条等高空行撑底边距，节奏与管理员一致
-   （徽标行 = 10px 上距 + 一行 11px 文字 + 4px 底距 ≈ 29px） */
+/* 访客没有同步徽标行——补一条等高空行撑底边距，节奏与管理员一致 */
 .plove-bottom-spacer {
   height: 29px;
+}
+
+/* ============ 栏目化：编辑模式专属（标题/副标题输入框 + 添加下一栏目） ============ */
+/* 输入框与展示态同字同位，透明底融入头部；只在 .is-editing 时接管头部 */
+.plove-title-input,
+.plove-subtitle-input {
+  display: none;
+  min-width: 6em; /* 空值时兜住占位符 */
+  field-sizing: content; /* 输入框随内容自然伸缩——编辑态与展示态渲染一致 */
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dashed transparent;
+  outline: none;
+  padding: 0;
+  color: var(--plove-text);
+  font-family: inherit;
+  user-select: text; /* 头部整体 user-select:none，输入框必须还原文选 */
+  cursor: text;
+}
+
+.plove-title-input {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+.plove-subtitle-input {
+  font-size: 12px;
+  color: var(--plove-text-muted);
+  line-height: 1.2;
+}
+
+.plove-title-input::placeholder,
+.plove-subtitle-input::placeholder {
+  color: var(--plove-text-muted);
+  opacity: 0.7;
+}
+
+.plove-title-input:focus-visible,
+.plove-subtitle-input:focus-visible {
+  outline: none;
+  border-bottom-color: var(--plove-pane-border);
+}
+
+/* 编辑态作用域在单卡：铅笔只切本栏，标题/副标题输入框只在本卡接管 */
+.plove-pane.is-editing .plove-title,
+.plove-pane.is-editing .plove-subtitle {
+  display: none;
+}
+
+.plove-pane.is-editing .plove-title-input,
+.plove-pane.is-editing .plove-subtitle-input {
+  display: inline-block;
+}
+
+/* 拖拽手柄：⋮⋮ 两列竖点贴左（用户定档再左移 5px），平时安静，仅编辑态亮出 */
+.plove-drag-handle {
+  display: none;
+  flex: none;
+  align-items: center;
+  margin-left: -5px;
+  margin-right: 6px;
+  padding: 3px 1px;
+  border-radius: 4px;
+  color: var(--plove-text-muted);
+  opacity: 0.5;
+  cursor: grab;
+  touch-action: none; /* 手柄上禁掉滚动，指针事件全程归拖拽 */
+}
+
+.plove-layout.is-editing .plove-drag-handle {
+  display: flex;
+}
+
+.plove-drag-handle:hover {
+  opacity: 1;
+  color: var(--plove-text);
+}
+
+.plove-drag-handle:active {
+  cursor: grabbing;
+}
+
+.plove-pane.is-dragging {
+  transition: none; /* 跟手第一：拖拽中关掉自身过渡，松手再滑回卡槽 */
+  z-index: 2;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+/* 添加下一栏目：宽度同栏目卡、高度只到标题栏的虚线空框——中栏的生长
+   边缘，只在编辑模式亮出；点一下长出一栏，动笔才落库 */
+.plove-add-pane {
+  display: none;
+  width: 50%;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border: 1px dashed var(--plove-pane-border);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--plove-text-muted);
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+
+.plove-layout.is-editing .plove-add-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.plove-add-pane:hover {
+  border-color: var(--plove-text-muted);
+  color: var(--plove-text);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="day"] .plove-add-pane:hover {
+  background: rgba(0, 0, 0, 0.03);
 }
 
 /* 左下角身份角标：与卡页 .fortune-logout 同位同气质——角落里的安静出口。
@@ -393,10 +563,10 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 /* 原生光标色：!important 防内核无条件注入 caret-color: transparent 压制
    （drawSelection 移除后，原生光标就是唯一光标） */
 .cm-editor .cm-content {
-  /* 底边距归零，与只读视图同规：面板底收尾只留一行——
-     管理员是同步徽标，访客是等高空行（.plove-bottom-spacer） */
-  padding: 16px 20px 0;
+  /* 底距与只读视图同规：收尾行在卡列尾部，卡内自己兜住底缘 */
+  padding: 16px 20px 12px;
   caret-color: var(--plove-text) !important;
+  user-select: text; /* 布局层禁选会继承进来，编辑器正文必须还原 */
 }
 
 .cm-line {
@@ -542,7 +712,66 @@ html[data-theme="day"] .plv-spoiler.is-open {
              calc(80px + env(safe-area-inset-left, 0px));
   }
 
-  .plove-pane {
+  .plove-pane,
+  .plove-add-pane,
+  .plove-sync-badge {
     width: 100%;
   }
+}
+
+/* ============ 滚动条自绘 ============ */
+/* 原生滚动条的箭头按钮与直角滑块和玻璃面板气质不合：箭头按钮退场、
+   圆角细滑块、透明轨道，悬停提亮，日夜两套配色。仅 Chromium/Edge 生效
+   （Firefox 忽略这组伪元素、回落原生条，无碍使用；不设 scrollbar-color
+   等标准属性——设了 Chrome 会优先标准属性、废弃这组自绘） */
+.plove-layout::-webkit-scrollbar,
+.plove-body-inner::-webkit-scrollbar,
+.cm-editor .cm-scroller::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.plove-layout::-webkit-scrollbar-button,
+.plove-body-inner::-webkit-scrollbar-button,
+.cm-editor .cm-scroller::-webkit-scrollbar-button,
+.plove-layout::-webkit-scrollbar-corner,
+.plove-body-inner::-webkit-scrollbar-corner,
+.cm-editor .cm-scroller::-webkit-scrollbar-corner {
+  display: none; /* 箭头按钮与拐角全部退场 */
+}
+
+.plove-layout::-webkit-scrollbar-track,
+.plove-body-inner::-webkit-scrollbar-track,
+.cm-editor .cm-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.plove-layout::-webkit-scrollbar-thumb,
+.plove-body-inner::-webkit-scrollbar-thumb,
+.cm-editor .cm-scroller::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  border: 2.5px solid transparent; /* 内缩出细滑块视觉 */
+  background-clip: padding-box;
+}
+
+.plove-layout::-webkit-scrollbar-thumb:hover,
+.plove-body-inner::-webkit-scrollbar-thumb:hover,
+.cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+  background-clip: padding-box;
+}
+
+html[data-theme="day"] .plove-layout::-webkit-scrollbar-thumb,
+html[data-theme="day"] .plove-body-inner::-webkit-scrollbar-thumb,
+html[data-theme="day"] .cm-editor .cm-scroller::-webkit-scrollbar-thumb {
+  background: rgba(28, 28, 30, 0.18);
+  background-clip: padding-box;
+}
+
+html[data-theme="day"] .plove-layout::-webkit-scrollbar-thumb:hover,
+html[data-theme="day"] .plove-body-inner::-webkit-scrollbar-thumb:hover,
+html[data-theme="day"] .cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: rgba(28, 28, 30, 0.38);
+  background-clip: padding-box;
 }

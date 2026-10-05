@@ -382,6 +382,10 @@ pub fn create_router(state: AppState) -> Router {
                 .post(handlers::plove_save_content)
                 .fallback(method_not_allowed),
         )
+        .route(
+            "/api/plove/reorder",
+            post(handlers::plove_reorder_sections).fallback(method_not_allowed),
+        )
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。
         .layer(CatchPanicLayer::custom(panic_to_response))

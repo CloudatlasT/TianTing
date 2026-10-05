@@ -37,7 +37,6 @@ export default function CometCardDemo({ theme, onAuthenticated }: { theme: "day"
         aria-busy={auth.busy}
         data-mode={auth.mode}
         onSubmit={auth.submit}
-        onContextMenu={e => e.preventDefault()}
         noValidate
       >
         <div className="flex-1">

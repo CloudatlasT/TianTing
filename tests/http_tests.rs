@@ -581,17 +581,17 @@ async fn username_check_has_independent_rate_limit() {
 async fn plove_content_authorization_and_persistence() {
     let harness = harness(100);
 
-    // 1. 游客读取：公开可读，can_edit 为 false
-    let guest_req = Request::builder()
-        .uri("/api/plove/content")
-        .header("host", "avum.cc")
-        .body(Body::empty())
-        .unwrap();
-    let guest_reply = send(&harness.router, guest_req).await;
+    // 1. 游客读取：公开可读；全新库播了 intro 种子栏目，can_edit 为 false
+    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
     assert_eq!(guest_reply.status, 200);
-    let guest_json: serde_json::Value = serde_json::from_slice(&guest_reply.body).unwrap();
+    let guest_json = guest_reply.json();
     assert_eq!(guest_json["can_edit"], false);
-    assert!(guest_json["content"].as_str().is_some());
+    let sections = guest_json["sections"].as_array().expect("sections array");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["id"], "intro");
+    assert_eq!(sections[0]["title"], "『绘妄』酒馆");
+    assert_eq!(sections[0]["subtitle"], "前言");
+    assert!(sections[0]["content"].as_str().is_some());
 
     // 2. 匿名写：拒绝 401
     let anon_save = send(&harness.router, json_post(
@@ -599,5 +599,124 @@ async fn plove_content_authorization_and_persistence() {
         r##"{"content":"# 恶意内容"}"##,
     )).await;
     assert_eq!(anon_save.status, 401);
+
+    // 3. 管理员（苏迁安）登录：新建栏目返回新 id，更新 intro 落库
+    let code = issue_code(&harness, "admin@qq.com").await;
+    let register = send(&harness.router, json_post(
+        "/api/auth/register",
+        "avum.cc",
+        "https://avum.cc",
+        &format!(
+            r#"{{"username":"苏迁安","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
+        ),
+    )).await;
+    assert_eq!(register.status, 201, "{:?}", register.body);
+    let token = cookie_token(&register, "__Host-avum_session").expect("admin session");
+    let admin_cookie = format!("__Host-avum_session={token}");
+
+    let create = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/content")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(
+            r##"{"title":"新栏目","subtitle":"附言","content":"# 新栏目\n\n正文。"}"##.to_string(),
+        ))
+        .unwrap()).await;
+    assert_eq!(create.status, 200, "{:?}", create.body);
+    let created = create.json();
+    assert_eq!(created["ok"], true);
+    let new_id = created["id"].as_str().expect("new section id").to_string();
+    assert!(new_id.starts_with("s-"));
+    assert_ne!(new_id, "intro");
+
+    let update = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/content")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(
+            r##"{"id":"intro","title":"『绘妄』酒馆","subtitle":"前言","content":"# 更新后的前言"}"##
+                .to_string(),
+        ))
+        .unwrap()).await;
+    assert_eq!(update.status, 200, "{:?}", update.body);
+    assert_eq!(update.json()["id"], "intro");
+
+    // 4. 游客再读：两栏按序，intro 内容已更新
+    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0]["id"], "intro");
+    assert_eq!(sections[0]["content"], "# 更新后的前言");
+    assert_eq!(sections[1]["id"], new_id);
+    assert_eq!(sections[1]["title"], "新栏目");
+    assert_eq!(sections[1]["subtitle"], "附言");
+
+    // 4.5 重排：新栏排到最前；带 position 新建则插到中间
+    let reorder = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/reorder")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(format!(
+            r##"{{"ids":["{new_id}","intro"]}}"##
+        )))
+        .unwrap()).await;
+    assert_eq!(reorder.status, 200, "{:?}", reorder.body);
+
+    let create2 = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/content")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(
+            r##"{"title":"中间栏","content":"中间","position":1}"##.to_string(),
+        ))
+        .unwrap()).await;
+    assert_eq!(create2.status, 200, "{:?}", create2.body);
+    let created2 = create2.json();
+    let middle_id = created2["id"].as_str().expect("middle section id").to_string();
+
+    // 游客三读：重排与插位都生效
+    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    assert_eq!(sections.len(), 3);
+    assert_eq!(sections[0]["id"], new_id);
+    assert_eq!(sections[1]["id"], middle_id);
+    assert_eq!(sections[2]["id"], "intro");
+
+    // 5. 非管理员写：403
+    let code = issue_code(&harness, "bob@qq.com").await;
+    let register = send(&harness.router, json_post(
+        "/api/auth/register",
+        "avum.cc",
+        "https://avum.cc",
+        &format!(
+            r#"{{"username":"bob","password":"password123","email":"bob@qq.com","code":"{code}"}}"#
+        ),
+    )).await;
+    assert_eq!(register.status, 201, "{:?}", register.body);
+    let token = cookie_token(&register, "__Host-avum_session").expect("bob session");
+    let forbidden = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/content")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", format!("__Host-avum_session={token}"))
+        .body(Body::from(
+            r##"{"title":"越权","content":"不应写入"}"##.to_string(),
+        ))
+        .unwrap()).await;
+    assert_eq!(forbidden.status, 403);
 }
 

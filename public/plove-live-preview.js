@@ -61,7 +61,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
   }
 
   update(update) {
-    if (update.docChanged || update.selectionSet || update.viewportChanged) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusSet) {
       this.build(update.view);
     }
   }
@@ -70,6 +70,9 @@ const tokenPlugin = ViewPlugin.fromClass(class {
     const deco = new RangeSetBuilder();
     const atomic = new RangeSetBuilder();
     const state = view.state;
+    // 显形还需要"编辑器在场"：焦点不在（刚挂载、点去了别处）就一律不显——
+    // 否则挂载瞬间首行标记就亮起（初始选区停在文档开头），像被偷跑聚焦
+    const engaged = view.hasFocus;
     // 显形判据：任一选区与语法单元区间相交（含端点）即显形。
     // 不能按 head 在不在区间里判——框选时 head 是移动端，且隐藏标记是原子区，
     // 指针扫到符号上 head 被钳在区间边缘：一进正文就显形、退回符号又隐去，
@@ -110,7 +113,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
           }
           marks.sort((a, b) => a.from - b.from);
           if (!marks.length) return;
-          const revealed = touches(node.from, node.to);
+          const revealed = engaged && touches(node.from, node.to);
           // 顺序敏感：首标记 → 正文跨度 → 其余标记，保证 from 单调递增
           conceal(marks[0].from, marks[0].to, revealed);
           const innerFrom = marks[0].to;
@@ -127,7 +130,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
           // 父节点名带级别数字（ATXHeading1/SetextHeading2），不能 endsWith('Heading')
           if (!parent || !/^(ATX|Setext)Heading[1-6]$/.test(parent.name)) return;
           const line = state.doc.lineAt(node.from);
-          const revealed = touches(line.from, line.to);
+          const revealed = engaged && touches(line.from, line.to);
           let end = node.to;
           if (state.sliceDoc(end, end + 1) === ' ') end += 1; // 连同分隔空格
           conceal(node.from, end, revealed);
@@ -143,7 +146,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
 
         // —— 围栏代码块：整块行级底纹，光标入块显形围栏 ——
         if (name === 'FencedCode') {
-        const revealed = touches(node.from, node.to);
+        const revealed = engaged && touches(node.from, node.to);
         const first = state.doc.lineAt(node.from).number;
           const last = state.doc.lineAt(node.to).number;
           for (let l = first; l <= last; l++) markLine(l, 'plv-fence');
@@ -160,7 +163,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
         }
         if (name === 'QuoteMark') {
           const line = state.doc.lineAt(node.from);
-          const revealed = touches(line.from, line.to);
+          const revealed = engaged && touches(line.from, line.to);
           let end = node.to;
           if (state.sliceDoc(end, end + 1) === ' ') end += 1;
           conceal(node.from, end, revealed);
@@ -204,7 +207,7 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
   }
 
   update(update) {
-    if (update.docChanged || update.selectionSet || update.viewportChanged) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusSet) {
       this.build(update.view);
     }
   }
@@ -213,6 +216,9 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
     const deco = new RangeSetBuilder();
     const atomic = new RangeSetBuilder();
     const state = view.state;
+    // 显形还需要"编辑器在场"：焦点不在（刚挂载、点去了别处）就一律不显——
+    // 否则挂载瞬间首行标记就亮起（初始选区停在文档开头），像被偷跑聚焦
+    const engaged = view.hasFocus;
     // 显形判据与 tokenPlugin 同理：按选区相交，不按 head——
     // 否则指针扫过 || 时同样在符号与正文交界处来回翻转
     const touches = (from, to) =>
@@ -239,7 +245,7 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
         }
         if (inCode) continue;
 
-        const revealed = touches(start, end);
+        const revealed = engaged && touches(start, end);
         if (revealed) {
           deco.add(start, start + 2, revealMark);
           deco.add(start + 2, end - 2, spoilerOpen);

@@ -24,6 +24,7 @@ const bootOverlay: OverlayHandle | null =
 const main = document.querySelector<HTMLElement>('.login-main');
 const container = document.getElementById('login-card');
 
+// 原生右键菜单全局退场：右键交互以后走自研菜单（暂未提供前，右键不响应）
 document.addEventListener('contextmenu', event => event.preventDefault());
 document.addEventListener('dragstart', event => {
   if (event.target instanceof Element && event.target.closest('img')) event.preventDefault();

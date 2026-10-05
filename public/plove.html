@@ -20,32 +20,10 @@
 
 <body>
   <div class="login-background" id="login-background" aria-hidden="true"></div>
-  <main class="plove-layout" aria-label="plove 工作台">
-    <section class="plove-pane" id="plove-main" data-expanded="false" aria-label="主栏">
-      <header class="plove-header" id="plove-header" role="button" tabindex="0" aria-expanded="false" aria-controls="plove-body" aria-label="切换概览展开">
-        <div class="plove-header-left">
-          <span class="plove-title">『绘妄』酒馆</span>
-        </div>
-        <div class="plove-header-center">
-          <span class="plove-subtitle">前言</span>
-        </div>
-        <div class="plove-header-right" id="plove-header-right">
-          <div class="plove-collapse-indicator" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="4 6 8 10 12 6"></polyline>
-            </svg>
-          </div>
-        </div>
-      </header>
-      <div class="plove-body" id="plove-body">
-        <div class="plove-body-inner" id="plove-body-inner">
-          <article class="plove-article-view" id="plove-article-view" aria-label="教程内容">
-            <!-- 内容由渲染引擎加载并呈现 -->
-          </article>
-          <div class="plove-editor-mount" id="plove-editor-mount" aria-label="即时预览编辑器"></div>
-        </div>
-      </div>
-    </section>
+  <main class="plove-layout" id="plove-layout" aria-label="plove 工作台">
+    <!-- 栏目玻璃卡（标题/副标题/正文，可多栏堆叠）、底部收尾行与
+         编辑模式的"添加下一栏目"虚线框，全部由 plove-boot.js 依栏目数据渲染
+         （CSP 禁内联，样式走 plove.css，行为全在 boot） -->
   </main>
   <button class="theme-toggle" id="theme-toggle" type="button" aria-label="夜间模式" aria-pressed="false">
     <svg class="theme-icon theme-icon--odd" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"
