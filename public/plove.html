@@ -20,12 +20,32 @@
 
 <body>
   <div class="login-background" id="login-background" aria-hidden="true"></div>
-  <!-- 三栏骨架：左右是小窗位（后续做可折叠），中栏是主体位（后续上下分层、
-       折叠分级）。骨架期三格均分、上下通顶底，样式全在 plove.css（CSP 禁内联） -->
   <main class="plove-layout" aria-label="plove 工作台">
-    <section class="plove-pane" id="plove-left" aria-label="左栏"></section>
-    <section class="plove-pane" id="plove-main" aria-label="主栏"></section>
-    <section class="plove-pane" id="plove-right" aria-label="右栏"></section>
+    <section class="plove-pane" id="plove-main" data-expanded="false" aria-label="主栏">
+      <header class="plove-header" id="plove-header" role="button" tabindex="0" aria-expanded="false" aria-controls="plove-body" aria-label="切换概览展开">
+        <div class="plove-header-left">
+          <span class="plove-title">『绘妄』酒馆</span>
+        </div>
+        <div class="plove-header-center">
+          <span class="plove-subtitle">前言</span>
+        </div>
+        <div class="plove-header-right" id="plove-header-right">
+          <div class="plove-collapse-indicator" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 6 8 10 12 6"></polyline>
+            </svg>
+          </div>
+        </div>
+      </header>
+      <div class="plove-body" id="plove-body">
+        <div class="plove-body-inner" id="plove-body-inner">
+          <article class="plove-article-view" id="plove-article-view" aria-label="教程内容">
+            <!-- 内容由渲染引擎加载并呈现 -->
+          </article>
+          <div class="plove-editor-mount" id="plove-editor-mount" aria-label="即时预览编辑器"></div>
+        </div>
+      </div>
+    </section>
   </main>
   <button class="theme-toggle" id="theme-toggle" type="button" aria-label="夜间模式" aria-pressed="false">
     <svg class="theme-icon theme-icon--odd" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"

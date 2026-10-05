@@ -4,7 +4,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tianting::storage::{FortuneStore, IdentityStore};
+use tianting::storage::{FortuneStore, IdentityStore, PloveStore};
 use tianting::limiter::AuthRateLimiter;
 use tianting::mail::{MailDeliveryError, Mailer};
 use tianting::http::{create_router, AppState};
@@ -51,11 +51,14 @@ pub struct TestHarness {
 pub fn harness(auth_limit: usize) -> TestHarness {
     let directory = tempfile::tempdir().expect("temp dir");
     let db_path = directory.path().join("test.sqlite3");
+    let plove_db_path = directory.path().join("test_plove.sqlite3");
     let store = IdentityStore::new(&db_path).expect("store");
+    let plove_store = PloveStore::new(&plove_db_path).expect("plove store");
     let mailer = RecordingMailer::new();
     let state = AppState::new(
         Arc::new(store),
         Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
+        Arc::new(plove_store),
         Arc::new(AuthRateLimiter::new(auth_limit, 60.0)),
         mailer.clone(),
         "avum.cc",
@@ -245,6 +248,8 @@ async fn login_page_and_assets_are_served() {
         ("/assets/loading-overlay.js", "text/javascript; charset=utf-8"),
         ("/assets/plove.css", "text/css; charset=utf-8"),
         ("/assets/plove-boot.js", "text/javascript; charset=utf-8"),
+        ("/assets/plove-live-preview.js", "text/javascript; charset=utf-8"),
+        ("/assets/vendor/cm-core.js", "text/javascript; charset=utf-8"),
         ("/assets/comet-card.css", "text/css; charset=utf-8"),
         ("/assets/comet-card.js", "text/javascript; charset=utf-8"),
     ] {
@@ -469,9 +474,12 @@ async fn unconfigured_mailer_returns_email_unavailable() {
     let directory = tempfile::tempdir().expect("temp dir");
     let db_path = directory.path().join("test.sqlite3");
     let store = IdentityStore::new(&db_path).expect("store");
+    let plove_db_path = directory.path().join("test_plove2.sqlite3");
+    let plove_store = PloveStore::new(&plove_db_path).expect("plove store");
     let state = AppState::new(
         Arc::new(store),
         Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
+        Arc::new(plove_store),
         Arc::new(AuthRateLimiter::new(100, 60.0)),
         Arc::new(tianting::mail::UnavailableMailer),
         "avum.cc",
@@ -568,3 +576,28 @@ async fn username_check_has_independent_rate_limit() {
     )).await;
     assert_eq!(reply.status, axum::http::StatusCode::UNAUTHORIZED, "{:?}", reply.body);
 }
+
+#[tokio::test]
+async fn plove_content_authorization_and_persistence() {
+    let harness = harness(100);
+
+    // 1. 游客读取：公开可读，can_edit 为 false
+    let guest_req = Request::builder()
+        .uri("/api/plove/content")
+        .header("host", "avum.cc")
+        .body(Body::empty())
+        .unwrap();
+    let guest_reply = send(&harness.router, guest_req).await;
+    assert_eq!(guest_reply.status, 200);
+    let guest_json: serde_json::Value = serde_json::from_slice(&guest_reply.body).unwrap();
+    assert_eq!(guest_json["can_edit"], false);
+    assert!(guest_json["content"].as_str().is_some());
+
+    // 2. 匿名写：拒绝 401
+    let anon_save = send(&harness.router, json_post(
+        "/api/plove/content", "avum.cc", "https://avum.cc",
+        r##"{"content":"# 恶意内容"}"##,
+    )).await;
+    assert_eq!(anon_save.status, 401);
+}
+

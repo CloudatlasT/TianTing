@@ -6,45 +6,490 @@ html {
   --plove-pane-bg: rgba(255, 255, 255, 0.055);
   --plove-pane-border: rgba(255, 255, 255, 0.13);
   --plove-pane-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  --plove-text: rgba(255, 255, 255, 0.9);
+  --plove-text-muted: rgba(255, 255, 255, 0.55);
 }
 
 html[data-theme="day"] {
   --plove-pane-bg: rgba(255, 255, 255, 0.55);
   --plove-pane-border: rgba(28, 28, 30, 0.1);
   --plove-pane-shadow: 0 12px 32px rgba(48, 40, 26, 0.14);
+  --plove-text: #1c1c1e;
+  --plove-text-muted: rgba(28, 28, 30, 0.6);
 }
 
 .plove-layout {
   position: fixed;
   inset: 0;
   z-index: 1; /* 星野(-1)之上，日夜切换钮(2)之下 */
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 12px;
-  padding: 12px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 24px 16px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  /* 登录卡片同款缓动曲线，放缓至 0.75s */
+  transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .plove-pane {
+  width: 50%;
+  margin: 0 auto;
   min-width: 0;
-  min-height: 0;
+  min-height: 40px;
+  box-sizing: border-box;
   overflow: hidden;
   border: 1px solid var(--plove-pane-border);
-  border-radius: 14px;
+  border-radius: 12px; /* 对齐卡片圆角 */
   background: var(--plove-pane-bg);
   box-shadow: var(--plove-pane-shadow);
   backdrop-filter: blur(14px) saturate(1.15);
   -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  color: var(--plove-text);
+  /* 尺寸形变与位置追踪过渡：放缓至 0.75s */
   transition:
+    width 0.75s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 1.2s linear,
     border-color 1.2s linear,
-    box-shadow 1.2s linear;
+    box-shadow 1.2s linear,
+    color 1.2s linear;
 }
 
-/* 窄屏退化为单列纵排 */
-@media (max-width: 860px) {
+.plove-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 14px;
+  cursor: pointer;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  outline: none;
+}
+
+.plove-header:focus-visible {
+  outline: 2px solid var(--plove-pane-border);
+  outline-offset: -2px;
+}
+
+.plove-header-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.plove-title {
+  display: inline-block;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+.plove-header-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.plove-subtitle {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--plove-text-muted);
+  line-height: 1.2;
+}
+
+.plove-header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.plove-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--plove-text-muted);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.plove-edit-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--plove-text);
+  border-color: var(--plove-pane-border);
+}
+
+html[data-theme="day"] .plove-edit-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.plove-edit-btn.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #34c759;
+  border-color: rgba(52, 199, 89, 0.35);
+}
+
+html[data-theme="day"] .plove-edit-btn.is-active {
+  background: rgba(52, 199, 89, 0.12);
+  color: #248a3d;
+  border-color: rgba(36, 138, 61, 0.3);
+}
+
+.plove-collapse-indicator {
+  display: flex;
+  align-items: center;
+  color: var(--plove-text-muted);
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plove-pane[data-expanded="true"] .plove-collapse-indicator {
+  transform: rotate(180deg);
+}
+
+.plove-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  border-top: 1px solid transparent;
+  transition:
+    grid-template-rows 0.7s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.5s ease;
+}
+
+.plove-pane[data-expanded="true"] .plove-body {
+  grid-template-rows: 1fr;
+  border-top-color: var(--plove-pane-border);
+}
+
+.plove-body-inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plove-pane[data-expanded="true"] .plove-body-inner {
+  opacity: 1;
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
+}
+
+.plove-article-view {
+  padding: 16px 20px 24px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--plove-text);
+  word-break: break-word;
+}
+
+.plove-h1 {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 14px 0 6px;
+  color: var(--plove-text);
+  line-height: 1.4;
+}
+
+.plove-h1:first-child {
+  margin-top: 0;
+}
+
+.plove-h2 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 12px 0 4px;
+  color: var(--plove-text);
+  line-height: 1.4;
+}
+
+.plove-h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 10px 0 4px;
+  color: var(--plove-text);
+  line-height: 1.4;
+}
+
+.plove-p {
+  margin: 0;
+  line-height: 1.7;
+}
+
+.plove-code {
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--plove-pane-border);
+  color: var(--plove-text);
+}
+
+html[data-theme="day"] .plove-code {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.plove-bold {
+  font-weight: 700;
+  color: var(--plove-text);
+}
+
+.plove-italic {
+  font-style: italic;
+}
+
+.plove-strike {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+
+/* Discord 风格剧透黑块 (Spoiler) */
+.plove-spoiler {
+  display: inline-block;
+  vertical-align: baseline;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.22);
+  color: transparent;
+  transition:
+    background-color 0.25s ease,
+    color 0.25s ease;
+}
+
+html[data-theme="day"] .plove-spoiler {
+  background: rgba(28, 28, 30, 0.28);
+}
+
+.plove-spoiler[data-revealed="true"] {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--plove-text);
+  user-select: text;
+}
+
+html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
+  background: rgba(28, 28, 30, 0.08);
+}
+
+/* 右下角极简呼吸同步指示 */
+.plove-sync-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 20px 4px;
+  justify-content: flex-end;
+  font-size: 11px;
+  color: var(--plove-text-muted);
+  user-select: none;
+}
+
+.plove-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34c759;
+  transition: background-color 0.3s;
+}
+
+.plove-sync-dot.is-syncing {
+  background: #ff9500;
+  animation: plove-pulse 1s infinite;
+}
+
+@keyframes plove-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+/* ============ CM6 即时渲染编辑器（v2，plv- 前缀） ============ */
+/* 挂载位与只读视图的显隐全走类切换（CSP 禁内联 style） */
+.plove-editor-mount { display: none; }
+.plove-editor-mount.is-active { display: block; }
+.plove-article-view.is-hidden { display: none; }
+
+.cm-editor {
+  background: transparent;
+  color: var(--plove-text);
+  font-size: 14px;
+}
+
+/* 内核主题运行时注入 <style>（同特异性、后到者胜），必须 !important 压住；
+   contenteditable 的 UA 焦点环同理——焦点指示交给光标本身 */
+.cm-editor.cm-focused,
+.cm-content:focus,
+.cm-content:focus-visible {
+  outline: none !important;
+}
+
+.cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  overflow-x: hidden;
+  /* 选区/光标图层的包含块锚回 scroller——backdrop-filter 会把绝对定位
+     后代的包含块抢到面板层，选区矩形会整体错位画到面板底部 */
+  position: relative;
+  z-index: 0;
+}
+
+/* 原生光标色：!important 防内核无条件注入 caret-color: transparent 压制
+   （drawSelection 移除后，原生光标就是唯一光标） */
+.cm-editor .cm-content {
+  padding: 16px 20px 24px;
+  caret-color: var(--plove-text) !important;
+}
+
+.cm-line {
+  padding: 0;
+  line-height: 1.7;
+}
+
+.cm-cursor,
+.cm-dropCursor {
+  border-left-color: var(--plove-text);
+}
+
+/* 选区回归浏览器原生绘制：编辑器已去掉 drawSelection 自绘图层——其绝对
+   定位矩形在本内核里坐标基准错位，整叠画到面板底部（"底部黑块"根源）。
+   原生选区永远画在文字本身，任何包含块/滚动状态都不会错位。
+   !important + 提升特异性：防内核若无条件注入"隐藏原生选区"主题时被压住 */
+.cm-editor .cm-content ::selection,
+.cm-editor .cm-content::selection {
+  background: rgba(255, 255, 255, 0.18) !important;
+}
+
+html[data-theme="day"] .cm-editor .cm-content ::selection,
+html[data-theme="day"] .cm-editor .cm-content::selection {
+  background: rgba(28, 28, 30, 0.15) !important;
+}
+
+.plove-article-view ::selection {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+html[data-theme="day"] .plove-article-view ::selection {
+  background: rgba(28, 28, 30, 0.15);
+}
+
+/* 标题行：字号按级别放大、行高按级别恒定——显隐切换绝不引起跳动。
+   间距必须走 padding：.cm-line 的 margin 不进内核高度图，选区/光标图层
+   按块高定位，margin 会造成矩形错位（底部残块根源之一） */
+.cm-line.plv-heading-1 {
+  font-size: 1.55em;
+  font-weight: 700;
+  line-height: 1.5;
+  padding-top: 12px;
+}
+
+.cm-line.plv-heading-2 {
+  font-size: 1.3em;
+  font-weight: 600;
+  line-height: 1.55;
+  padding-top: 10px;
+}
+
+.cm-line.plv-heading-3 {
+  font-size: 1.15em;
+  font-weight: 600;
+  line-height: 1.6;
+  padding-top: 8px;
+}
+
+.cm-line.plv-heading-1:first-child,
+.cm-line.plv-heading-2:first-child,
+.cm-line.plv-heading-3:first-child {
+  padding-top: 0;
+}
+
+/* 围栏代码块行底纹（等宽） */
+.cm-line.plv-fence {
+  background: rgba(255, 255, 255, 0.045);
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 0.93em;
+}
+
+html[data-theme="day"] .cm-line.plv-fence {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+/* 引用行：左侧竖线；引用符隐藏后文字贴线 */
+.cm-line.plv-quote {
+  border-left: 3px solid var(--plove-pane-border);
+  padding-left: 10px;
+  color: var(--plove-text-muted);
+}
+
+/* 显形的语法标记：弱化色，不与正文争抢 */
+.plv-token-reveal {
+  color: var(--plove-text-muted);
+  letter-spacing: 0.2px;
+}
+
+/* 行内正文样式 */
+.plv-bold { font-weight: 700; }
+
+.plv-italic { font-style: italic; }
+
+.plv-code {
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 0.92em;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--plove-pane-border);
+}
+
+html[data-theme="day"] .plv-code {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.plv-strike { text-decoration: line-through; }
+
+/* 剧透黑块：光标在外遮罩，在内就地展开可编辑 */
+.plv-spoiler {
+  background: rgba(255, 255, 255, 0.22);
+  color: transparent;
+  border-radius: 4px;
+  padding: 1px 5px;
+  cursor: pointer;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+html[data-theme="day"] .plv-spoiler {
+  background: rgba(28, 28, 30, 0.28);
+}
+
+.plv-spoiler.is-open {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--plove-text);
+  cursor: text;
+}
+
+html[data-theme="day"] .plv-spoiler.is-open {
+  background: rgba(28, 28, 30, 0.08);
+}
+
+
+/* 对齐卡片判定阈值：600px 切换为竖屏模式 */
+@media (max-width: 600px) {
   .plove-layout {
-    grid-template-columns: 1fr;
-    grid-auto-rows: 1fr;
-    overflow-y: auto;
+    /* 顶距保持与横屏一致的 24px；
+       右侧间距考虑滚动条与月亮视觉重心，精确校准为 80px；
+       左侧同步保持绝对对称的 80px */
+    padding: calc(24px + env(safe-area-inset-top, 0px))
+             calc(80px + env(safe-area-inset-right, 0px))
+             calc(24px + env(safe-area-inset-bottom, 0px))
+             calc(80px + env(safe-area-inset-left, 0px));
+  }
+
+  .plove-pane {
+    width: 100%;
   }
 }

@@ -1,0 +1,288 @@
+// plove-live-preview.js — plove 编辑器的即时渲染内核（Obsidian 式 Live Preview）
+// 依赖：/assets/vendor/cm-core.js（手搓单文件 CM6 内核）
+//
+// 设计基准：
+// · 一切语法标记（#、**、*、`、~~、>、```、||）用 Decoration.replace 空替换隐藏，
+//   并挂 EditorView.atomicRanges——隐藏区是原子的：光标进不去、方向键直接跳过，
+//   不会出现“光标掉进看不见的字符里”的陷阱；
+// · 光标进入某个语法单元时，该单元两端的标记就地显形（弱化色），离开即隐；
+// · 标题行挂行装饰放大字号，行高按级别恒定——显隐切换绝不引起行高跳动；
+// · 折行走 EditorView.lineWrapping，不碰 CSS white-space；
+// · 语法树来自 markdown({ base: markdownLanguage })（GFM：删除线/表格可用）。
+// 覆盖面与只读渲染器（plove-boot.js）对齐：标题/粗体/斜体/行内代码/删除线/剧透，
+// 另加围栏代码块与引用块的行级样式。
+
+import {
+  EditorState,
+  EditorView,
+  ViewPlugin,
+  Decoration,
+  RangeSetBuilder,
+  syntaxTree,
+  markdown,
+  markdownLanguage,
+  history,
+  historyKeymap,
+  defaultKeymap,
+  keymap
+} from '/assets/vendor/cm-core.js';
+
+// —— 装饰与类名（样式全在 plove.css，CSP 禁内联）——
+const revealMark = Decoration.mark({ class: 'plv-token-reveal' });
+const boldMark = Decoration.mark({ class: 'plv-bold' });
+const italicMark = Decoration.mark({ class: 'plv-italic' });
+const codeMark = Decoration.mark({ class: 'plv-code' });
+const strikeMark = Decoration.mark({ class: 'plv-strike' });
+const spoilerMasked = Decoration.mark({ class: 'plv-spoiler' });
+const spoilerOpen = Decoration.mark({ class: 'plv-spoiler is-open' });
+// 手搓内核的 replace 直接读 spec.block，无默认空参——必须显式传 {}
+const hideReplace = Decoration.replace({});
+
+// 行内节点的正文样式（粗/斜/码/删）
+const INLINE_STYLE = {
+  StrongEmphasis: boldMark,
+  Emphasis: italicMark,
+  InlineCode: codeMark,
+  Strikethrough: strikeMark
+};
+// 这些节点的语法标记由哪些子节点承载
+const MARK_NODE = new Set(['EmphasisMark', 'CodeMark', 'StrikethroughMark']);
+
+/**
+ * 内核插件 1：语法树驱动的即时渲染。
+ * 遍历语法树先收集，再按序构建三套装饰：
+ * 可见装饰 / 原子隐藏集（atomicRanges）/ 行级装饰（标题、围栏、引用）。
+ * 行级装饰必须遍历后统一构建——嵌套引用块会重复进入同一行，
+ * 直接在遍历中往 RangeSetBuilder 里塞会乱序抛错。
+ */
+const tokenPlugin = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.build(view);
+  }
+
+  update(update) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged) {
+      this.build(update.view);
+    }
+  }
+
+  build(view) {
+    const deco = new RangeSetBuilder();
+    const atomic = new RangeSetBuilder();
+    const state = view.state;
+    const head = state.selection.main.head;
+    // 行号 → 行级类名集合（同一行可同时是引用行与标题行）
+    const lineClasses = new Map();
+
+    const markLine = (lineNumber, cls) => {
+      const classes = lineClasses.get(lineNumber);
+      if (classes) classes.add(cls);
+      else lineClasses.set(lineNumber, new Set([cls]));
+    };
+
+    const conceal = (from, to, revealed) => {
+      if (revealed) {
+        deco.add(from, to, revealMark);
+      } else {
+        deco.add(from, to, hideReplace);
+        atomic.add(from, to, hideReplace);
+      }
+    };
+
+    syntaxTree(state).iterate({
+      from: view.viewport.from,
+      to: view.viewport.to,
+      enter(node) {
+        const name = node.name;
+
+        // —— 行内语法：粗体/斜体/行内代码/删除线 ——
+        if (INLINE_STYLE[name]) {
+          const self = node.node;
+          const marks = [];
+          for (const kind of MARK_NODE) {
+            for (const m of self.getChildren(kind)) marks.push(m);
+          }
+          marks.sort((a, b) => a.from - b.from);
+          if (!marks.length) return;
+          const revealed = head > node.from && head < node.to;
+          // 顺序敏感：首标记 → 正文跨度 → 其余标记，保证 from 单调递增
+          conceal(marks[0].from, marks[0].to, revealed);
+          const innerFrom = marks[0].to;
+          const innerTo = marks[marks.length - 1].from;
+          if (innerTo > innerFrom) deco.add(innerFrom, innerTo, INLINE_STYLE[name]);
+          for (let i = 1; i < marks.length; i++) conceal(marks[i].from, marks[i].to, revealed);
+          return; // 标记子节点已处理，无需再进
+        }
+        if (MARK_NODE.has(name)) return; // 所属行内节点已处理
+
+        // —— 语法标记（# 与 Setext 下划线）：光标在本行即显形 ——
+        if (name === 'HeaderMark') {
+          const parent = node.node.parent;
+          // 父节点名带级别数字（ATXHeading1/SetextHeading2），不能 endsWith('Heading')
+          if (!parent || !/^(ATX|Setext)Heading[1-6]$/.test(parent.name)) return;
+          const line = state.doc.lineAt(node.from);
+          const revealed = head >= line.from && head <= line.to;
+          let end = node.to;
+          if (state.sliceDoc(end, end + 1) === ' ') end += 1; // 连同分隔空格
+          conceal(node.from, end, revealed);
+          return;
+        }
+
+        // —— 标题行：行装饰（字号按级别，行高恒定）；
+        //    不 return——子节点 HeaderMark 的显隐由它自己的分支处理 ——
+        if (/^(ATX|Setext)Heading[1-6]$/.test(name)) {
+          const line = state.doc.lineAt(node.from);
+          if (line.from === node.from) markLine(line.number, 'plv-heading-' + name.slice(-1));
+        }
+
+        // —— 围栏代码块：整块行级底纹，光标入块显形围栏 ——
+        if (name === 'FencedCode') {
+          const revealed = head > node.from && head < node.to;
+          const first = state.doc.lineAt(node.from).number;
+          const last = state.doc.lineAt(node.to).number;
+          for (let l = first; l <= last; l++) markLine(l, 'plv-fence');
+          node.node.getChildren('CodeMark').forEach((m) => conceal(m.from, m.to, revealed));
+          return;
+        }
+
+        // —— 引用块：行级左侧线；不 return——QuoteMark 与嵌套引用
+        //    还要各自进自己的分支，行类名由 markLine 的 Map 去重 ——
+        if (name === 'Blockquote') {
+          const first = state.doc.lineAt(node.from).number;
+          const last = state.doc.lineAt(node.to).number;
+          for (let l = first; l <= last; l++) markLine(l, 'plv-quote');
+        }
+        if (name === 'QuoteMark') {
+          const line = state.doc.lineAt(node.from);
+          const revealed = head >= line.from && head <= line.to;
+          let end = node.to;
+          if (state.sliceDoc(end, end + 1) === ' ') end += 1;
+          conceal(node.from, end, revealed);
+          return;
+        }
+      }
+    });
+
+    this.decorations = deco.finish();
+    this.atomic = atomic.finish();
+
+    const lines = new RangeSetBuilder();
+    for (const lineNumber of [...lineClasses.keys()].sort((a, b) => a - b)) {
+      const line = state.doc.line(lineNumber);
+      lines.add(line.from, line.from, Decoration.line({ class: ['plv-line', ...lineClasses.get(lineNumber)].join(' ') }));
+    }
+    this.lineDecorations = lines.finish();
+  }
+}, {
+  decorations: (v) => v.decorations,
+  provide: (plugin) => [
+    EditorView.atomicRanges.of((view) => {
+      const inst = view.plugin(plugin);
+      return inst ? inst.atomic : Decoration.none;
+    }),
+    EditorView.decorations.of((view) => {
+      const inst = view.plugin(plugin);
+      return inst ? inst.lineDecorations : Decoration.none;
+    })
+  ]
+});
+
+/**
+ * 内核插件 2：剧透黑块（||text||）。
+ * 语法树里没有剧透节点（探测确认），按可视行正则匹配；
+ * 落在行内代码/代码块里的 || 跳过，避免误伤码文。
+ */
+const spoilerPlugin = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.build(view);
+  }
+
+  update(update) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged) {
+      this.build(update.view);
+    }
+  }
+
+  build(view) {
+    const deco = new RangeSetBuilder();
+    const atomic = new RangeSetBuilder();
+    const state = view.state;
+    const head = state.selection.main.head;
+    const tree = syntaxTree(state);
+    const regex = /\|\|([^|\n]+?)\|\|/g;
+
+    const firstLine = state.doc.lineAt(view.viewport.from).number;
+    const lastLine = state.doc.lineAt(view.viewport.to).number;
+
+    for (let l = firstLine; l <= lastLine; l++) {
+      const line = state.doc.line(l);
+      regex.lastIndex = 0;
+      let match;
+      while ((match = regex.exec(line.text)) !== null) {
+        const start = line.from + match.index;
+        const end = start + match[0].length;
+        // 落在代码里（行内代码或围栏块）的 || 不是剧透
+        let ctx = tree.resolveInner(start + 1, -1);
+        let inCode = false;
+        while (ctx) {
+          if (ctx.name.includes('Code')) { inCode = true; break; }
+          ctx = ctx.parent;
+        }
+        if (inCode) continue;
+
+        const revealed = head > start && head < end;
+        if (revealed) {
+          deco.add(start, start + 2, revealMark);
+          deco.add(start + 2, end - 2, spoilerOpen);
+          deco.add(end - 2, end, revealMark);
+        } else {
+          deco.add(start, start + 2, hideReplace);
+          atomic.add(start, start + 2, hideReplace);
+          deco.add(start + 2, end - 2, spoilerMasked);
+          deco.add(end - 2, end, hideReplace);
+          atomic.add(end - 2, end, hideReplace);
+        }
+      }
+    }
+
+    this.decorations = deco.finish();
+    this.atomic = atomic.finish();
+  }
+}, {
+  decorations: (v) => v.decorations,
+  provide: (plugin) => EditorView.atomicRanges.of((view) => {
+    const inst = view.plugin(plugin);
+    return inst ? inst.atomic : Decoration.none;
+  })
+});
+
+/**
+ * 创建 plove 即时渲染编辑器实例
+ * @param {Object} options
+ * @param {HTMLElement} options.parent 挂载的目标父容器
+ * @param {string} options.initialContent 初始文本内容
+ * @param {Function} options.onChange 内容改变时的回调 (newContent: string) => void
+ * @returns {EditorView}
+ */
+export function createPloveEditor({ parent, initialContent, onChange }) {
+  const state = EditorState.create({
+    doc: initialContent,
+    extensions: [
+      markdown({ base: markdownLanguage }),
+      history(),
+      // 不挂 drawSelection——其自绘选区图层在本内核下矩形错位（底部残块根源），
+      // 选区交给浏览器原生绘制，永远贴在文字上
+      EditorView.lineWrapping,
+      keymap.of([...defaultKeymap, ...historyKeymap]),
+      tokenPlugin,
+      spoilerPlugin,
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged && typeof onChange === 'function') {
+          onChange(update.state.doc.toString());
+        }
+      })
+    ]
+  });
+
+  return new EditorView({ state, parent });
+}

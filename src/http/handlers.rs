@@ -427,3 +427,91 @@ pub async fn card_checkin(
         Err(_) => internal_error().into_response(),
     }
 }
+
+/// 获取中枢台文档（公开可读，附带当前用户是否为管理员的权限指示）
+pub async fn plove_get_content(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let site = request.extensions().get::<crate::http::site::Site>().cloned();
+    let is_admin = if let Some(site) = site {
+        if let Some(token) = cookie_value(&request, site.cookie) {
+            let store = state.store.clone();
+            tokio::task::spawn_blocking(move || store.get_user(&token))
+                .await
+                .ok()
+                .and_then(|res| res.ok().flatten())
+                .map(|user| user.username == crate::storage::ADMIN_USERNAME)
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let plove = state.plove.clone();
+    let content = tokio::task::spawn_blocking(move || plove.get_document("intro"))
+        .await
+        .ok()
+        .and_then(|res| res.ok().flatten())
+        .unwrap_or_else(|| {
+            "# 欢迎来到『绘妄』酒馆\n\n中枢台已建立。支持 **粗体**、*斜体*、~~删除线~~，以及 ||剧透黑块（点击可揭秘）||。\n\n管理终端支持随敲即存。".to_string()
+        });
+
+    Json(serde_json::json!({
+        "content": content,
+        "can_edit": is_admin,
+    }))
+    .into_response()
+}
+
+/// 保存中枢台文档（仅管理员苏迁安硬鉴权可写）
+pub async fn plove_save_content(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let Some(site) = request.extensions().get::<crate::http::site::Site>().cloned() else {
+        return internal_error().into_response();
+    };
+    let Some(token) = cookie_value(&request, site.cookie) else {
+        return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+    };
+
+    let payload = match json_payload(request, &site.origin).await {
+        Ok(payload) => payload,
+        Err(error) => return error.into_response(),
+    };
+
+    let Some(content) = payload.get("content").and_then(|v| v.as_str()) else {
+        return ApiError::new("缺少 content 字段", 400, "invalid_fields").into_response();
+    };
+
+    if content.len() > 100_000 {
+        return ApiError::new("内容超出最大长度限制", 400, "content_too_large").into_response();
+    }
+
+    let store = state.store.clone();
+    let user = match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+        Ok(Ok(Some(user))) => user,
+        _ => return ApiError::new("用户状态无效", 401, "unauthenticated").into_response(),
+    };
+
+    // 硬鉴权：仅苏迁安可写
+    if user.username != crate::storage::ADMIN_USERNAME {
+        return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
+    }
+
+    let plove = state.plove.clone();
+    let content_to_save = content.to_string();
+    let save_res = tokio::task::spawn_blocking(move || {
+        plove.save_document("intro", &content_to_save)
+    })
+    .await;
+
+    match save_res {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        _ => ApiError::new("保存失败，请稍后重试", 500, "save_error").into_response(),
+    }
+}
+

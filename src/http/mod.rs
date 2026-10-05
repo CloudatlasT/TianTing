@@ -25,6 +25,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
 pub struct AppState {
     pub store: Arc<IdentityStore>,
     pub fortune: Arc<FortuneStore>,
+    pub plove: Arc<crate::storage::PloveStore>,
     pub limiter: Arc<AuthRateLimiter>,
     pub username_limiter: Arc<AuthRateLimiter>,
     pub card_limiter: Arc<AuthRateLimiter>,
@@ -40,6 +41,7 @@ impl AppState {
     pub fn new(
         store: Arc<IdentityStore>,
         fortune: Arc<FortuneStore>,
+        plove: Arc<crate::storage::PloveStore>,
         limiter: Arc<AuthRateLimiter>,
         mailer: Arc<dyn Mailer>,
         public_host: &str,
@@ -48,6 +50,7 @@ impl AppState {
         Self {
             store,
             fortune,
+            plove,
             limiter,
             // 用户名查重是纯读接口，独立限流（30 次/分/IP），
             // 不与登录注册共享预算，避免打字查重把真实注册挤出配额。
@@ -189,6 +192,16 @@ asset_handler!(
     "plove-boot.js",
     "text/javascript; charset=utf-8"
 );
+asset_handler!(
+    plove_live_preview_script,
+    "plove-live-preview.js",
+    "text/javascript; charset=utf-8"
+);
+asset_handler!(
+    cm_core_script,
+    "vendor/cm-core.js",
+    "text/javascript; charset=utf-8"
+);
 asset_handler!(comet_day_image, "comet-day.webp", "image/webp");
 asset_handler!(comet_night_image, "comet-night.webp", "image/webp");
 asset_handler!(card_avatar_image, "card-avatar.png", "image/png");
@@ -303,6 +316,14 @@ pub fn create_router(state: AppState) -> Router {
             get(plove_boot_script).fallback(method_not_allowed),
         )
         .route(
+            "/assets/plove-live-preview.js",
+            get(plove_live_preview_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/vendor/cm-core.js",
+            get(cm_core_script).fallback(method_not_allowed),
+        )
+        .route(
             "/assets/comet-day.webp",
             get(comet_day_image).fallback(method_not_allowed),
         )
@@ -354,6 +375,12 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/api/card/checkin",
             post(handlers::card_checkin).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/plove/content",
+            get(handlers::plove_get_content)
+                .post(handlers::plove_save_content)
+                .fallback(method_not_allowed),
         )
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。
