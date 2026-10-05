@@ -95,6 +95,15 @@
     // head 期自演时 body 还没解析——挂到文档根上，遮罩照常 fixed 全屏
     (document.body ?? document.documentElement).appendChild(element);
 
+    // 丝滑入场（视图书转场用，如登录→卡页）：先以 opacity:0 立起，强制回流
+    // 提交初始态后摘类，交给基础 transition 淡入（0.8s，与消散同拍）。
+    // 开机抢首帧的场次禁用——那场遮罩必须是首帧本身，淡入等于漏帧
+    if (options.smooth && !reducedMotion()) {
+      element.classList.add('loading-enter');
+      void element.offsetWidth;
+      element.classList.remove('loading-enter');
+    }
+
     const started = performance.now();
     const handle = {
       element,

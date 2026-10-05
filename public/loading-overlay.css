@@ -26,6 +26,11 @@
   opacity: 0;
   pointer-events: none;
 }
+/* 丝滑入场（options.smooth，登录→卡页等转场用）：以 opacity:0 立起再摘类，
+   借基础 transition 淡入。开机抢首帧的场次不用这个——遮罩必须是首帧本身 */
+.loading-overlay.loading-enter {
+  opacity: 0;
+}
 .loading-stage {
   position: relative;
   width: 200px;

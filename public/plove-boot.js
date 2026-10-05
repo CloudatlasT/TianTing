@@ -38,6 +38,45 @@
     });
   };
 
+  // 左下角身份角标：名字与动作分离——名字纯展示，动作（登录/退出登录）
+  // 是唯一可点项。HTML 预置未登录缺省，这里查明登录态后改写；查明前点击按未登录处理
+  const setupIdentity = () => {
+    const nameEl = document.getElementById('plove-identity-name');
+    const actionEl = document.getElementById('plove-identity-action');
+    if (!nameEl || !actionEl) return;
+    let username = null;
+
+    actionEl.addEventListener('click', async () => {
+      if (!username) {
+        location.href = '/login';
+        return;
+      }
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          signal: AbortSignal.timeout(10000),
+        });
+      } catch (e) {
+        // 网络失败也按已退出处理：会话态以服务端为准
+      }
+      location.reload(); // 留在本页变回「过路人 · 登录」
+    });
+
+    fetch('/api/auth/me', { credentials: 'same-origin', signal: AbortSignal.timeout(10000) })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        username = data?.user?.username || null;
+        if (username) {
+          nameEl.textContent = username;
+          actionEl.textContent = '退出登录';
+        }
+      })
+      .catch(() => {});
+  };
+
   // ================= Discord 风格轻量纯文本渲染引擎 =================
   const escapeHtml = (str) => {
     return str
@@ -199,15 +238,16 @@
 
     // 切换到编辑器（仅限管理员按需动态加载）
     const activateEditor = async () => {
-      article.classList.add('is-hidden');
-      if (editorMount) {
-        editorMount.classList.add('is-active');
-        editorMount.innerHTML = '';
-      }
-
       try {
-        // 动态引入：普通访客永远不触发该请求
+        // 动态引入：普通访客永远不触发该请求。导入完成前只读视图保持原样——
+        // 若先清空挂载位再等网络，面板会塌成只剩同步徽标再弹回（进编辑闪一下的根源）；
+        // 类切换与内核构建在同一同步段完成，中间不产生空帧
         const { createPloveEditor } = await import('/assets/plove-live-preview.js');
+        article.classList.add('is-hidden');
+        if (editorMount) {
+          editorMount.classList.add('is-active');
+          editorMount.innerHTML = '';
+        }
         editorView = createPloveEditor({
           parent: editorMount,
           initialContent: currentContent,
@@ -276,7 +316,8 @@
 
     renderReadOnly();
 
-    // 仅限管理员：在面板底部追加微弱的状态呼吸点
+    // 面板底收尾行：管理员是同步呼吸徽标；访客没有徽标，补一条等高空行，
+    // 两边底边距节奏一致（内容都不贴死面板底缘）
     if (canEdit && !document.getElementById('plove-sync-badge')) {
       const badge = document.createElement('div');
       badge.className = 'plove-sync-badge';
@@ -288,6 +329,18 @@
       bodyInner.appendChild(badge);
       syncDot = badge.querySelector('.plove-sync-dot');
       syncText = badge.querySelector('.plove-sync-text');
+    } else if (!canEdit && !document.getElementById('plove-bottom-spacer')) {
+      const spacer = document.createElement('div');
+      spacer.className = 'plove-bottom-spacer';
+      spacer.id = 'plove-bottom-spacer';
+      spacer.setAttribute('aria-hidden', 'true');
+      bodyInner.appendChild(spacer);
+    }
+
+    // 管理员预温编辑内核（import 本身有模块缓存，activateEditor 里拿到的是同一份）：
+    // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载；普通访客不触发该请求
+    if (canEdit) {
+      import('/assets/plove-live-preview.js').catch(() => {});
     }
   };
 
@@ -295,11 +348,13 @@
     document.addEventListener('DOMContentLoaded', () => {
       boot();
       setupAccordion();
+      setupIdentity();
       initPloveContent();
     }, { once: true });
   } else {
     boot();
     setupAccordion();
+    setupIdentity();
     initPloveContent();
   }
 })();

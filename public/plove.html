@@ -90,6 +90,14 @@
       </g>
     </svg>
   </button>
+  <!-- 左下角身份角标：与卡页 .fortune-logout 同位同气质。名字与动作分离——
+       名字纯展示（日后可能接管点击），动作（登录/退出登录）是唯一可点的高亮项。
+       默认按未登录示人，plove-boot.js 依 /api/auth/me 改写（CSP 禁内联，行为全在 boot） -->
+  <div class="plove-identity" id="plove-identity">
+    <span class="plove-identity-name" id="plove-identity-name">过路人</span>
+    <span class="plove-identity-dot" aria-hidden="true">·</span>
+    <button class="plove-identity-action" id="plove-identity-action" type="button">登录</button>
+  </div>
 </body>
 
 </html>

@@ -65,8 +65,30 @@ function App() {
   }, [view]);
 
   const goCard = () => {
-    history.pushState(null, '', '/card');
-    setView('card');
+    // 丝滑入场的遮罩要盖满全屏后才换场——半透明时就把登录卡卸掉，
+    // 卡会当着遮罩的面消失（突兀）。transitionend 失灵有超时兜底；
+    // reduced-motion 不演淡入，直接换场
+    const overlay =
+      window.LoadingOverlay?.play({ background: bootVeilColor(), smooth: true }) ?? null;
+    const swap = () => {
+      history.pushState(null, '', '/card');
+      overlayRef.current = overlay;
+      setView('card');
+    };
+    if (overlay && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      let settled = false;
+      const once = () => {
+        if (settled) return;
+        settled = true;
+        swap();
+      };
+      overlay.element.addEventListener('transitionend', event => {
+        if (event.propertyName === 'opacity') once();
+      });
+      setTimeout(once, 1000); // 淡入 0.8s + 余量
+    } else {
+      swap();
+    }
   };
 
   const goLogin = () => {

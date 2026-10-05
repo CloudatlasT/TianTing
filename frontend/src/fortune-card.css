@@ -114,8 +114,9 @@ body.fortune-view {
     margin: 10px;
     transform: perspective(800px);
     transform-style: preserve-3d;
-    transition: width 0.8s cubic-bezier(0.23, 1, 0.32, 1),
-        height 0.8s cubic-bezier(0.23, 1, 0.32, 1);
+    /* 尺寸不走 CSS 过渡：width/height 由 TSX 尺寸弹簧逐帧直写（窗口拖拽目标
+       连续移动、跨阈 morph 一次自然滑行，皆无重启/掐死接缝），与指针弹簧
+       同一哲学。此处 width/height 规则只是弹簧写入前的首帧回退 */
 }
 
 .fortune-stage .card-wrap,
@@ -728,23 +729,37 @@ body.fortune-view {
     white-space: nowrap;
 }
 
-/* 退出登录：角落里的安静出口 */
+/* 身份出口：角落里的安静位置。名字与动作同灰并列（弱化色），只有动作
+   可点；悬停动作才亮起，名字与分隔符绝不联动 */
 .fortune-logout {
     position: fixed;
     left: calc(16px + env(safe-area-inset-left, 0px));
     bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
     color: rgba(255, 255, 255, 0.4);
-    cursor: pointer;
     background: none;
     border: 0;
     padding: 6px 8px;
     font-size: 12px;
     letter-spacing: 0.2em;
+}
+
+.fortune-logout-action {
+    color: inherit; /* 与名字同一灰，悬停才亮 */
+    cursor: pointer;
+    background: none;
+    border: 0;
+    padding: 6px 2px;
+    margin: -6px 0; /* 扩大热区但不挤动布局 */
+    font: inherit;
+    letter-spacing: inherit;
     transition: color 0.25s ease;
 }
 
-.fortune-logout:hover { color: rgba(255, 255, 255, 0.85); }
+.fortune-logout-action:hover { color: rgba(255, 255, 255, 0.85); }
 
 /* ================= 布局引擎随动：内容缩放与面板形变 ================= */
 .fortune-stage .card.content-scaled .card-content {

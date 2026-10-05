@@ -182,7 +182,9 @@ html[data-theme="day"] .plove-edit-btn.is-active {
 }
 
 .plove-article-view {
-  padding: 16px 20px 24px;
+  /* 底边距归零，与编辑视图同规：面板底收尾只留一行——
+     管理员是同步徽标，访客是等高空行（.plove-bottom-spacer） */
+  padding: 16px 20px 0;
   font-size: 14px;
   line-height: 1.7;
   color: var(--plove-text);
@@ -309,6 +311,46 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
   50% { opacity: 0.4; }
 }
 
+/* 访客没有同步徽标行——补一条等高空行撑底边距，节奏与管理员一致
+   （徽标行 = 10px 上距 + 一行 11px 文字 + 4px 底距 ≈ 29px） */
+.plove-bottom-spacer {
+  height: 29px;
+}
+
+/* 左下角身份角标：与卡页 .fortune-logout 同位同气质——角落里的安静出口。
+   名字与动作同灰并列（弱化色），只有动作可点；悬停动作才亮起，
+   名字与分隔符绝不联动；颜色走主题令牌适配昼夜 */
+.plove-identity {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 2; /* 与日夜切换钮同层：星野与面板之上 */
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--plove-text-muted);
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  user-select: none;
+}
+
+.plove-identity-action {
+  color: inherit; /* 与名字同一灰，悬停才亮 */
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 6px 2px;
+  margin: -6px 0; /* 扩大热区但不挤动布局 */
+  font: inherit;
+  letter-spacing: inherit;
+  transition: color 0.25s ease;
+}
+
+.plove-identity-action:hover {
+  color: var(--plove-text);
+}
+
 /* ============ CM6 即时渲染编辑器（v2，plv- 前缀） ============ */
 /* 挂载位与只读视图的显隐全走类切换（CSP 禁内联 style） */
 .plove-editor-mount { display: none; }
@@ -342,7 +384,9 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 /* 原生光标色：!important 防内核无条件注入 caret-color: transparent 压制
    （drawSelection 移除后，原生光标就是唯一光标） */
 .cm-editor .cm-content {
-  padding: 16px 20px 24px;
+  /* 底边距归零，与只读视图同规：面板底收尾只留一行——
+     管理员是同步徽标，访客是等高空行（.plove-bottom-spacer） */
+  padding: 16px 20px 0;
   caret-color: var(--plove-text) !important;
 }
 

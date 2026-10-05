@@ -26,7 +26,6 @@ const SCREEN_THRESHOLD = 600; // 宽/窄设备判定阈值
 const CONTENT_BASE_WIDTH = 790;
 const CONTENT_BASE_HEIGHT = 474;
 const CONTENT_TALL_RATIO = 1.3333;
-const PANEL_MORPH_DURATION = 1200;
 
 type OverlayHandle = {
   element: HTMLElement;
@@ -169,7 +168,6 @@ export default function FortuneCardPage({
     // ================= 双固定尺寸管理 =================
     let panelMorphProgress: number | null = null;
     let panelMorphTarget: number | null = null;
-    let panelMorphFrame: number | null = null;
     let contentLayoutMetrics: {
       canvasWidth: number;
       width: number;
@@ -181,47 +179,148 @@ export default function FortuneCardPage({
     } | null = null;
     let lastContentSize: { width: number; height: number } | null = null;
 
-    const applyCardSize = (sizeClass: string, animated = true) => {
-      if (!animated) {
-        cardWrap.classList.remove('morphing', 'size-wide', 'size-tall');
-        cardWrap.classList.add(sizeClass);
+    // ================= 尺寸弹簧（替代最后的 CSS width/height 过渡档位） =================
+    // 无条件过渡时，窗口拖拽的每个 resize 事件都在给 0.8s 缓动重定目标——
+    // 卡面以不断重启的缓动追窗口（一顿一顿的抽搐）；收进 .morphing 类又会被
+    // 800ms 定时器中途掐死（跨阈 morph 突然吸附）。跟指针弹簧同一味药：临界
+    // 阻尼弹簧朝目标连续滑行——拖拽时目标随窗口连续移动，速度连续永不重启；
+    // 跨阈 morph 是同一条弹簧的一次自然滑行，没有定时器能掐死它
+    const SIZE_SPRING_STIFFNESS = 80; // ω≈8.9：morph 全程约 0.6s，拖拽跟随柔而不脱
+    const sizeOmega = Math.sqrt(SIZE_SPRING_STIFFNESS);
+    // 面板形变比外框慢一档（用户定档"慢一倍"）：ω 减半 = 落定时间翻倍。
+    // 两层仍同一条时钟（sizeTick 同频积分、重定目标速度连续），只是滑行更从容
+    const panelOmega = sizeOmega * 0.5;
+    type SizeSpring = { x: number; v: number; target: number };
+    const sizeSpringW: SizeSpring = { x: 0, v: 0, target: 0 };
+    const sizeSpringH: SizeSpring = { x: 0, v: 0, target: 0 };
+    const springP: SizeSpring = { x: 0, v: 0, target: 0 }; // 面板形变进度 0..1：与尺寸同频积分
+    // 中心轴弹簧：flex 居中是瞬时硬吸附——窗口拖拽时卡片中心逐事件瞬移，与
+    // 尺寸弹簧的滑行不搭（登录页 .card-placement 的 620ms left/top 过渡即
+    // "丝滑归位"）。同款手感走合成器通道：弹簧中心追视口中心，差值取整后写
+    // translate3d（整数像素防分数重采样；transform 不触发重排）
+    const springCX: SizeSpring = { x: window.innerWidth / 2, v: 0, target: window.innerWidth / 2 };
+    const springCY: SizeSpring = { x: window.innerHeight / 2, v: 0, target: window.innerHeight / 2 };
+    let lastCenterOffset = '';
+    const applyCenterSpring = () => {
+      const ox = Math.round(springCX.x - window.innerWidth / 2);
+      const oy = Math.round(springCY.x - window.innerHeight / 2);
+      const key = `${ox}|${oy}`;
+      if (key === lastCenterOffset) return; // 几何没变：一笔不写
+      lastCenterOffset = key;
+      cardWrap.style.transform = `translate3d(${ox}px, ${oy}px, 0) perspective(800px)`;
+    };
+    let sizeRaf: number | null = null;
+    let sizeLastT = 0;
+    let sizeWritten = false; // 首次给尺寸前无从弹（首帧即目标，与旧 CSS 落点一致）
+    const applySizeSprings = () => {
+      cardWrap.style.width = `${sizeSpringW.x}px`;
+      cardWrap.style.height = `${sizeSpringH.x}px`;
+    };
+    const sizeTick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0.001, (now - sizeLastT) / 1000));
+      sizeLastT = now;
+      const step = (s: SizeSpring, omega: number) => {
+        // 临界阻尼闭式解，与指针弹簧同一套积分（大 dt 一步收敛不爆）
+        const d0 = s.x - s.target;
+        const b = s.v + omega * d0;
+        const e = Math.exp(-omega * dt);
+        s.x = s.target + (d0 + b * dt) * e;
+        s.v = (b - omega * (d0 + b * dt)) * e;
+      };
+      step(sizeSpringW, sizeOmega);
+      step(sizeSpringH, sizeOmega);
+      step(springP, panelOmega);
+      step(springCX, sizeOmega);
+      step(springCY, sizeOmega);
+      const sizeMoving =
+        Math.abs(sizeSpringW.target - sizeSpringW.x) > 0.5 || Math.abs(sizeSpringW.v) > 4 ||
+        Math.abs(sizeSpringH.target - sizeSpringH.x) > 0.5 || Math.abs(sizeSpringH.v) > 4;
+      const pMoving = Math.abs(springP.target - springP.x) > 5e-4 || Math.abs(springP.v) > 2e-3;
+      const cMoving =
+        Math.abs(springCX.target - springCX.x) > 0.5 || Math.abs(springCX.v) > 4 ||
+        Math.abs(springCY.target - springCY.x) > 0.5 || Math.abs(springCY.v) > 4;
+      panelMorphProgress = springP.x;
+      if (pMoving && lastContentSize) updateCardContentScale(lastContentSize);
+      if (sizeMoving || pMoving || cMoving) {
+        if (sizeMoving) applySizeSprings();
+        applyCenterSpring();
+        sizeRaf = requestAnimationFrame(sizeTick);
       } else {
-        cardWrap.classList.add('morphing');
-        cardWrap.classList.remove('size-wide', 'size-tall');
-        cardWrap.classList.add(sizeClass);
-        setTimeout(() => {
-          cardWrap.classList.remove('morphing');
-          snapCardToDevice(); // 形变后居中留白变了，重新对齐设备像素
-          syncFrostPanes(); // 形变落定按最终几何收位
-        }, 800);
+        sizeSpringW.x = sizeSpringW.target; sizeSpringW.v = 0;
+        sizeSpringH.x = sizeSpringH.target; sizeSpringH.v = 0;
+        springP.x = springP.target; springP.v = 0;
+        springCX.x = springCX.target; springCX.v = 0;
+        springCY.x = springCY.target; springCY.v = 0;
+        panelMorphProgress = springP.x;
+        applySizeSprings();
+        applyCenterSpring();
+        if (lastContentSize) updateCardContentScale(lastContentSize); // 终帧变量写入 + 取景窗同帧收口
+        sizeRaf = null;
+        snapCardToDevice();
       }
+    };
+    const ensureSizeLoop = () => {
+      if (sizeRaf !== null) return;
+      sizeLastT = performance.now();
+      sizeRaf = requestAnimationFrame(sizeTick);
+    };
+    // 尺寸目标：与 fortune-card.css 的 size-tall/size-wide 公式逐字对齐
+    // （改那边必须同步这边）。窗口拖拽/跨阈都只动目标，路径交给弹簧
+    const refreshSizeTarget = (immediate = false) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const tall = cardWrap.classList.contains('size-tall');
+      const w = tall
+        ? Math.min(300, vw * 0.9, vh * 0.85 * 0.75)
+        : Math.min(1000, vw * 0.92, vh * 0.85 * 1.6667);
+      const h = tall ? w * 1.3333 : w * 0.6;
+      if (immediate || !sizeWritten) {
+        sizeSpringW.x = sizeSpringW.target = w; sizeSpringW.v = 0;
+        sizeSpringH.x = sizeSpringH.target = h; sizeSpringH.v = 0;
+        sizeWritten = true;
+        applySizeSprings();
+        return;
+      }
+      if (sizeSpringW.target === w && sizeSpringH.target === h) return;
+      sizeSpringW.target = w;
+      sizeSpringH.target = h;
+      ensureSizeLoop();
+    };
+
+    const applyCardSize = (sizeClass: string, animated = true) => {
+      cardWrap.classList.remove('size-wide', 'size-tall');
+      cardWrap.classList.add(sizeClass);
+      refreshSizeTarget(!animated); // 类别换了公式就换：弹簧朝新目标滑行
       setPanelLayoutTarget(sizeClass, animated);
     };
 
+    // 面板形变进度挂进尺寸弹簧同一循环（sizeTick 积分 springP）：曾经的
+    // 1200ms 线性 rAF 中途重定目标时速度瞬间减半（生硬），且与尺寸弹簧两套
+    // 时钟各走各的——尺寸先到、面板还在爬，内容在已定型的卡面里继续滑。
+    // 同频积分后重定目标速度连续，两层同时落定
     const setPanelLayoutTarget = (sizeClass: string, animated = true) => {
       const target = sizeClass === 'size-tall' ? 1 : 0;
       if (panelMorphProgress === null || !animated) {
-        if (panelMorphFrame !== null) cancelAnimationFrame(panelMorphFrame);
-        panelMorphFrame = null;
         panelMorphProgress = panelMorphTarget = target;
+        springP.x = springP.target = target;
+        springP.v = 0;
         return;
       }
       if (target === panelMorphTarget) return;
-
-      if (panelMorphFrame !== null) cancelAnimationFrame(panelMorphFrame);
-      const from = panelMorphProgress;
-      const startedAt = performance.now();
       panelMorphTarget = target;
-      const tick = (now: number) => {
-        const elapsed = Math.min(1, Math.max(0, (now - startedAt) / PANEL_MORPH_DURATION));
-        panelMorphProgress = from + (target - from) * elapsed;
-        if (lastContentSize) updateCardContentScale(lastContentSize);
-        panelMorphFrame = elapsed < 1 ? requestAnimationFrame(tick) : null;
-      };
-      panelMorphFrame = requestAnimationFrame(tick);
+      springP.target = target;
+      ensureSizeLoop();
     };
 
+    // 取景窗对位的收口时机：必须在内容引擎的全部布局写入（含 --stats-* 面板
+    // 变量与 content-reflow 切换）之后。曾经写在变量写入之前——面板几何每帧
+    // 都比取景窗新一层，连续形变中取景窗恒慢一帧（暴力拖拽时磨砂“飘”的根源）；
+    // 包装层保证所有早退路径也同帧收口
     const updateCardContentScale = ({ width, height }: { width: number; height: number }) => {
+      applyCardContentScale({ width, height });
+      syncFrostPanes();
+    };
+    const applyCardContentScale = ({ width, height }: { width: number; height: number }) => {
       if (!card || width <= 0 || height <= 0) return;
       lastContentSize = { width, height };
       if (panelMorphProgress === null) {
@@ -247,7 +346,7 @@ export default function FortuneCardPage({
       card.style.setProperty('--content-top-padding', `${30 + 10 * progress}px`);
       card.style.setProperty('--card-type-scale', `${typeScale}`);
       card.style.setProperty('--panel-type-scale', `${1 + 0.5 * Math.min(contentExpand, expand)}`);
-      syncFrostPanes(); // 缩放/形变全路径的对位钩子：面板几何随内容引擎变化，取景窗跟住
+      // 取景窗对位由包装层在本函数全部布局写入之后统一收口
 
       if (progress === 0 && panelMorphProgress === 0) {
         card.classList.remove('content-reflow');
@@ -469,13 +568,12 @@ export default function FortuneCardPage({
       };
       chase();
     };
-    const onWrapTransitionEnd = (e: TransitionEvent) => {
-      if (e.propertyName === 'width' || e.propertyName === 'height') snapCardToDevice();
-    };
-    cardWrap.addEventListener('transitionend', onWrapTransitionEnd);
+    // 宽窄 morph 的收尾对位由尺寸弹簧的落定钩子承担，不再监听 width/height
+    // transitionend（尺寸已无 CSS 过渡可监听）
 
     // 初始化卡片尺寸：按初始视口设定（尺寸永远跟随窗口，签到不改——原版行为）
     evaluateDeviceThreshold();
+    refreshSizeTarget(true); // 播种内联尺寸（弹簧基线；与 CSS 类公式同值，首帧无跳变）
     snapCardToDevice();
 
     card.classList.add('content-scaled');
@@ -494,8 +592,12 @@ export default function FortuneCardPage({
     if (document.fonts) document.fonts.ready.then(() => { if (!fontsCancelled) refreshCardContentLayout(); });
 
     const onWindowResize = () => {
-      evaluateDeviceThreshold();
-      snapCardToDevice();
+      evaluateDeviceThreshold(); // 跨阈换类别（内部换目标，弹簧滑过去）
+      refreshSizeTarget(); // 阈内尺寸跟随窗口：目标连续移动，弹簧连续追
+      // 中心轴弹簧跟上新视口中心——丝滑归位（登录页同款手感）
+      springCX.target = window.innerWidth / 2;
+      springCY.target = window.innerHeight / 2;
+      ensureSizeLoop();
     };
     window.addEventListener('resize', onWindowResize);
 
@@ -735,11 +837,10 @@ export default function FortuneCardPage({
 
     return () => {
       fontsCancelled = true;
-      if (panelMorphFrame !== null) cancelAnimationFrame(panelMorphFrame);
       contentSizeObserver.disconnect();
       contentObserver?.disconnect();
       window.removeEventListener('resize', onWindowResize);
-      cardWrap.removeEventListener('transitionend', onWrapTransitionEnd);
+      if (sizeRaf !== null) cancelAnimationFrame(sizeRaf);
       cardWrap.removeEventListener('mousemove', onMouseMove);
       cardWrap.removeEventListener('mouseenter', onMouseEnter);
       cardWrap.removeEventListener('mouseleave', onMouseLeave);
@@ -1085,7 +1186,19 @@ export default function FortuneCardPage({
           </div>
         </div>
       </div>
-      <button className="fortune-logout" type="button" onClick={onLogout}>退出登录</button>
+      {/* 左下角身份出口：名字与动作分离——名字纯展示恒弱化，动作（退出登录/
+          登录）是唯一可点的高亮项，悬停只亮自己；快照未及/缺席则整体按未登录示人 */}
+      <div className="fortune-logout">
+        {data.name ? (
+          <>
+            <span className="fortune-logout-name">{data.name}</span>
+            <span aria-hidden="true">·</span>
+            <button className="fortune-logout-action" type="button" onClick={onLogout}>退出登录</button>
+          </>
+        ) : (
+          <button className="fortune-logout-action" type="button" onClick={onLogout}>过路人 · 登录</button>
+        )}
+      </div>
     </>,
     document.body,
   );
