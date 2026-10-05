@@ -477,8 +477,8 @@ html[data-theme="day"] .plv-spoiler.is-open {
 }
 
 
-/* 对齐卡片判定阈值：600px 切换为竖屏模式 */
-@media (max-width: 600px) {
+/* 竖屏切换阈值：910px（用户定档，主栏放宽切换点） */
+@media (max-width: 910px) {
   .plove-layout {
     /* 顶距保持与横屏一致的 24px；
        右侧间距考虑滚动条与月亮视觉重心，精确校准为 80px；
