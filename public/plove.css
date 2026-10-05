@@ -186,15 +186,17 @@ html[data-theme="day"] .plove-edit-btn.is-active {
      管理员是同步徽标，访客是等高空行（.plove-bottom-spacer） */
   padding: 16px 20px 0;
   font-size: 14px;
-  line-height: 1.7;
+  line-height: 1.8;
   color: var(--plove-text);
   word-break: break-word;
 }
 
+/* 标题梯：14px 正文上 24/20/16 三档（用户反馈原 18/16/14 区分不大），
+   编辑器侧 .plv-heading-* 与此同档对齐 */
 .plove-h1 {
-  font-size: 18px;
+  font-size: 24px;
   font-weight: 700;
-  margin: 14px 0 6px;
+  margin: 18px 0 8px;
   color: var(--plove-text);
   line-height: 1.4;
 }
@@ -204,24 +206,31 @@ html[data-theme="day"] .plove-edit-btn.is-active {
 }
 
 .plove-h2 {
-  font-size: 16px;
-  font-weight: 600;
-  margin: 12px 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+  margin: 14px 0 6px;
   color: var(--plove-text);
   line-height: 1.4;
 }
 
 .plove-h3 {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
-  margin: 10px 0 4px;
+  margin: 12px 0 5px;
   color: var(--plove-text);
   line-height: 1.4;
 }
 
 .plove-p {
   margin: 0;
-  line-height: 1.7;
+  line-height: 1.8;
+}
+
+/* 空行=段落分隔符（Discord 同语义）：分隔符本身不渲染成空行，
+   但相邻段落之间给出可见段距——源文里有一个空行，读视图就有一段呼吸；
+   行内换行（单换行）走 <br>，不吃这段距 */
+.plove-p + .plove-p {
+  margin-top: 1em;
 }
 
 .plove-code {
@@ -392,7 +401,7 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 
 .cm-line {
   padding: 0;
-  line-height: 1.7;
+  line-height: 1.8;
 }
 
 .cm-cursor,
@@ -422,25 +431,25 @@ html[data-theme="day"] .plove-article-view ::selection {
   background: rgba(28, 28, 30, 0.15);
 }
 
-/* 标题行：字号按级别放大、行高按级别恒定——显隐切换绝不引起跳动。
-   间距必须走 padding：.cm-line 的 margin 不进内核高度图，选区/光标图层
-   按块高定位，margin 会造成矩形错位（底部残块根源之一） */
+/* 标题行：字号与只读渲染器同档（14px 正文上 24/20/16）、行高按级别恒定——
+   显隐切换绝不引起跳动。间距必须走 padding：.cm-line 的 margin 不进内核
+   高度图，选区/光标图层按块高定位，margin 会造成矩形错位（底部残块根源之一） */
 .cm-line.plv-heading-1 {
-  font-size: 1.55em;
+  font-size: 24px;
   font-weight: 700;
   line-height: 1.5;
   padding-top: 12px;
 }
 
 .cm-line.plv-heading-2 {
-  font-size: 1.3em;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 700;
   line-height: 1.55;
   padding-top: 10px;
 }
 
 .cm-line.plv-heading-3 {
-  font-size: 1.15em;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.6;
   padding-top: 8px;

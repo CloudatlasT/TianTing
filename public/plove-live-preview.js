@@ -5,7 +5,7 @@
 // · 一切语法标记（#、**、*、`、~~、>、```、||）用 Decoration.replace 空替换隐藏，
 //   并挂 EditorView.atomicRanges——隐藏区是原子的：光标进不去、方向键直接跳过，
 //   不会出现“光标掉进看不见的字符里”的陷阱；
-// · 光标进入某个语法单元时，该单元两端的标记就地显形（弱化色），离开即隐；
+// · 光标/选区触及某个语法单元时，该单元两端的标记就地显形（弱化色），整体离开即隐；
 // · 标题行挂行装饰放大字号，行高按级别恒定——显隐切换绝不引起行高跳动；
 // · 折行走 EditorView.lineWrapping，不碰 CSS white-space；
 // · 语法树来自 markdown({ base: markdownLanguage })（GFM：删除线/表格可用）。
@@ -70,7 +70,13 @@ const tokenPlugin = ViewPlugin.fromClass(class {
     const deco = new RangeSetBuilder();
     const atomic = new RangeSetBuilder();
     const state = view.state;
-    const head = state.selection.main.head;
+    // 显形判据：任一选区与语法单元区间相交（含端点）即显形。
+    // 不能按 head 在不在区间里判——框选时 head 是移动端，且隐藏标记是原子区，
+    // 指针扫到符号上 head 被钳在区间边缘：一进正文就显形、退回符号又隐去，
+    // 符号与正文的交界处反复翻转，长度一变整段折行跟着跳。按选区相交判，
+    // 触及整个单元（含标记）就稳定显形，选区整体离开才隐
+    const touches = (from, to) =>
+      state.selection.ranges.some((r) => r.to >= from && r.from <= to);
     // 行号 → 行级类名集合（同一行可同时是引用行与标题行）
     const lineClasses = new Map();
 
@@ -104,7 +110,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
           }
           marks.sort((a, b) => a.from - b.from);
           if (!marks.length) return;
-          const revealed = head > node.from && head < node.to;
+          const revealed = touches(node.from, node.to);
           // 顺序敏感：首标记 → 正文跨度 → 其余标记，保证 from 单调递增
           conceal(marks[0].from, marks[0].to, revealed);
           const innerFrom = marks[0].to;
@@ -121,7 +127,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
           // 父节点名带级别数字（ATXHeading1/SetextHeading2），不能 endsWith('Heading')
           if (!parent || !/^(ATX|Setext)Heading[1-6]$/.test(parent.name)) return;
           const line = state.doc.lineAt(node.from);
-          const revealed = head >= line.from && head <= line.to;
+          const revealed = touches(line.from, line.to);
           let end = node.to;
           if (state.sliceDoc(end, end + 1) === ' ') end += 1; // 连同分隔空格
           conceal(node.from, end, revealed);
@@ -137,8 +143,8 @@ const tokenPlugin = ViewPlugin.fromClass(class {
 
         // —— 围栏代码块：整块行级底纹，光标入块显形围栏 ——
         if (name === 'FencedCode') {
-          const revealed = head > node.from && head < node.to;
-          const first = state.doc.lineAt(node.from).number;
+        const revealed = touches(node.from, node.to);
+        const first = state.doc.lineAt(node.from).number;
           const last = state.doc.lineAt(node.to).number;
           for (let l = first; l <= last; l++) markLine(l, 'plv-fence');
           node.node.getChildren('CodeMark').forEach((m) => conceal(m.from, m.to, revealed));
@@ -154,7 +160,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
         }
         if (name === 'QuoteMark') {
           const line = state.doc.lineAt(node.from);
-          const revealed = head >= line.from && head <= line.to;
+          const revealed = touches(line.from, line.to);
           let end = node.to;
           if (state.sliceDoc(end, end + 1) === ' ') end += 1;
           conceal(node.from, end, revealed);
@@ -207,7 +213,10 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
     const deco = new RangeSetBuilder();
     const atomic = new RangeSetBuilder();
     const state = view.state;
-    const head = state.selection.main.head;
+    // 显形判据与 tokenPlugin 同理：按选区相交，不按 head——
+    // 否则指针扫过 || 时同样在符号与正文交界处来回翻转
+    const touches = (from, to) =>
+      state.selection.ranges.some((r) => r.to >= from && r.from <= to);
     const tree = syntaxTree(state);
     const regex = /\|\|([^|\n]+?)\|\|/g;
 
@@ -230,7 +239,7 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
         }
         if (inCode) continue;
 
-        const revealed = head > start && head < end;
+        const revealed = touches(start, end);
         if (revealed) {
           deco.add(start, start + 2, revealMark);
           deco.add(start + 2, end - 2, spoilerOpen);

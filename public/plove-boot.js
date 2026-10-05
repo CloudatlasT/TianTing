@@ -144,13 +144,15 @@
     return result.join('\n');
   };
 
-  // 全局剧透黑块揭晓切换交互
+  // 全局剧透黑块揭晓切换交互。框选复制松手也会派发 click——此刻选区仍
+  // 非折叠，这次点击只是框选收尾，不能当"点击恢复隐藏"把剧透翻回去
   document.addEventListener('click', (e) => {
     const spoiler = e.target.closest('.plove-spoiler');
-    if (spoiler) {
-      const isRevealed = spoiler.getAttribute('data-revealed') === 'true';
-      spoiler.setAttribute('data-revealed', String(!isRevealed));
-    }
+    if (!spoiler) return;
+    const sel = document.getSelection();
+    if (sel.rangeCount > 0 && !sel.isCollapsed) return;
+    const isRevealed = spoiler.getAttribute('data-revealed') === 'true';
+    spoiler.setAttribute('data-revealed', String(!isRevealed));
   });
 
   document.addEventListener('keydown', (e) => {
