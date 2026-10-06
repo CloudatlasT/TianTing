@@ -76,7 +76,9 @@
   };
 
   const renderDiscordMarkdown = (rawText) => {
-    if (!rawText) return '<p class="plove-empty-hint">暂无内容</p>';
+    // 空内容不落占位行：进编辑模式占位消失会带来整高跳变，且"暂无内容"
+    // 本身多余（空就是空）；:empty 让读视图直接收拢
+    if (!rawText) return '';
     const lines = rawText.split('\n');
     const result = [];
     let paraLines = [];
@@ -111,6 +113,17 @@
       if (line.startsWith('# ')) {
         flushParagraph();
         result.push(`<h1 class="plove-h1">${parseInline(escapeHtml(line.slice(2)))}</h1>`);
+        continue;
+      }
+
+      // 无序列表："- " 起手的行渲染成 · 圆点行（通用惯例：光杆 "-" 也是
+      // 空条目，点照常立住），行内语法照常生效
+      if (trimmed === '-' || trimmed.startsWith('- ')) {
+        flushParagraph();
+        const item = trimmed === '-' ? '' : parseInline(escapeHtml(trimmed.slice(2).replace(/^\s+/, '')));
+        result.push(
+          `<p class="plove-li"><span class="plove-li-dot" aria-hidden="true">·</span>${item}</p>`,
+        );
         continue;
       }
 
@@ -315,9 +328,21 @@
       }, 600);
     };
 
-    // 手风琴白名单：铅笔、拖拽手柄、标题/副标题输入框不是折叠开关
+    // 手风琴白名单：铅笔、删除钮、拖拽手柄、标题/副标题输入框不是折叠开关
     const isHeaderWidget = (target) =>
-      target.closest('.plove-edit-btn, .plove-drag-handle, .plove-title-input, .plove-subtitle-input');
+      target.closest('.plove-edit-btn, .plove-delete-btn, .plove-drag-handle, .plove-title-input, .plove-subtitle-input');
+
+    // 展开一栏时，若正文会长出视口下缘（最底下一栏最明显），钉底跟到
+    // 展开过渡（0.7s）走完：新长出来的正文直接铺在眼前，不用再手动滚。
+    // 生长量用收起态 body-inner 的 scrollHeight 预估——内容高度早已在
+    // 那里挂着，0 高盒子也能量出来；估多了顶多钉到底，不会滚过头
+    const revealGrowth = (section) => {
+      const paneBottom = section.els.pane.getBoundingClientRect().bottom;
+      const viewBottom = layout.getBoundingClientRect().bottom;
+      if (paneBottom + section.els.bodyInner.scrollHeight > viewBottom - 2) {
+        pinLayoutBottom(600); // 盖过 0.5s 展开过渡
+      }
+    };
 
     // 折叠/展开：高度帽（max-height）不与 0fr 折叠轨道打架，可以一直挂在
     // 内联样式上——折叠动画从帽值高度直接平滑压到 0，不会先弹回完整尺寸
@@ -325,13 +350,164 @@
       const next = section.els.pane.dataset.expanded !== 'true';
       section.els.pane.dataset.expanded = String(next);
       section.els.header.setAttribute('aria-expanded', String(next));
+      if (next) revealGrowth(section);
     };
-
     const syncHeaderFields = (section) => {
       section.els.titleSpan.textContent = section.title || '未命名栏目';
       section.els.subtitleSpan.textContent = section.subtitle;
       if (section.els.titleInput.value !== section.title) section.els.titleInput.value = section.title;
       if (section.els.subtitleInput.value !== section.subtitle) section.els.subtitleInput.value = section.subtitle;
+    };
+
+    // 竖屏顶部的无底页标题：内容=第一个栏目的大标题（改名/拖拽换位即刷）。
+    // 空标题跟展示态一样记「未命名栏目」；一个栏目都没有就留空——盒子还占着
+    // 自己那 30px 星空带，卡片起点不因有无标题而跳
+    const pageTitle = document.getElementById('plove-page-title');
+    const syncPageTitle = () => {
+      if (!pageTitle) return;
+      const firstPane = layout.querySelector('.plove-pane');
+      const first = firstPane
+        ? sectionStates.find((s) => s.els && s.els.pane === firstPane)
+        : null;
+      const text = first ? (first.title.trim() || '未命名栏目') : '';
+      if (pageTitle.textContent !== text) pageTitle.textContent = text;
+    };
+
+    // —— 删除撤回：删除瞬间快照整栏，浮条挂 8 秒，点「撤回」原位重建 ——
+    // 服务端是真删：撤回走"无 id 新建 + position"拿回新 id，位置不变
+    let undoToastEl = null;
+    let undoTimer = null;
+    let undoAction = null;
+    const hideUndoToast = () => {
+      undoToastEl?.classList.remove('is-visible');
+      undoAction = null;
+    };
+    const showUndoToast = (label, action) => {
+      if (!undoToastEl) {
+        undoToastEl = document.createElement('div');
+        undoToastEl.className = 'plove-undo-toast';
+        undoToastEl.setAttribute('role', 'status');
+        const text = document.createElement('span');
+        text.className = 'plove-undo-text';
+        const btn = document.createElement('button');
+        btn.className = 'plove-undo-btn';
+        btn.type = 'button';
+        btn.textContent = '撤回';
+        btn.addEventListener('click', () => {
+          const act = undoAction;
+          clearTimeout(undoTimer);
+          hideUndoToast();
+          act?.();
+        });
+        undoToastEl.append(text, btn);
+        document.body.append(undoToastEl);
+        undoToastEl._text = text;
+      }
+      undoToastEl._text.textContent = `已删除「${label}」`;
+      undoAction = action;
+      undoToastEl.classList.add('is-visible');
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(hideUndoToast, 8000);
+    };
+
+    // 撤回：按快照在原位重建面板。落库优先走解档（原行原 id 找回），
+    // 解档不成（从未落库/档没了）兜底为无 id 新建拿新 id
+    const restoreSection = (snapshot, index) => {
+      const section = {
+        id: snapshot.id ?? null, title: snapshot.title, subtitle: snapshot.subtitle, content: snapshot.content,
+        lastSaved: null, saveTimer: null, editorView: null, els: null,
+        isEditing: false, editPending: false,
+      };
+      section.lastSaved = snapshotOf(section);
+      sectionStates.splice(index, 0, section);
+      const nextPane = sectionStates[index + 1]?.els?.pane ?? tailRow;
+      layout.insertBefore(makePane(section), nextPane);
+      renderSectionReadOnly(section);
+      syncEditButtons();
+      syncPageTitle();
+      const createFallback = () => {
+        fetch('/api/plove/content', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: snapshot.title,
+            subtitle: snapshot.subtitle,
+            content: snapshot.content,
+            position: index,
+          }),
+          signal: AbortSignal.timeout(10000),
+        }).then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (data?.id) {
+              section.id = data.id;
+              section.lastSaved = snapshotOf(section);
+            }
+          })
+          .catch(() => {});
+      };
+      if (!snapshot.id) {
+        createFallback();
+        return;
+      }
+      fetch('/api/plove/section/restore', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: snapshot.id, position: index }),
+        signal: AbortSignal.timeout(10000),
+      }).then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.ok) {
+            section.lastSaved = snapshotOf(section);
+          } else {
+            createFallback();
+          }
+        })
+        .catch(createFallback);
+    };
+
+    // 删除栏目：本地先折叠退场（高度与上下缝一起收拢，避免松散跳位），
+    // 落库删交给服务端（无 id 的未落库栏只走本地）；随后重算编辑态与页标题
+    const deleteSection = (section) => {
+      const index = sectionStates.indexOf(section);
+      if (index < 0) return;
+      const snapshot = { id: section.id, title: section.title, subtitle: section.subtitle, content: section.content };
+      if (section.saveTimer) {
+        clearTimeout(section.saveTimer);
+        section.saveTimer = null;
+      }
+      if (section.editorView) {
+        section.editorView.destroy();
+        section.editorView = null;
+      }
+      const pane = section.els.pane;
+      pane.classList.add('is-removing');
+      pane.style.minHeight = '0';
+      pane.style.maxHeight = `${pane.offsetHeight}px`;
+      // 当帧锁住当前高度，下一帧放行过渡收拢到 0（负 margin 抵掉上下缝）
+      requestAnimationFrame(() => {
+        pane.style.transition =
+          'max-height 0.3s ease, opacity 0.2s ease, margin-top 0.3s ease, margin-bottom 0.3s ease';
+        pane.style.opacity = '0';
+        pane.style.maxHeight = '0px';
+        pane.style.marginTop = '-12px';
+        pane.style.marginBottom = '-12px';
+      });
+      setTimeout(() => pane.remove(), 330);
+      sectionStates.splice(index, 1);
+      if (section.id) {
+        fetch('/api/plove/section', {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: section.id }),
+          signal: AbortSignal.timeout(10000),
+        }).catch(() => {});
+      }
+      syncEditButtons();
+      syncPageTitle();
+      showUndoToast(snapshot.title.trim() || '未命名栏目', () => restoreSection(snapshot, index));
     };
 
     const makePane = (section) => {
@@ -388,7 +564,24 @@
       right.className = 'plove-header-right';
 
       let editBtn = null;
+      let deleteBtn = null;
       if (canEdit) {
+        // 删除钮藏在铅笔底下（DOM 在前、绘制在下）：铅笔被向左拽出才露脸，
+        // absolute 定位不挤中线。纯展示引子，落删只认铅笔的拽放手势
+        deleteBtn = document.createElement('button');
+        deleteBtn.className = 'plove-delete-btn';
+        deleteBtn.type = 'button';
+        deleteBtn.setAttribute('aria-label', '删除栏目');
+        deleteBtn.title = '删除栏目';
+        deleteBtn.tabIndex = -1;
+        deleteBtn.innerHTML = `
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 4h11"></path>
+            <path d="M6.5 4V2.8a.8.8 0 0 1 .8-.8h1.4a.8.8 0 0 1 .8.8V4"></path>
+            <path d="M4 4l.7 9.1a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4"></path>
+            <path d="M6.6 7v4M9.4 7v4"></path>
+          </svg>
+        `;
         editBtn = document.createElement('button');
         editBtn.className = 'plove-edit-btn';
         editBtn.type = 'button';
@@ -399,11 +592,118 @@
             <path d="M11.5 2.5a1.414 1.414 0 0 1 2 2L4.5 13.5 1.5 14.5l1-3 9-9z"></path>
           </svg>
         `;
+        right.append(deleteBtn, editBtn);
+
         editBtn.addEventListener('click', (e) => {
           e.stopPropagation();
+          // Shift+铅笔：以被点的这栏为准——点的没在编就全部进编，点的在编
+          // 就全部收编。松焦点：按钮持有焦点时单按 Shift 也会凭空描边
+          if (e.shiftKey) {
+            e.preventDefault();
+            editBtn.blur();
+            const open = !section.isEditing;
+            for (const s of sectionStates) setSectionEditing(s, open);
+            return;
+          }
           setSectionEditing(section, !section.isEditing);
+          editBtn.blur(); // 同上：焦点留在铅笔上时，之后单按 Shift 会描边
         });
-        right.appendChild(editBtn);
+
+        // 按住铅笔向左拽：铅笔带着阻力让位，露出底下的删除钮——阻力曲线
+        // 与卡页性别栏同款（位移 1.6 次幂吃掉大半 + 140ms 时间坡）。
+        // 两段式：拽过一半松手吸附保持全露（红），点删除钮才落删；
+        // 没拽够弹回原位；点别处/再按铅笔收回。纯横向手势，竖向意图
+        // （滚动）直接让路；拽过的手不当作点击
+        let latched = false;
+        const unlatchDelete = () => {
+          if (!latched) return;
+          latched = false;
+          editBtn.classList.remove('is-dragging');
+          editBtn.style.transform = '';
+          deleteBtn.classList.remove('is-latched', 'is-armed');
+          deleteBtn.style.opacity = '';
+          document.removeEventListener('pointerdown', docUnlatch, true);
+        };
+        const docUnlatch = (e) => {
+          if (e.target instanceof Node && (editBtn.contains(e.target) || deleteBtn.contains(e.target))) return;
+          unlatchDelete();
+        };
+        deleteBtn.addEventListener('click', (e) => {
+          e.stopPropagation(); // 别冒泡成栏头折叠；这里就是落删按钮
+          unlatchDelete();
+          deleteSection(section);
+        });
+
+        editBtn.addEventListener('pointerdown', (e) => {
+          if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+          if (latched) unlatchDelete(); // 已拽出时再按铅笔：先收回再走日常流程
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const pointerId = e.pointerId;
+          const startedAt = performance.now();
+          let active = false;
+          let lastResisted = 0;
+          const TRAVEL = 34; // 铅笔让位行程：删除钮完全露脸的距离
+
+          const onMove = (ev) => {
+            if (ev.pointerId !== pointerId) return;
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (!active) {
+              if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+              if (Math.abs(dy) > Math.abs(dx) || dx > 0) {
+                // 竖向意图或向右：不是这手势的事，散场，click 照常
+                window.removeEventListener('pointermove', onMove, true);
+                window.removeEventListener('pointerup', onUp, true);
+                window.removeEventListener('pointercancel', onUp, true);
+                return;
+              }
+              active = true;
+              editBtn.setPointerCapture(pointerId);
+              editBtn.classList.add('is-dragging'); // 摘掉过渡，跟手
+              deleteBtn.classList.add('is-revealing');
+            }
+            const left = Math.max(0, -dx);
+            const duration = Math.min(1, (performance.now() - startedAt) / 140);
+            lastResisted = TRAVEL
+              * Math.pow(Math.min(1, left / 110), 1.6)
+              * (0.15 + 0.85 * Math.pow(duration, 1.25));
+            editBtn.style.transform = `translateX(${-lastResisted}px)`;
+            deleteBtn.style.opacity = String(Math.min(1, lastResisted / TRAVEL));
+            deleteBtn.classList.toggle('is-armed', lastResisted >= TRAVEL - 4);
+          };
+          const onUp = (ev) => {
+            if (ev.pointerId !== pointerId) return;
+            window.removeEventListener('pointermove', onMove, true);
+            window.removeEventListener('pointerup', onUp, true);
+            window.removeEventListener('pointercancel', onUp, true);
+            editBtn.classList.remove('is-dragging'); // 样式表过渡接管
+            deleteBtn.classList.remove('is-revealing');
+            if (active && lastResisted >= TRAVEL * 0.55) {
+              // 吸附保持：铅笔停在全让位位，删除钮常亮可点——落删交给它的 click
+              latched = true;
+              editBtn.style.transform = `translateX(${-TRAVEL}px)`;
+              deleteBtn.style.opacity = '1';
+              deleteBtn.classList.add('is-latched');
+              document.addEventListener('pointerdown', docUnlatch, true);
+            } else {
+              // 没拽够：弹回原位，删除钮淡出
+              editBtn.style.transform = '';
+              deleteBtn.style.opacity = '';
+              deleteBtn.classList.remove('is-armed');
+            }
+            if (active) {
+              // 拽过的手不当作点击：吞掉随后的 click（铅笔 click=切换编辑态）
+              window.addEventListener('click', (c) => {
+                c.stopPropagation();
+                c.preventDefault();
+              }, { capture: true, once: true });
+            }
+          };
+          window.addEventListener('pointermove', onMove, true);
+          window.addEventListener('pointerup', onUp, true);
+          window.addEventListener('pointercancel', onUp, true);
+        });
       }
 
       const indicator = document.createElement('div');
@@ -437,7 +737,20 @@
 
       header.addEventListener('click', (e) => {
         if (isHeaderWidget(e.target)) return;
+        // Shift+点栏头：以被点的这栏为准——点的是收着的就全部展开，
+        // 点的是开着的就是全部收起（不看全局状态）。松焦点：Chromium 在
+        // 按钮持有焦点时单按 Shift 也会点亮 :focus-visible 描边
+        if (e.shiftKey) {
+          e.preventDefault();
+          header.blur();
+          const open = section.els.pane.dataset.expanded !== 'true';
+          for (const s of sectionStates) {
+            if ((s.els.pane.dataset.expanded === 'true') !== open) togglePane(s);
+          }
+          return;
+        }
         togglePane(section);
+        header.blur(); // 焦点留在栏头上时，之后单按 Shift 会凭空描边
       });
       header.addEventListener('keydown', (e) => {
         if ((e.key === 'Enter' || e.key === ' ') && !isHeaderWidget(e.target)) {
@@ -446,11 +759,13 @@
         }
       });
 
-      // 标题/副标题就地编辑：改动即入保存队列；失焦把值收回展示态
+      // 标题/副标题就地编辑：改动即入保存队列；失焦把值收回展示态。
+      // 改的是标题且本栏又是第一栏的话，页顶无底标题跟着走
       for (const [input, key] of [[titleInput, 'title'], [subtitleInput, 'subtitle']]) {
         input.addEventListener('input', () => {
           section[key] = input.value;
           scheduleSave(section);
+          if (key === 'title') syncPageTitle();
         });
         input.addEventListener('blur', () => syncHeaderFields(section));
         input.addEventListener('keydown', (e) => {
@@ -461,7 +776,7 @@
         });
       }
 
-      section.els = { pane, header, article, editorMount, bodyInner, titleSpan, titleInput, subtitleSpan, subtitleInput, editBtn, dragHandle };
+      section.els = { pane, header, article, editorMount, bodyInner, titleSpan, titleInput, subtitleSpan, subtitleInput, editBtn, deleteBtn, dragHandle };
       attachDrag(section);
       return pane;
     };
@@ -489,6 +804,8 @@
 
     const isAnyEditing = () => sectionStates.some((s) => s.isEditing);
 
+    // 添加框退场定时器：is-vanishing 挂 320ms 后摘除（样式见 plove.css）
+    let addVanishTimer = null;
     const syncEditButtons = () => {
       for (const section of sectionStates) {
         if (!section.els.editBtn) continue;
@@ -497,8 +814,25 @@
         section.els.editBtn.title = label;
         section.els.editBtn.setAttribute('aria-label', label);
       }
-      // 布局级"编辑中"标记：任一栏目在编即亮——管虚线添加框与拖拽手柄的显隐
-      layout.classList.toggle('is-editing', isAnyEditing());
+      // 布局级"编辑中"标记：任一栏目在编即亮——管虚线添加框与拖拽手柄的显隐。
+      // 栏目清零时 is-empty 常亮添加框：没有栏目就没有铅笔可进编辑模式，
+      // 新建入口必须自己常驻（canEdit 才有 addPane，访客本就没有）
+      const editing = isAnyEditing();
+      const wasShown = layout.classList.contains('is-editing') || layout.classList.contains('is-empty');
+      // 添加框退场：先在展开几何上原地淡出（is-vanishing 挡住几何瞬切），
+      // 淡完再静默收占位；进编时清掉残留动画
+      clearTimeout(addVanishTimer);
+      addPane.classList.remove('is-vanishing');
+      if (canEdit && wasShown && !editing && sectionStates.length > 0) {
+        addPane.classList.add('is-vanishing');
+        addVanishTimer = setTimeout(() => addPane.classList.remove('is-vanishing'), 320);
+      }
+      layout.classList.toggle('is-empty', canEdit && sectionStates.length === 0);
+      // 进出编辑模式会增/撤"添加下一栏目"这条占位行：原本贴着列底的话，
+      // 变化就发生在眼前——钉底跟一拍；在画面外则不打扰
+      const wasAtBottom = layout.scrollTop >= layout.scrollHeight - layout.clientHeight - 2;
+      layout.classList.toggle('is-editing', editing);
+      if (canEdit && wasAtBottom) pinLayoutBottom(400); // 占位瞬切+0.35s 渐显，钉一拍就够
     };
 
     // 按栏目开关编辑：铅笔只动本栏，不自动展开；多栏可各自在编
@@ -559,9 +893,10 @@
       const header = section.els.header;
       header.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || !layout.classList.contains('is-editing')) return;
-        // 输入框/铅笔上的按压归它们自己（把手不排除——它就是起手区的一部分，
-        // 排除了它六点把手反而拖不动）
-        if (e.target.closest('.plove-edit-btn, .plove-title-input, .plove-subtitle-input')) return;
+        // 输入框/铅笔/删除钮上的按压归它们自己（把手不排除——它就是起手区
+        // 的一部分，排除了它六点把手反而拖不动）。删除钮不排除的话，编辑态
+        // 拖拽会把指针捕获抢到栏头上，click 被重定向、点删除变成点栏头
+        if (e.target.closest('.plove-edit-btn, .plove-delete-btn, .plove-title-input, .plove-subtitle-input')) return;
         e.preventDefault(); // 按住标题栏别变成框选/原生拖拽
         const pane = section.els.pane;
         const pointerId = e.pointerId;
@@ -649,7 +984,10 @@
           if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
           pane.classList.remove('is-dragging');
           pane.style.transform = ''; // 样式表过渡接管，滑回卡槽
-          if (moved) persistOrder();
+          if (moved) {
+            persistOrder();
+            syncPageTitle(); // 第一栏换位了的话，页顶标题跟着换主
+          }
           if (suppressClick) {
             window.addEventListener('click', (ev) => {
               ev.stopPropagation();
@@ -704,11 +1042,38 @@
 
     // 编辑模式的"添加下一栏目"虚线框：点一下追加一栏空白栏目并就地开编，
     // 只有真正动过笔（改标题/写正文）才会落库——加了又走不留空壳行
+    // 列底跟随钉：把视口压到列底并在过渡期间逐帧续钉——内容在下缘生长
+    // （点"添加"/进编辑模式亮出占位行）或缩回（退出编辑模式）时，底缘
+    // 始终待在原地；用户自己滚（滚轮/触摸起手）就立刻收手让位
+    let bottomPinRaf = null;
+    let bottomPinDeadline = 0;
+    const cancelBottomPin = () => {
+      if (bottomPinRaf !== null) {
+        cancelAnimationFrame(bottomPinRaf);
+        bottomPinRaf = null;
+      }
+    };
+    layout.addEventListener('wheel', cancelBottomPin, { passive: true });
+    layout.addEventListener('touchstart', cancelBottomPin, { passive: true });
+    const pinLayoutBottom = (ms) => {
+      cancelBottomPin();
+      layout.scrollTop = layout.scrollHeight;
+      bottomPinDeadline = performance.now() + ms;
+      const step = (now) => {
+        bottomPinRaf = null;
+        if (now >= bottomPinDeadline) return;
+        layout.scrollTop = layout.scrollHeight;
+        bottomPinRaf = requestAnimationFrame(step);
+      };
+      bottomPinRaf = requestAnimationFrame(step);
+    };
+
     const addPane = document.createElement('button');
     addPane.type = 'button';
     addPane.className = 'plove-add-pane';
     addPane.textContent = '＋ 添加下一栏目';
     addPane.addEventListener('click', async () => {
+      addPane.blur(); // 焦点留在按钮上时，之后单按 Shift 会凭空描边
       if (!canEdit) return;
       try {
         if (!editorModule) {
@@ -731,7 +1096,10 @@
       section.els.pane.classList.add('is-editing');
       mountSectionEditor(section);
       syncEditButtons();
-      section.els.titleInput.focus();
+      syncPageTitle();
+      // 聚焦自带"滚到焦点元素"会跟钉底打架，掐掉，视口交给 pinLayoutBottom
+      section.els.titleInput.focus({ preventScroll: true });
+      pinLayoutBottom(700); // 盖过新卡 0.5s 展开过渡：连点时按钮不离开指针
     });
 
     // 面板底收尾行：管理员是同步呼吸徽标；访客是等高空行。
@@ -778,6 +1146,8 @@
         .then((mod) => { editorModule = mod; })
         .catch(() => {});
     }
+    syncEditButtons(); // 空库时点亮 is-empty：新建入口常驻
+    syncPageTitle(); // 竖屏页顶的无底标题首次就位
   };
 
   if (document.readyState === 'loading') {

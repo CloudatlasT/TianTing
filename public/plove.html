@@ -14,13 +14,18 @@
   <script src="/assets/login-background.js?v=20261005i"></script>
   <link rel="stylesheet" href="/assets/loading-overlay.css" id="loading-overlay-style">
   <script src="/assets/loading-overlay.js" data-autoplay></script>
-  <link rel="stylesheet" href="/assets/plove.css?v=20261005d">
-  <script src="/assets/plove-boot.js?v=20261005d" defer></script>
+  <link rel="stylesheet" href="/assets/plove.css?v=20261005o">
+  <script src="/assets/plove-boot.js?v=20261005q" defer></script>
 </head>
 
 <body>
   <div class="login-background" id="login-background" aria-hidden="true"></div>
   <main class="plove-layout" id="plove-layout" aria-label="plove 工作台">
+    <!-- 竖屏顶部的无底标题：钉在星空带里不随内容滚动（fixed 定位，上下左右
+         在带内居中），内容=第一个栏目的大标题（plove-boot.js 依数据同步，
+         改名/换位即刷）；卡列滚动区从带底下沿起步、到线裁切。横屏与桌面不显示。
+         CSP 禁内联，样式走 plove.css -->
+    <h1 class="plove-page-title" id="plove-page-title"></h1>
     <!-- 栏目玻璃卡（标题/副标题/正文，可多栏堆叠）、底部收尾行与
          编辑模式的"添加下一栏目"虚线框，全部由 plove-boot.js 依栏目数据渲染
          （CSP 禁内联，样式走 plove.css，行为全在 boot） -->

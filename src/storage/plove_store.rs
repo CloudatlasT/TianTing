@@ -5,6 +5,10 @@
 
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 栏目 id 序号：同毫秒连建（连点添加）也不许撞主键——时间戳加序号双保险
+static SECTION_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const ADMIN_USERNAME: &str = "苏迁安";
 
@@ -99,6 +103,10 @@ impl PloveStore {
                 "position",
                 "ALTER TABLE documents ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
             ),
+            (
+                "archived",
+                "ALTER TABLE documents ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            ),
         ] {
             if !existing.iter().any(|column| column == name) {
                 connection
@@ -145,7 +153,10 @@ impl PloveStore {
     pub fn list_sections(&self) -> Result<Vec<PloveSection>, rusqlite::Error> {
         let connection = self.connect()?;
         let mut statement = connection
-            .prepare("SELECT id, title, subtitle, content FROM documents ORDER BY position ASC, rowid ASC")?;
+            .prepare(
+                "SELECT id, title, subtitle, content FROM documents
+                 WHERE archived = 0 ORDER BY position ASC, rowid ASC",
+            )?;
         let rows = statement.query_map([], |row| {
             Ok(PloveSection {
                 id: row.get(0)?,
@@ -176,7 +187,11 @@ impl PloveStore {
             "UPDATE documents SET position = position + 1 WHERE position >= ?1",
             rusqlite::params![position],
         )?;
-        let id = format!("s-{}", chrono::Utc::now().timestamp_millis());
+        let id = format!(
+            "s-{}-{}",
+            chrono::Utc::now().timestamp_millis(),
+            SECTION_SEQ.fetch_add(1, Ordering::Relaxed),
+        );
         connection.execute(
             "INSERT INTO documents (id, content, updated_at, title, subtitle, position)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -224,5 +239,44 @@ impl PloveStore {
             ],
         )?;
         Ok(affected > 0)
+    }
+
+    /// 归档栏目（并非真删：数据留底，解档即可找回，uuid 行各归各、
+    /// 同名栏互不覆盖）；返回 false 表示 id 不存在或已在档
+    pub fn archive_section(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        let connection = self.connect()?;
+        let affected = connection.execute(
+            "UPDATE documents SET archived = 1 WHERE id = ?1 AND archived = 0",
+            rusqlite::params![id],
+        )?;
+        Ok(affected > 0)
+    }
+
+    /// 解档归档栏目并放回指定位（占位及之后整体后移）；返回是否解档成功。
+    /// 位次以未归档列为准：行本身已在列内计数，最多贴到队尾
+    pub fn restore_section(&self, id: &str, position: usize) -> Result<bool, rusqlite::Error> {
+        let connection = self.connect()?;
+        let affected = connection.execute(
+            "UPDATE documents SET archived = 0 WHERE id = ?1 AND archived = 1",
+            rusqlite::params![id],
+        )?;
+        if affected == 0 {
+            return Ok(false);
+        }
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM documents WHERE archived = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        let position = (position as i64).clamp(0, (count - 1).max(0));
+        connection.execute(
+            "UPDATE documents SET position = position + 1 WHERE archived = 0 AND position >= ?1",
+            rusqlite::params![position],
+        )?;
+        connection.execute(
+            "UPDATE documents SET position = ?2 WHERE id = ?1",
+            rusqlite::params![id, position],
+        )?;
+        Ok(true)
     }
 }

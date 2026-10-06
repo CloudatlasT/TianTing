@@ -13,6 +13,9 @@ html {
   touch-action: manipulation;
   /* 安卓默认点按高亮退场：淡蓝直角块不跟圆角裁切，和玻璃件不搭 */
   -webkit-tap-highlight-color: transparent;
+  /* 根层过滚（橡皮筋/下拉刷新/回弹发光）整体退场：页面是 fixed 工作台，
+     根本没有可滚的根内容，这些反馈只会是误触干扰 */
+  overscroll-behavior: none;
 }
 
 html[data-theme="day"] {
@@ -37,11 +40,67 @@ html[data-theme="day"] {
   /* 触屏：只保竖向滚动——双击放大/横向捏合退场（html 层兜 manipulation，
      布局层收紧到 pan-y）；桌面无感 */
   touch-action: pan-y;
+  /* 滚动条常驻留槽：进编辑模式列表刚溢出时滚动条才现身，内容区骤窄 10px
+     （"进入编辑模式变窄"的病根）。留槽后宽度前后恒定，未溢出时只是条
+     透明空槽，视觉无感；手机是覆盖式滚动条，此规则本就无感 */
+  scrollbar-gutter: stable;
   /* 选字只发生在正文/输入框里：卡外背景与卡头拖不出选区，
      也就不会触发浏览器（如 Edge）的选中文本快捷按钮 */
   user-select: none;
-  /* 登录卡片同款缓动曲线，放缓至 0.75s */
-  transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+  /* 登录卡片同款缓动曲线，放缓至 0.75s；inset 一起过渡：竖屏滚动区顶边
+     （标题带下沿）与横屏全屏之间切换不跳变 */
+  transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1),
+              inset 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 竖屏顶部的无底页标题：钉在星空带里不随内容滚动，上下左右都在带内居中；
+   内容=第一个栏目的大标题（plove-boot.js 同步）。pointer-events 虚设——
+   不挡月亮、不拦星野点灯；卡列在带底那条线被裁掉，永远不会滚进标题带 */
+.plove-page-title {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 18px); /* 带 [safe, 66+safe] 的竖直正中 */
+  left: 0;
+  right: 0;
+  z-index: 1;
+  display: none; /* 横屏/桌面退场：只有竖屏最窄档把它点亮 */
+  margin: 0 auto;
+  max-width: 66%; /* 让开右上角的月亮钮；过长省略号收尾 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 30px;
+  text-align: center;
+  color: var(--plove-text-muted); /* 比卡片标题浅一档：陪衬不抢戏 */
+  user-select: none;
+  pointer-events: none;
+  transition: color 1.2s linear;
+}
+
+/* 滚动的前提：卡列子项不许被 flex 压缩——column 容器默认 flex-shrink:1，
+   而栏目卡又带着 min-height:40px 的显式下限，栏目一多所有卡会被压成
+   40px 矮片挤满一屏：溢出不发生，滚动条永远出不来（"加多了挤一页"病根） */
+.plove-pane,
+.plove-add-pane,
+.plove-sync-badge,
+.plove-bottom-spacer {
+  flex-shrink: 0;
+}
+
+/* 滚动手感：真实滚动面滚到头不把剩余量甩给外层（卡内正文滚尽时整页突然
+   一坠最败丝滑感），安卓在列表里起手的下拉刷新也一并退场；触屏老引擎动量兜底。
+   只能挂在真滚动容器上——overflow:hidden 的盒子在 Chromium 里也算滚动容器，
+   挂了 contain 会把滚轮链在那里吞掉（悬在正文上整页滚不动的病根），
+   所以卡内正文只在戴了高度帽（真内滚）时才挂 */
+.plove-layout,
+.plove-body-inner.has-height-cap,
+.cm-editor .cm-scroller {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable; /* 高度帽/编辑器内滚现身时同样不许挤窄内容 */
 }
 
 .plove-pane {
@@ -73,7 +132,7 @@ html[data-theme="day"] {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  min-height: 40px;
+  height: 40px; /* 焊死高度（不止 min-height）：编辑模式内容再怎么换，页眉不变高 */
   padding: 0 14px;
   cursor: pointer;
   user-select: none;
@@ -127,13 +186,65 @@ html[data-theme="day"] {
 }
 
 .plove-header-right {
+  position: relative; /* 删除钮的定位锚：absolute 叠在铅笔原位，不挤中线 */
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
 }
 
+/* 删除钮：藏在铅笔底下（DOM 在前、绘制在下），铅笔被向左拽出才露脸，
+   完全露脸转红武装，松手落删（行为全在 plove-boot.js）。指针不参与——
+   它只是手势的视觉反馈，误点不了 */
+.plove-delete-btn {
+  position: absolute;
+  top: 50%;
+  right: 22px; /* 铅笔原位：箭头 16 + 缝 6 */
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--plove-text-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: color 0.2s ease, background-color 0.2s ease, opacity 0.25s ease;
+}
+
+/* 拽动期间摘掉 opacity 过渡：逐帧跟手；松手摘类，淡出交还样式表 */
+.plove-delete-btn.is-revealing {
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+/* 吸附保持：拽出后常亮待命，此刻才真正可点（点它落删） */
+.plove-delete-btn.is-latched {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.plove-delete-btn.is-armed {
+  color: #fff;
+  background: rgba(214, 69, 56, 0.9);
+}
+
+.plove-edit-btn.is-dragging {
+  transition: none; /* 拽动期间摘掉过渡才跟手；松手摘类，弹回交还样式表 */
+}
+
+.plove-pane.is-removing {
+  overflow: hidden;
+  border-width: 0;
+  pointer-events: none;
+}
+
 .plove-edit-btn {
+  position: relative; /* 抬绘制层级：铅笔永远盖在底下露头的删除钮之上 */
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -185,33 +296,40 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   display: grid;
   grid-template-rows: 0fr auto; /* 第二行是正文底缘的尺寸手柄（收起时隐藏归零） */
   border-top: 1px solid transparent;
+  /* 收拢用缓入曲线：文字已在前 0.22s 淡出，盒子mostly空着再收——
+     裁切线不穿过文字（渐隐渐显，不做挤框形变） */
   transition:
-    grid-template-rows 0.7s cubic-bezier(0.22, 1, 0.36, 1),
+    grid-template-rows 0.45s cubic-bezier(0.7, 0, 0.84, 0),
     border-color 0.5s ease;
 }
 
 .plove-pane[data-expanded="true"] .plove-body {
   grid-template-rows: 1fr auto;
   border-top-color: var(--plove-pane-border);
+  /* 展开用缓出曲线：先开门让位，文字随后现身 */
+  transition:
+    grid-template-rows 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.5s ease;
 }
 
 .plove-body-inner {
   min-height: 0;
   overflow: hidden;
   opacity: 0;
-  /* visibility 才能彻底退出命中/框选——opacity:0 的文字照样能被拖选拖走；
-     收起时延迟到淡出完毕再隐，展开即刻可见 */
+  /* 收起：文字快速淡出（0.22s 内消失，之后盒子空着收拢，看不见裁切）；
+     visibility 延迟到淡出完毕再隐 */
   visibility: hidden;
   transition:
-    opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0s linear 0.5s;
+    opacity 0.22s ease,
+    visibility 0s linear 0.22s;
 }
 
 .plove-pane[data-expanded="true"] .plove-body-inner {
   opacity: 1;
   visibility: visible;
+  /* 展开：等盒子先把位让出来（0.3s），文字再渐显——不看着文字被底缘裁 */
   transition:
-    opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.05s,
+    opacity 0.3s ease 0.3s,
     visibility 0s;
 }
 
@@ -261,6 +379,11 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   user-select: text; /* 布局层禁选，正文还原文选 */
 }
 
+/* 空正文留一行空白（不占位提示、也不归零成缝）：编辑模式前后观感一致 */
+.plove-article-view:empty {
+  min-height: 1.8em;
+}
+
 /* 标题梯：14px 正文上 24/20/16 三档（用户反馈原 18/16/14 区分不大），
    编辑器侧 .plv-heading-* 与此同档对齐 */
 .plove-h1 {
@@ -271,7 +394,10 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   line-height: 1.4;
 }
 
-.plove-h1:first-child {
+/* 首元素顶距一律归零（h1/h2/h3 通吃）：编辑器的行模型显示不了 margin，
+   读视图若保留首元素顶距，凡以标题开头的文档一进编辑模式页眉下间距
+   就会缩一截（12px 级，像素差分实测）——两边构造性一致才是正解 */
+.plove-article-view > :first-child {
   margin-top: 0;
 }
 
@@ -296,6 +422,23 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   line-height: 1.8;
 }
 
+/* 无序列表行："- " 起手渲染成 · 点行（光杆 "-" 也是空条目，点照常立住）。
+   点 absolute 钉在本行左缘、文字让出固定小距——点贴着文字，折行悬挂对齐；
+   （上一版用 text-indent 负缩进，会被点内 span 继承把 · 拽去最左边） */
+.plove-li {
+  position: relative;
+  margin: 0;
+  min-height: 1.8em; /* 空条目也要有行高：点立得住 */
+  line-height: 1.8;
+  padding-left: 0.85em;
+}
+
+.plove-li-dot {
+  position: absolute;
+  left: 0;
+  color: var(--plove-text-muted);
+}
+
 /* 空行不靠段距假装：渲染器把每个空行（含仅空格的行）落成 .plove-blank
    真实空行，高度就是一行行高——编辑器里几行，读视图就几行 */
 
@@ -307,6 +450,8 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--plove-pane-border);
   color: var(--plove-text);
+  vertical-align: middle; /* 对齐行中而非坐进基线下的降部空间：不再偏下 */
+  margin: 0 2px; /* 左右与邻字隔开 2px，码块不贴字 */
 }
 
 html[data-theme="day"] .plove-code {
@@ -399,17 +544,18 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 .plove-title-input,
 .plove-subtitle-input {
   display: none;
-  min-width: 6em; /* 空值时兜住占位符 */
   field-sizing: content; /* 输入框随内容自然伸缩——编辑态与展示态渲染一致 */
   background: transparent;
   border: 0;
-  border-bottom: 1px dashed transparent;
   outline: none;
   padding: 0;
   color: var(--plove-text);
   font-family: inherit;
   user-select: text; /* 头部整体 user-select:none，输入框必须还原文选 */
   cursor: text;
+  /* 聚焦下划线用 box-shadow 画：border 会撑高盒子、字基线挪动半像素
+     （"字本身像素级变"的病根），阴影不参与布局，切换零位移 */
+  box-shadow: 0 1px 0 0 transparent;
 }
 
 .plove-title-input {
@@ -431,10 +577,17 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
   opacity: 0.7;
 }
 
+/* 占位兜宽只在空值时生效：有值时 field-sizing 精确贴字宽，
+   中列（副标题）居中才不横移 */
+.plove-title-input:placeholder-shown,
+.plove-subtitle-input:placeholder-shown {
+  min-width: 6em;
+}
+
 .plove-title-input:focus-visible,
 .plove-subtitle-input:focus-visible {
   outline: none;
-  border-bottom-color: var(--plove-pane-border);
+  box-shadow: 0 1px 0 0 var(--plove-pane-border);
 }
 
 /* 编辑态作用域在单卡：铅笔只切本栏，标题/副标题输入框只在本卡接管 */
@@ -446,6 +599,24 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 .plove-pane.is-editing .plove-title-input,
 .plove-pane.is-editing .plove-subtitle-input {
   display: inline-block;
+}
+
+/* 输入框与展示态同字同距：字号/字重/字距不一致会让进出编辑模式的瞬间
+   标题栏宽度和基线抖一下。高度也要钉成与展示态行盒完全等高——Chrome
+   对单行输入框常无视 line-height、按字体原生度量撑盒挪字（页眉"首行
+   文字顶部间隙"变化的病根），显式 height+line-height 焊死前后一致 */
+.plove-title-input {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  height: 18px;
+  line-height: 18px;
+}
+
+.plove-subtitle-input {
+  font-size: 12px;
+  height: 14.4px;
+  line-height: 14.4px;
 }
 
 /* 拖拽手柄：⋮⋮ 两列竖点贴左（用户定档再左移 5px），平时安静，仅编辑态亮出 */
@@ -483,27 +654,61 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 }
 
 /* 添加下一栏目：宽度同栏目卡、高度只到标题栏的虚线空框——中栏的生长
-   边缘，只在编辑模式亮出；点一下长出一栏，动笔才落库 */
+   边缘，只在编辑模式亮出；点一下长出一栏，动笔才落库。
+   占位净空与 display:none 等价（负 margin 抵掉仍在的 12px 卡列缝）。
+   进出编辑模式只渐隐渐显：占位空间瞬切——贴底有钉底兜着，不在底时
+   框本就在画面外；不做高度生长的挤框形变（用户定档） */
 .plove-add-pane {
-  display: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 50%;
-  min-height: 40px;
+  min-height: 0;
+  max-height: 0;
+  margin-top: -12px;
   box-sizing: border-box;
   padding: 0 14px;
-  border: 1px dashed var(--plove-pane-border);
+  border: 1px dashed transparent;
   border-radius: 12px;
   background: transparent;
   color: var(--plove-text-muted);
   font-size: 12px;
   letter-spacing: 0.2em;
   cursor: pointer;
-  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none; /* 收起态是 0 高的隐形盒：不参与命中 */
+  transition:
+    opacity 0.35s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    background-color 0.2s ease;
 }
 
-.plove-layout.is-editing .plove-add-pane {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* 编辑模式亮出添加框；栏目清零时也常亮（is-empty）——没有栏目就没有
+   铅笔可进编辑模式，新建入口必须自己站出来 */
+.plove-layout.is-editing .plove-add-pane,
+.plove-layout.is-empty .plove-add-pane {
+  min-height: 40px;
+  max-height: 56px;
+  margin-top: 0;
+  margin-bottom: 24px; /* 让开左下角的身份角标：贴底时虚线框不再压在它上面 */
+  opacity: 1;
+  border-color: var(--plove-pane-border);
+  pointer-events: auto;
+}
+
+/* 退场动画：吸附在展开几何上淡出（is-vanishing 由 boot 在退场瞬间挂上、
+   320ms 后摘除）——几何若先瞬切到收起态，还在淡出的虚线边框会"上跳成
+   一条虚直线"再消失（实测病根）；吸附原地渐隐后几何再静默归位 */
+.plove-add-pane.is-vanishing {
+  min-height: 40px;
+  max-height: 56px;
+  margin-top: 0;
+  margin-bottom: 24px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
 }
 
 .plove-add-pane:hover {
@@ -548,6 +753,79 @@ html[data-theme="day"] .plove-add-pane:hover {
 
 .plove-identity-action:hover {
   color: var(--plove-text);
+}
+
+/* 删除撤回浮条：列底居中浮出的玻璃条（虚线框同气质），8 秒自散。
+   瞬态要务，压在身份角标与月亮之上（z 3） */
+.plove-undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(80vw, 480px);
+  padding: 10px 16px;
+  border: 1px solid var(--plove-pane-border);
+  border-radius: 12px;
+  background: var(--plove-pane-bg);
+  backdrop-filter: blur(14px) saturate(1.15);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  box-shadow: var(--plove-pane-shadow);
+  color: var(--plove-text);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  transform: translate(-50%, 12px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.25s,
+    background-color 1.2s linear,
+    border-color 1.2s linear;
+}
+
+.plove-undo-toast.is-visible {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s,
+    background-color 1.2s linear,
+    border-color 1.2s linear;
+}
+
+.plove-undo-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plove-undo-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--plove-pane-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--plove-text);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.plove-undo-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="day"] .plove-undo-btn:hover {
+  background: rgba(28, 28, 30, 0.06);
 }
 
 /* ============ CM6 即时渲染编辑器（v2，plv- 前缀） ============ */
@@ -740,14 +1018,23 @@ html[data-theme="day"] .plv-spoiler.is-open {
 }
 
 /* 最窄档：≤600px（手机竖屏）——栏目卡左右近乎贯贴到两头（仅留 5px 呼吸缝 +
-   刘海安全区）。顶部让高到 68px：昼夜切换钮（top 16 + 高 44）悬在首栏上方的
-   星野带里，不让月亮压住贴边卡头的折叠箭头与铅笔 */
+   刘海安全区）。页标题钉在顶部星空带（上下左右居中）；滚动区从月亮钮下沿
+   （= 首卡顶边 66px）起步：卡片上滚到这条线被裁掉，永不滚进标题带 */
 @media (max-width: 600px) {
   .plove-layout {
-    padding: calc(68px + env(safe-area-inset-top, 0px))
-             calc(5px + env(safe-area-inset-right, 0px))
+    inset: calc(66px + env(safe-area-inset-top, 0px)) 0 0 0;
+    padding: 0 calc(5px + env(safe-area-inset-right, 0px))
              calc(24px + env(safe-area-inset-bottom, 0px))
              calc(5px + env(safe-area-inset-left, 0px));
+  }
+
+  .plove-page-title {
+    display: block;
+  }
+
+  /* 撤回浮条上移一层：窄屏里身份角标同在列底，居中浮条会压到它 */
+  .plove-undo-toast {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -772,8 +1059,8 @@ html[data-theme="day"] .plv-spoiler.is-open {
 .plove-layout::-webkit-scrollbar,
 .plove-body-inner::-webkit-scrollbar,
 .cm-editor .cm-scroller::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 6px; /* 细轨贴右缘：留槽常驻后尽量少占文字（用户定档） */
+  height: 6px;
 }
 
 .plove-layout::-webkit-scrollbar-button,

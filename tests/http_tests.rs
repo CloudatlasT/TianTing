@@ -725,3 +725,134 @@ async fn plove_content_authorization_and_persistence() {
     assert_eq!(forbidden.status, 403);
 }
 
+#[tokio::test]
+async fn plove_delete_section_archives_and_restores() {
+    let harness = harness(100);
+
+    // 1. 匿名删：401
+    let anon_delete = send(&harness.router, Request::builder()
+        .method("DELETE")
+        .uri("/api/plove/section")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .body(Body::from(r##"{"id":"intro"}"##.to_string()))
+        .unwrap()).await;
+    assert_eq!(anon_delete.status, 401, "{:?}", anon_delete.body);
+
+    // 2. 管理员登录，建一栏再删它
+    let code = issue_code(&harness, "admin@qq.com").await;
+    let register = send(&harness.router, json_post(
+        "/api/auth/register",
+        "avum.cc",
+        "https://avum.cc",
+        &format!(
+            r#"{{"username":"苏迁安","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
+        ),
+    )).await;
+    assert_eq!(register.status, 201, "{:?}", register.body);
+    let token = cookie_token(&register, "__Host-avum_session").expect("admin session");
+    let admin_cookie = format!("__Host-avum_session={token}");
+
+    let create = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/content")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(
+            r##"{"title":"待删栏","content":" temporary"}"##.to_string(),
+        ))
+        .unwrap()).await;
+    assert_eq!(create.status, 200, "{:?}", create.body);
+    let doomed_id = create.json()["id"].as_str().expect("doomed id").to_string();
+
+    // 3. 非管理员删：403
+    let code = issue_code(&harness, "bob@qq.com").await;
+    let register = send(&harness.router, json_post(
+        "/api/auth/register",
+        "avum.cc",
+        "https://avum.cc",
+        &format!(
+            r#"{{"username":"bob","password":"password123","email":"bob@qq.com","code":"{code}"}}"#
+        ),
+    )).await;
+    assert_eq!(register.status, 201, "{:?}", register.body);
+    let bob_token = cookie_token(&register, "__Host-avum_session").expect("bob session");
+    let forbidden = send(&harness.router, Request::builder()
+        .method("DELETE")
+        .uri("/api/plove/section")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", format!("__Host-avum_session={bob_token}"))
+        .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
+        .unwrap()).await;
+    assert_eq!(forbidden.status, 403, "{:?}", forbidden.body);
+
+    // 4. 管理员删：200；再删一次（幂等）仍 200；库里不再有这一行
+    let delete = send(&harness.router, Request::builder()
+        .method("DELETE")
+        .uri("/api/plove/section")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
+        .unwrap()).await;
+    assert_eq!(delete.status, 200, "{:?}", delete.body);
+    assert_eq!(delete.json()["ok"], true);
+
+    let delete_again = send(&harness.router, Request::builder()
+        .method("DELETE")
+        .uri("/api/plove/section")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
+        .unwrap()).await;
+    assert_eq!(delete_again.status, 200, "{:?}", delete_again.body);
+
+    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["id"], "intro");
+
+    // 4.5 解档找回：原行原 id 回到指定位（插到最前），列表恢复两栏
+    let restore = send(&harness.router, Request::builder()
+        .method("POST")
+        .uri("/api/plove/section/restore")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(format!(
+            r##"{{"id":"{doomed_id}","position":0}}"##
+        )))
+        .unwrap()).await;
+    assert_eq!(restore.status, 200, "{:?}", restore.body);
+    assert_eq!(restore.json()["ok"], true);
+    assert_eq!(restore.json()["id"], doomed_id.as_str());
+
+    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0]["id"], doomed_id.as_str());
+    assert_eq!(sections[0]["title"], "待删栏");
+    assert_eq!(sections[1]["id"], "intro");
+
+    // 5. 缺 id 字段：400
+    let missing_id = send(&harness.router, Request::builder()
+        .method("DELETE")
+        .uri("/api/plove/section")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .body(Body::from(r##"{}"##.to_string()))
+        .unwrap()).await;
+    assert_eq!(missing_id.status, 400, "{:?}", missing_id.body);
+}
+

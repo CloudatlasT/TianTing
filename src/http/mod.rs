@@ -12,7 +12,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -385,6 +385,14 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/api/plove/reorder",
             post(handlers::plove_reorder_sections).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/plove/section",
+            delete(handlers::plove_delete_section).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/plove/section/restore",
+            post(handlers::plove_restore_section).fallback(method_not_allowed),
         )
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。

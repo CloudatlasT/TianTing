@@ -600,3 +600,105 @@ pub async fn plove_reorder_sections(
     }
 }
 
+/// 删除中枢台栏目（仅管理员苏迁安硬鉴权可删）：底层归档并非真删——
+/// 数据留底（archived=1），uuid 行各归各、同名栏互不覆盖；可走 restore 解档。
+/// id 不存在视作已删成（幂等，重复拽删不报错）
+pub async fn plove_delete_section(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let Some(site) = request.extensions().get::<crate::http::site::Site>().cloned() else {
+        return internal_error().into_response();
+    };
+    let Some(token) = cookie_value(&request, site.cookie) else {
+        return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+    };
+
+    let payload = match json_payload(request, &site.origin).await {
+        Ok(payload) => payload,
+        Err(error) => return error.into_response(),
+    };
+
+    let Some(section_id) = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string())
+    else {
+        return ApiError::new("缺少 id 字段", 400, "invalid_fields").into_response();
+    };
+
+    let store = state.store.clone();
+    let user = match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+        Ok(Ok(Some(user))) => user,
+        _ => return ApiError::new("用户状态无效", 401, "unauthenticated").into_response(),
+    };
+
+    // 硬鉴权：仅苏迁安可写
+    if user.username != crate::storage::ADMIN_USERNAME {
+        return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
+    }
+
+    let plove = state.plove.clone();
+    let delete_res = tokio::task::spawn_blocking(move || plove.archive_section(&section_id)).await;
+
+    match delete_res {
+        Ok(Ok(_)) => Json(serde_json::json!({ "ok": true })).into_response(),
+        _ => ApiError::new("删除失败，请稍后重试", 500, "save_error").into_response(),
+    }
+}
+
+/// 解档归档栏目（仅管理员）：按 id 解档并放回指定位，返回该栏身份。
+/// 撤回窗口内原行原样找回，不产生新 id
+pub async fn plove_restore_section(
+    State(state): State<crate::http::AppState>,
+    request: Request,
+) -> Response {
+    let Some(site) = request.extensions().get::<crate::http::site::Site>().cloned() else {
+        return internal_error().into_response();
+    };
+    let Some(token) = cookie_value(&request, site.cookie) else {
+        return ApiError::new("请先登录", 401, "unauthenticated").into_response();
+    };
+
+    let payload = match json_payload(request, &site.origin).await {
+        Ok(payload) => payload,
+        Err(error) => return error.into_response(),
+    };
+
+    let Some(section_id) = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string())
+    else {
+        return ApiError::new("缺少 id 字段", 400, "invalid_fields").into_response();
+    };
+    let position = payload.get("position").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+
+    let store = state.store.clone();
+    let user = match tokio::task::spawn_blocking(move || store.get_user(&token)).await {
+        Ok(Ok(Some(user))) => user,
+        _ => return ApiError::new("用户状态无效", 401, "unauthenticated").into_response(),
+    };
+
+    // 硬鉴权：仅苏迁安可写
+    if user.username != crate::storage::ADMIN_USERNAME {
+        return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
+    }
+
+    let plove = state.plove.clone();
+    let restore_id = section_id.clone();
+    let restore_res =
+        tokio::task::spawn_blocking(move || plove.restore_section(&restore_id, position)).await;
+
+    match restore_res {
+        Ok(Ok(true)) => {
+            Json(serde_json::json!({ "ok": true, "id": section_id })).into_response()
+        }
+        Ok(Ok(false)) => {
+            // 已不在档（从未归档或再次解档）：让客户端走新建兜底
+            Json(serde_json::json!({ "ok": false })).into_response()
+        }
+        _ => ApiError::new("找回失败，请稍后重试", 500, "save_error").into_response(),
+    }
+}
+
