@@ -34,7 +34,9 @@ html[data-theme="day"] {
   flex-direction: column; /* 栏目卡竖向堆叠：中栏"上下分多层" */
   align-items: center;
   gap: 12px;
-  padding: 24px 16px;
+  /* 右内距按留槽宽度收窄（16−10）：滚动条占的是内距不是内容，
+     内容宽度与无留槽时一致（内容右边距向右收，用户定档） */
+  padding: 24px 6px 24px 16px;
   overflow-y: auto;
   box-sizing: border-box;
   /* 触屏：只保竖向滚动——双击放大/横向捏合退场（html 层兜 manipulation，
@@ -96,12 +98,14 @@ html[data-theme="day"] {
    挂了 contain 会把滚轮链在那里吞掉（悬在正文上整页滚不动的病根），
    所以卡内正文只在戴了高度帽（真内滚）时才挂 */
 .plove-layout,
-.plove-body-inner.has-height-cap,
-.cm-editor .cm-scroller {
+.plove-body-inner.has-height-cap {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  scrollbar-gutter: stable; /* 高度帽/编辑器内滚现身时同样不许挤窄内容 */
+  scrollbar-gutter: stable; /* 高度帽内滚现身时同样不许挤窄内容 */
 }
+
+/* 编辑器滚筒不参加留槽：它自己从不滚动（滚动归卡内正文/布局列），
+   常驻留槽只会白白吃掉 10px 正文宽度，换行点比读视图提前（实测病根） */
 
 .plove-pane {
   position: relative; /* 拖拽时 z-index 抬升的定位锚 */
@@ -902,31 +906,43 @@ html[data-theme="day"] .plove-article-view ::selection {
 /* 标题行：字号与只读渲染器同档（14px 正文上 24/20/16）、行高按级别恒定——
    显隐切换绝不引起跳动。间距必须走 padding：.cm-line 的 margin 不进内核
    高度图，选区/光标图层按块高定位，margin 会造成矩形错位（底部残块根源之一） */
+/* 段距全走 padding（margin 不进内核高度图，选区/光标图层会错位）：
+   数值 = 读视图 .plove-h* 外距的折叠值（top=18/14/12，bottom=8/6/5），
+   两边块间距逐案对齐（像素差分定位的"进编辑间距变小"病根） */
 .cm-line.plv-heading-1 {
   font-size: 24px;
   font-weight: 700;
-  line-height: 1.5;
-  padding-top: 12px;
+  line-height: 1.4;
+  padding-top: 18px;
+  padding-bottom: 8px;
 }
 
 .cm-line.plv-heading-2 {
   font-size: 20px;
   font-weight: 700;
-  line-height: 1.55;
-  padding-top: 10px;
+  line-height: 1.4;
+  padding-top: 14px;
+  padding-bottom: 6px;
 }
 
 .cm-line.plv-heading-3 {
   font-size: 16px;
   font-weight: 600;
-  line-height: 1.6;
-  padding-top: 8px;
+  line-height: 1.4;
+  padding-top: 12px;
+  padding-bottom: 5px;
 }
 
 .cm-line.plv-heading-1:first-child,
 .cm-line.plv-heading-2:first-child,
 .cm-line.plv-heading-3:first-child {
   padding-top: 0;
+}
+
+/* 相邻标题在读视图外距折叠（取 max）：编辑器没有折叠，把前者的
+   padding-bottom 收回，总距 = 后者 padding-top（各对里它恒是较大值） */
+.cm-line[class*="plv-heading"]:has(+ .cm-line[class*="plv-heading"]) {
+  padding-bottom: 0;
 }
 
 /* 围栏代码块行底纹（等宽） */
@@ -958,13 +974,17 @@ html[data-theme="day"] .cm-line.plv-fence {
 
 .plv-italic { font-style: italic; }
 
+/* 行内码芯片与读视图 .plove-code 同参同距：定值字号（0.92em 在标题里
+   会放大到 18px+，粗糙感来源）、同内距、同行中对齐、左右 2px 隔离 */
 .plv-code {
   font-family: Consolas, Monaco, "Courier New", monospace;
-  font-size: 0.92em;
-  padding: 2px 5px;
+  font-size: 12.5px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--plove-pane-border);
+  vertical-align: middle;
+  margin: 0 2px;
 }
 
 html[data-theme="day"] .plv-code {
@@ -973,12 +993,12 @@ html[data-theme="day"] .plv-code {
 
 .plv-strike { text-decoration: line-through; }
 
-/* 剧透黑块：光标在外遮罩，在内就地展开可编辑 */
+/* 剧透黑块：光标在外遮罩，在内就地展开可编辑（内距与读视图 .plove-spoiler 同规） */
 .plv-spoiler {
   background: rgba(255, 255, 255, 0.22);
   color: transparent;
   border-radius: 4px;
-  padding: 1px 5px;
+  padding: 1px 6px;
   cursor: pointer;
   transition: background-color 0.25s ease, color 0.25s ease;
 }
@@ -1002,10 +1022,11 @@ html[data-theme="day"] .plv-spoiler.is-open {
 @media (max-width: 910px) {
   .plove-layout {
     /* 顶距保持与横屏一致的 24px；
-       右侧间距考虑滚动条与月亮视觉重心，精确校准为 80px；
+       右侧 70px + 留槽 10px = 80px：考虑滚动条与月亮视觉重心，
+       内容右缘与横屏同位（留槽吃内距不吃内容）；
        左侧同步保持绝对对称的 80px */
     padding: calc(24px + env(safe-area-inset-top, 0px))
-             calc(80px + env(safe-area-inset-right, 0px))
+             calc(70px + env(safe-area-inset-right, 0px))
              calc(24px + env(safe-area-inset-bottom, 0px))
              calc(80px + env(safe-area-inset-left, 0px));
   }
@@ -1059,8 +1080,8 @@ html[data-theme="day"] .plv-spoiler.is-open {
 .plove-layout::-webkit-scrollbar,
 .plove-body-inner::-webkit-scrollbar,
 .cm-editor .cm-scroller::-webkit-scrollbar {
-  width: 6px; /* 细轨贴右缘：留槽常驻后尽量少占文字（用户定档） */
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 
 .plove-layout::-webkit-scrollbar-button,
