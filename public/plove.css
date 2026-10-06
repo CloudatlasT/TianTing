@@ -46,9 +46,9 @@ html[data-theme="day"] {
      （"进入编辑模式变窄"的病根）。留槽后宽度前后恒定，未溢出时只是条
      透明空槽，视觉无感；手机是覆盖式滚动条，此规则本就无感 */
   scrollbar-gutter: stable;
-  /* 选字只发生在正文/输入框里：卡外背景与卡头拖不出选区，
-     也就不会触发浏览器（如 Edge）的选中文本快捷按钮 */
-  user-select: none;
+  /* 这里不能挂 user-select:none——Chrome 对 none 祖先下的用户选区不进
+     getSelection()（肉眼有选区、rangeCount=0），枯笔选区层会读空。
+     禁选需求收窄到具体部件：栏头/添加框/页标题/身份角标各自 none */
   /* 登录卡片同款缓动曲线，放缓至 0.75s；inset 一起过渡：竖屏滚动区顶边
      （标题带下沿）与横屏全屏之间切换不跳变 */
   transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1),
@@ -300,28 +300,25 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   display: grid;
   grid-template-rows: 0fr auto; /* 第二行是正文底缘的尺寸手柄（收起时隐藏归零） */
   border-top: 1px solid transparent;
-  /* 收拢用缓入曲线：文字已在前 0.22s 淡出，盒子mostly空着再收——
-     裁切线不穿过文字（渐隐渐显，不做挤框形变） */
+  /* 两个方向同一条缓出曲线：起手立刻跟手、收尾轻放——收拢不再先僵半拍
+     再猛地抽合。文字 0.22s 淡出与收拢同步进行，正文带着透明度退场，
+     裁切线扫过时读作"化掉"而不是"切断" */
   transition:
-    grid-template-rows 0.45s cubic-bezier(0.7, 0, 0.84, 0),
+    grid-template-rows 0.5s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.5s ease;
 }
 
 .plove-pane[data-expanded="true"] .plove-body {
   grid-template-rows: 1fr auto;
   border-top-color: var(--plove-pane-border);
-  /* 展开用缓出曲线：先开门让位，文字随后现身 */
-  transition:
-    grid-template-rows 0.5s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.5s ease;
 }
 
 .plove-body-inner {
   min-height: 0;
   overflow: hidden;
   opacity: 0;
-  /* 收起：文字快速淡出（0.22s 内消失，之后盒子空着收拢，看不见裁切）；
-     visibility 延迟到淡出完毕再隐 */
+  /* 收起：文字 0.22s 淡出与盒子收拢同步跑完（盒子前 220ms 已收掉九成，
+     文字正好在裁切最密的窗口里退场）；visibility 延迟到淡出毕再隐 */
   visibility: hidden;
   transition:
     opacity 0.22s ease,
@@ -331,9 +328,11 @@ html[data-theme="day"] .plove-edit-btn.is-active {
 .plove-pane[data-expanded="true"] .plove-body-inner {
   opacity: 1;
   visibility: visible;
-  /* 展开：等盒子先把位让出来（0.3s），文字再渐显——不看着文字被底缘裁 */
+  /* 展开：文字零延迟速显——内容第一时间可读，不等盒子开门。前期那一瞬
+     的底缘裁切被高速开门压到几乎不可见（缓出曲线百毫秒内开到七成），
+     0.1s 的淡入只是抹掉硬蹦的生硬感，肉眼读作"立即出现" */
   transition:
-    opacity 0.3s ease 0.3s,
+    opacity 0.1s ease,
     visibility 0s;
 }
 
@@ -671,6 +670,7 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
   max-height: 0;
   margin-top: -12px;
   box-sizing: border-box;
+  user-select: none; /* 布局层禁选收窄后这里补上：虚线框拖不出选区 */
   padding: 0 14px;
   border: 1px dashed transparent;
   border-radius: 12px;
@@ -736,6 +736,7 @@ html[data-theme="day"] .plove-add-pane:hover {
   display: flex;
   align-items: center;
   gap: 6px;
+  user-select: none; /* 布局层禁选收窄后这里补上：角标拖不出选区 */
   color: var(--plove-text-muted);
   font-size: 12px;
   letter-spacing: 0.2em;
@@ -869,6 +870,10 @@ html[data-theme="day"] .plove-undo-btn:hover {
   padding: 16px 20px 12px;
   caret-color: var(--plove-text) !important;
   user-select: text; /* 布局层禁选会继承进来，编辑器正文必须还原 */
+  /* 必须显式补上：内核的运行时注入主题被 CSP 拦截，缺了它 content 是
+     white-space:normal——Chromium 会把用户敲的每个空格自动替换成 U+00A0
+     不换行空格（防折叠），## 后面跟一个标题就哑了，且肉眼无从分辨 */
+  white-space: pre-wrap;
 }
 
 .cm-line {

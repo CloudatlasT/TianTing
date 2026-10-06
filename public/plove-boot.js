@@ -2,6 +2,9 @@
 // 接管消散——这里补上。星野由布景脚本在 DOMContentLoaded 挂好，window load 后
 // 再驻留 900ms（与登录页开演节奏一致）即消散。diagnostic=static 时不演也不散
 // （与 loading-overlay 的跳过条件对齐，避免在静态对照模式自己开一场）
+// 版本号日志：F12 控制台核对这行，确认浏览器跑的不是旧缓存的会话
+console.info('[plove] 资产版本 20261006s（boot + 编辑器内核同版）');
+
 (() => {
   if (new URLSearchParams(location.search).get('diagnostic') === 'static') return;
   const boot = () => {
@@ -79,7 +82,9 @@
     // 空内容不落占位行：进编辑模式占位消失会带来整高跳变，且"暂无内容"
     // 本身多余（空就是空）；:empty 让读视图直接收拢
     if (!rawText) return '';
-    const lines = rawText.split('\n');
+    // 伪空格先行矫正（与编辑器同规）：U+00A0 一类在 markdown 里不算空白，
+    // 跟在 ## 后面整行标题就哑掉，肉眼却与普通空格无异；读视图按普通空格解读
+    const lines = rawText.replace(/[\u00A0\u2000-\u200A\u202F\u205F]/g, ' ').split('\n');
     const result = [];
     let paraLines = [];
 
@@ -127,7 +132,11 @@
         continue;
       }
 
-      paraLines.push(parseInline(escapeHtml(line)));
+      // 行首缩进落成 &nbsp;：HTML 默认折叠行首空白，Tab 缩进一到读视图就被
+      // 吃光；逐个空格兑换成不折叠空格，推进量所见即所得
+      paraLines.push(
+        parseInline(escapeHtml(line).replace(/^ +/, (m) => '&nbsp;'.repeat(m.length)))
+      );
     }
     flushParagraph();
 
@@ -842,7 +851,7 @@
       try {
         if (on) {
           if (!editorModule) {
-            editorModule = await import('/assets/plove-live-preview.js');
+            editorModule = await import('/assets/plove-live-preview.js?v=20261006s');
           }
           section.isEditing = true;
           section.els.pane.classList.add('is-editing');
@@ -1077,7 +1086,7 @@
       if (!canEdit) return;
       try {
         if (!editorModule) {
-          editorModule = await import('/assets/plove-live-preview.js');
+          editorModule = await import('/assets/plove-live-preview.js?v=20261006s');
         }
       } catch (err) {
         console.error('动态加载即时预览内核失败:', err);
@@ -1142,7 +1151,7 @@
       layout.append(addPane);
       // 预温编辑内核（模块缓存共享，activateEditors 拿到的是同一份）：
       // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载
-      import('/assets/plove-live-preview.js')
+      import('/assets/plove-live-preview.js?v=20261006s')
         .then((mod) => { editorModule = mod; })
         .catch(() => {});
     }

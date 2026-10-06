@@ -1,5 +1,6 @@
 // plove-live-preview.js — plove 编辑器的即时渲染内核（Obsidian 式 Live Preview）
 // 依赖：/assets/vendor/cm-core.js（手搓单文件 CM6 内核）
+console.info('[plove] 编辑器内核已加载 20261006s');
 //
 // 设计基准：
 // · 一切语法标记（#、**、*、`、~~、>、```、||）用 Decoration.replace 空替换隐藏，
@@ -48,6 +49,28 @@ const INLINE_STYLE = {
 // 这些节点的语法标记由哪些子节点承载
 const MARK_NODE = new Set(['EmphasisMark', 'CodeMark', 'StrikethroughMark']);
 
+// —— 伪空格矫正 ——
+// U+00A0 不换行空格及其近亲（U+2000–200A / U+202F / U+205F，多由网页复制、
+// 输入法带入）在 markdown 里不算空白：落在 ## 之后整行标题就哑了，而它们
+// 与普通空格肉眼毫无区别，用户只会觉得"语法明明是对的"。见到就换回
+// 普通空格。注意 U+3000 不在列——那是 Tab 缩进的有意档位，中文段首缩进靠它
+const IMPOSTER_SPACE_RE = /[\u00A0\u2000-\u200A\u202F\u205F]/g;
+
+// —— 全量解析缓存 ——
+// 内核语法树是懒解析：编辑事务只带 20ms 同步预算，超了先拿旧树映射变更凑合、
+// 真解析转后台（完成后补一个纯效果事务）。装饰若读那棵树，就会出现
+// "往前打字渲染正常、往回删到正确语法也不恢复"的前后不对称。
+// 干脆每次文档变更自己全量解析一遍（几 KB 正文毫秒级），两个插件共享
+// 同一棵树：装饰永远落在真实结构上，不依赖后台解析何时到达。
+// 以 Text 对象身份做键——每次编辑 doc 都是新对象，天然失效
+let freshTreeCache = { doc: null, tree: null };
+const freshTree = (state) => {
+  if (freshTreeCache.doc === state.doc) return freshTreeCache.tree;
+  const tree = markdownLanguage.parser.parse(state.doc.toString());
+  freshTreeCache = { doc: state.doc, tree };
+  return tree;
+};
+
 /**
  * 内核插件 1：语法树驱动的即时渲染。
  * 遍历语法树先收集，再按序构建三套装饰：
@@ -61,7 +84,12 @@ const tokenPlugin = ViewPlugin.fromClass(class {
   }
 
   update(update) {
-    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusSet) {
+    // 语法树对象变了也必须重建：编辑事务只带 20ms 同步解析预算，超了先拿
+    // 旧树映射变更凑合、真解析转后台；后台完成后内核派发的是纯效果事务
+    // （无 docChanged/selectionSet），这里不接住它，装饰就永远停在陈旧树上
+    // ——症状即"语法明明删回正确了，渲染也不恢复"
+    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusSet
+      || syntaxTree(update.startState) !== syntaxTree(update.state)) {
       this.build(update.view);
     }
   }
@@ -98,7 +126,7 @@ const tokenPlugin = ViewPlugin.fromClass(class {
       }
     };
 
-    syntaxTree(state).iterate({
+    freshTree(state).iterate({
       from: view.viewport.from,
       to: view.viewport.to,
       enter(node) {
@@ -207,7 +235,9 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
   }
 
   update(update) {
-    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusSet) {
+    // 与 tokenPlugin 同款守卫：后台解析完成派发的纯效果事务也要接住
+    if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusSet
+      || syntaxTree(update.startState) !== syntaxTree(update.state)) {
       this.build(update.view);
     }
   }
@@ -223,7 +253,7 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
     // 否则指针扫过 || 时同样在符号与正文交界处来回翻转
     const touches = (from, to) =>
       state.selection.ranges.some((r) => r.to >= from && r.from <= to);
-    const tree = syntaxTree(state);
+    const tree = freshTree(state);
     const regex = /\|\|([^|\n]+?)\|\|/g;
 
     const firstLine = state.doc.lineAt(view.viewport.from).number;
@@ -279,16 +309,86 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
  * @param {Function} options.onChange 内容改变时的回调 (newContent: string) => void
  * @returns {EditorView}
  */
+
+// —— Tab 缩进：全角空格制 ——
+// 缩进档位用全角空格而非半角：markdown 里行首半角空格攒满 4 个（Tab 两下）
+// 整行会被解析成缩进代码块，粗体/斜体/行内码装饰全灭；全角空格不是 markdown
+// 空白字符，攒多少都不触发，中文段首缩进的排版惯例本来就是"空两格"。
+// 读视图同样不受影响：U+3000 非 ASCII 空白，HTML 不折叠，原样落地
+const INDENT_UNIT = '　　';
+
+// 选中区覆盖到的行（去重，单光标即光标所在行）
+const selectedLines = (state) => {
+  const lines = [];
+  const seen = new Set();
+  for (const range of state.selection.ranges) {
+    const from = state.doc.lineAt(range.from).number;
+    const to = state.doc.lineAt(range.to).number;
+    for (let n = from; n <= to; n++) {
+      if (!seen.has(n)) { seen.add(n); lines.push(state.doc.line(n)); }
+    }
+  }
+  return lines;
+};
+
+const indentSelection = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  const multi = state.selection.ranges.some((r) =>
+    state.doc.lineAt(r.from).number !== state.doc.lineAt(r.to).number);
+  const changes = [];
+  for (const line of selectedLines(state)) {
+    if (multi && !line.text) continue; // 多行框选时空行不塞缩进
+    changes.push({ from: line.from, insert: INDENT_UNIT });
+  }
+  if (!changes.length) return false;
+  dispatch(state.update({ changes }, { userEvent: 'input.indent' }));
+  return true;
+};
+
+const outdentSelection = ({ state, dispatch }) => {
+  if (state.readOnly) return false;
+  const changes = [];
+  for (const line of selectedLines(state)) {
+    // 一档 = 两全角；之前用半角空格攒下的旧档按 ≤4 半角退
+    const m = /^(　{1,2}| {1,4})/.exec(line.text);
+    if (m) changes.push({ from: line.from, to: line.from + m[0].length });
+  }
+  if (changes.length) dispatch(state.update({ changes }, { userEvent: 'delete.dedent' }));
+  // 没得退也吞键：Shift+Tab 不该把焦点甩出编辑器
+  return true;
+};
+
 export function createPloveEditor({ parent, initialContent, onChange }) {
   const state = EditorState.create({
-    doc: initialContent,
+    // 载入即矫正：存量内容里的伪空格不再让标题哑掉（首次编辑保存时顺带洗净入库）
+    doc: (initialContent || '').replace(IMPOSTER_SPACE_RE, ' '),
     extensions: [
       markdown({ base: markdownLanguage }),
       history(),
+      // 粘贴层拦截：伪空格在进文档之前就地洗掉。放在事件层而不是事务矫正器，
+      // 是因为本内核的 transactionFilter 数组规格按事务前旧文档坐标解析，
+      // 追加矫正事务会错位
+      EditorView.domEventHandlers({
+        paste: (event, view) => {
+          const text = event.clipboardData?.getData('text/plain');
+          if (!text) return false;
+          const clean = text.replace(IMPOSTER_SPACE_RE, ' ');
+          if (clean === text) return false; // 干净内容走默认粘贴路径
+          event.preventDefault();
+          view.dispatch(view.state.replaceSelection(clean), { userEvent: 'input.paste' });
+          return true;
+        }
+      }),
       // 不挂 drawSelection——其自绘选区图层在本内核下矩形错位（底部残块根源），
       // 选区交给浏览器原生绘制，永远贴在文字上
       EditorView.lineWrapping,
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      keymap.of([
+        // Tab/Shift-Tab = 选中行（无选区即光标行）段首缩进/反缩进——代码编辑器
+        // 习惯。不绑的话 Tab 落回浏览器默认：焦点跳出编辑器去轮转页面按钮
+        { key: 'Tab', run: indentSelection, shift: outdentSelection },
+        ...defaultKeymap,
+        ...historyKeymap
+      ]),
       tokenPlugin,
       spoilerPlugin,
       EditorView.updateListener.of((update) => {
