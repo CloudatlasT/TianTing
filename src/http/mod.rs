@@ -2,6 +2,7 @@ pub mod assets;
 pub mod errors;
 pub mod extract;
 pub mod handlers;
+pub mod picgo;
 pub mod site;
 
 use crate::limiter::AuthRateLimiter;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tower_http::catch_panic::CatchPanicLayer;
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net; connect-src 'self' https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net https://origin.picgo.net; connect-src 'self' https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -30,6 +31,9 @@ pub struct AppState {
     pub username_limiter: Arc<AuthRateLimiter>,
     pub card_limiter: Arc<AuthRateLimiter>,
     pub mailer: Arc<dyn Mailer>,
+    /// 图床转传配置；None（未配置 picgo.json）时上传端点 503，其余功能不受影响。
+    /// 测试里直接给字段赋值注入本地 mock。
+    pub picgo: Option<Arc<picgo::PicgoConfig>>,
     pub password_slots: Arc<Semaphore>,
     pub mail_slots: Arc<Semaphore>,
     pub public_host: String,
@@ -58,6 +62,7 @@ impl AppState {
             // 签到是写接口（发奖励），独立小预算防连点/脚本：10 次/分/IP。
             card_limiter: Arc::new(AuthRateLimiter::new(10, 60.0)),
             mailer,
+            picgo: None,
             password_slots: Arc::new(Semaphore::new(2)),
             mail_slots: Arc::new(Semaphore::new(2)),
             public_host: public_host.to_lowercase(),
@@ -393,6 +398,18 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/api/plove/section/restore",
             post(handlers::plove_restore_section).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/plove/img",
+            post(handlers::plove_upload_image).fallback(method_not_allowed),
+        )
+        .route(
+            "/i/{name}",
+            get(handlers::plove_image_redirect).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/plove/img/meta/{name}",
+            get(handlers::plove_image_meta).fallback(method_not_allowed),
         )
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。

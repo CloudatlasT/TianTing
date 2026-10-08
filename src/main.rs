@@ -110,6 +110,16 @@ async fn main() {
         "avum.cc",
         public_dir,
     );
+    // 图床转传配置：未配置时图片上传端点返回 503，其余功能照常
+    let mut state = state;
+    state.picgo = tianting::http::picgo::load_config().map(Arc::new);
+    match &state.picgo {
+        Some(_) => tracing::info!(config = %tianting::http::picgo::config_path().display(), "图床配置已加载"),
+        None => tracing::warn!(
+            config = %tianting::http::picgo::config_path().display(),
+            "图床配置未找到，图片上传接口将返回 503"
+        ),
+    }
     // 每日结算任务：北京时间 0 点跑市场日更新 + 全员计息（原身 Koishi 的
     // 0 点 setTimeout 任务语义）；启动时先补跑错过的天（桌面部署会关机）。
     {

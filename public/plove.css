@@ -32,6 +32,9 @@ html[data-theme="day"] {
   z-index: 1; /* 星野(-1)之上，日夜切换钮(2)之下 */
   display: flex;
   flex-direction: column; /* 栏目卡竖向堆叠：中栏"上下分多层" */
+  /* 浏览器滚动锚定退场：进出编辑模式高度剧变时它会"好心"补偿把视口甩飞，
+     栏头锚定由 boot.js 自己做——两个机制打架只会都输 */
+  overflow-anchor: none;
   align-items: center;
   gap: 12px;
   /* 右内距按留槽宽度收窄（16−10）：滚动条占的是内距不是内容，
@@ -440,6 +443,9 @@ html[data-theme="day"] .plove-edit-btn.is-active {
   position: absolute;
   left: 0;
   color: var(--plove-text-muted);
+  /* 装饰点不进选区：选中列表文字时点的选区底会跟文字选区底叠在一起，
+     出双影；aria-hidden 的装饰也不该被复制进剪贴板 */
+  user-select: none;
 }
 
 /* 空行不靠段距假装：渲染器把每个空行（含仅空格的行）落成 .plove-blank
@@ -478,7 +484,12 @@ html[data-theme="day"] .plove-code {
 /* Discord 风格剧透黑块 (Spoiler) */
 .plove-spoiler {
   display: inline-block;
-  vertical-align: baseline;
+  /* 贴字紧凑块：块内行高收紧（不再继承 1.8），块高≈1.25em+内距，小于行盒——
+     剧透行不再被撑高，读视图/编辑器行距从此严格一致（"行距会变"的根源）；
+     vertical-align: middle 与行内码芯片同参：不再顺着基线下的降部空间下坠
+     （中文没有降部，旧版块底多出一截，且灰底把 1.8 行高的空带全吃进块里） */
+  vertical-align: middle;
+  line-height: 1.25;
   padding: 1px 6px;
   border-radius: 4px;
   cursor: pointer;
@@ -548,6 +559,8 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
 .plove-subtitle-input {
   display: none;
   field-sizing: content; /* 输入框随内容自然伸缩——编辑态与展示态渲染一致 */
+  flex: none; /* 禁 flex 收缩：真放不下时和读视图的 span 一样外溢，不裁字
+                 （宽度兜底在 JS：镜像 span 量宽写 style.width，见 boot） */
   background: transparent;
   border: 0;
   outline: none;
@@ -572,6 +585,9 @@ html[data-theme="day"] .plove-spoiler[data-revealed="true"] {
   font-size: 12px;
   color: var(--plove-text-muted);
   line-height: 1.2;
+  /* 框体比文字宽 6px（fitHeaderInput 的安全余量），文字必须居中——否则
+     余量全堆在右侧，居中的框把文字整体拽左 3px，进出编辑模式就挪一下 */
+  text-align: center;
 }
 
 .plove-title-input::placeholder,
@@ -835,7 +851,8 @@ html[data-theme="day"] .plove-undo-btn:hover {
 
 /* ============ CM6 即时渲染编辑器（v2，plv- 前缀） ============ */
 /* 挂载位与只读视图的显隐全走类切换（CSP 禁内联 style） */
-.plove-editor-mount { display: none; }
+/* position:relative：上传浮条的定位锚（编辑器容器） */
+.plove-editor-mount { display: none; position: relative; }
 .plove-editor-mount.is-active { display: block; }
 .plove-article-view.is-hidden { display: none; }
 
@@ -1000,6 +1017,11 @@ html[data-theme="day"] .plv-code {
 
 /* 剧透黑块：光标在外遮罩，在内就地展开可编辑（内距与读视图 .plove-spoiler 同规） */
 .plv-spoiler {
+  /* 与读视图 .plove-spoiler 同规的贴字紧凑块：inline-block + 块内行高 1.25
+     + vertical-align: middle——两侧盒模型一致，行盒都不被撑（详见读视图侧注释） */
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1.25;
   background: rgba(255, 255, 255, 0.22);
   color: transparent;
   border-radius: 4px;
@@ -1132,4 +1154,202 @@ html[data-theme="day"] .plove-body-inner::-webkit-scrollbar-thumb:hover,
 html[data-theme="day"] .cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
   background: rgba(28, 28, 30, 0.38);
   background-clip: padding-box;
+}
+
+/* ===================== 图片域：徽章 / 块图 / 上传浮条 ===================== */
+
+/* 行内徽章：双环链（曲别针形）线性 SVG 图标（用户选型 2026-10-07）——
+   矢量描边任何字号都锐利，stroke=currentColor 跟随主题文字色；
+   复制由编辑器 copy 拦截兑换成 U+FFFC，视觉与复制两层分离 */
+.plv-img-badge {
+  display: inline-flex;
+  width: 1.1em;
+  height: 1.1em;
+  vertical-align: -0.16em;
+  margin: 0 0.12em;
+  color: var(--plove-text-muted);
+  cursor: default;
+}
+.plv-img-badge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0.85;
+}
+
+/* 块图：等尺寸占位的地基——宽高比来自图片元数据（入库一次，渲染只查库），
+   图来没来容器尺寸纹丝不动，页面绝不跳 */
+.plv-img-block {
+  position: relative;
+  max-width: 100%;
+  margin: 6px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(127, 127, 127, 0.14);
+  /* 宽高比可过渡：元数据落地时占位从 16/9 平滑长成真实比例（高度动画跟随）；
+     filter 过渡服务剧透盖的模糊揭晓 */
+  transition: aspect-ratio 0.3s ease, filter 0.35s ease;
+}
+.plv-img-block.is-unknown {
+  aspect-ratio: 16 / 9;
+  max-height: 220px;
+}
+.plv-img-block::before {
+  /* 加载中骨架：斜向流光扫过。淡出走透明度（display:none 会掐断过渡），
+     图片淡入与骨架淡出交叉进行，加载完成不再是"闪变" */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 30%,
+    rgba(127, 127, 127, 0.12) 45%,
+    rgba(127, 127, 127, 0.2) 50%,
+    rgba(127, 127, 127, 0.12) 55%,
+    transparent 70%
+  );
+  background-size: 240% 100%;
+  animation: plv-img-shimmer 1.4s ease-in-out infinite;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+@keyframes plv-img-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+.plv-img-block.is-loaded::before,
+.plv-img-block.is-broken::before {
+  opacity: 0;
+  animation: none; /* 停掉流光：透明后不再空转烧 GPU */
+}
+.plv-img-block img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.plv-img-block.is-loaded img {
+  opacity: 1;
+}
+/* 失败/源图失效：原地原尺寸（aspect-ratio 保留），虚线框 + 提示文字 */
+.plv-img-block.is-broken {
+  border: 1.5px dashed rgba(127, 127, 127, 0.4);
+  min-height: 88px;
+}
+.plv-img-block.is-broken::after {
+  content: "源图失效：" attr(data-img);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: var(--plove-text-muted);
+  padding: 8px;
+  text-align: center;
+  word-break: break-all;
+}
+
+/* 上传中占位框：等尺寸容器 + 中央文案；shimmer 骨架动画沿用 .plv-img-block::before */
+.plv-img-uploading-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: var(--plove-text-muted);
+  padding: 8px;
+}
+
+/* 占位保底：元数据未到手的块图也立得住（不再 0 高隐形）——
+   图来没来、库里有没有，占位框永远是可见的一块地皮 */
+.plv-img-block:not(.is-loaded):not(.is-broken) {
+  min-height: 96px;
+}
+
+/* ===================== 图片域二期：光标落点 / 剧透盖 / 动画丝滑化 ===================== */
+
+/* 编辑器块图的入场：标记落笔（上传完成/粘贴）时轻浮起，不是凭空一闪。
+   只限编辑器——读视图每次进出编辑都整体重排，入场动画会反复重播烦人 */
+@keyframes plv-img-enter {
+  from { opacity: 0; transform: translateY(6px); }
+}
+.plove-editor-mount .plv-img-block {
+  animation: plv-img-enter 0.35s ease;
+}
+
+/* 剧透盖（编辑器 .plv-img-cover / 读视图 .plove-img-cover 同参）：
+   本体模糊+盖色，点击揭晓——模糊渐散是"丝滑"的主秀 */
+.plv-img-cover,
+.plove-img-cover {
+  position: relative;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.plv-img-cover::before,
+.plove-img-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: opacity 0.25s ease;
+}
+html[data-theme="day"] .plv-img-cover::before,
+html[data-theme="day"] .plove-img-cover::before {
+  background: rgba(28, 28, 30, 0.28);
+}
+.plv-img-cover:not([data-revealed="true"]) .plv-img-block,
+.plove-img-cover:not([data-revealed="true"]) .plv-img-block {
+  filter: blur(14px) saturate(0.8);
+}
+.plv-img-cover[data-revealed="true"]::before,
+.plove-img-cover[data-revealed="true"]::before {
+  opacity: 0;
+}
+.plv-img-cover[data-revealed="true"],
+.plove-img-cover[data-revealed="true"] .plv-img-block {
+  cursor: default;
+}
+/* 被剧透包住的行内徽章：迷你盖（编辑器侧；读视图由文字剧透的 span
+   天然包住徽章，无需另做） */
+.plv-img-badge-cover {
+  display: inline-flex;
+  position: relative;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.plv-img-badge-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: opacity 0.25s ease;
+}
+html[data-theme="day"] .plv-img-badge-cover::before {
+  background: rgba(28, 28, 30, 0.28);
+}
+.plv-img-badge-cover[data-revealed="true"]::before {
+  opacity: 0;
+}
+.plv-img-badge-cover[data-revealed="true"] {
+  cursor: default;
+}
+
+/* 保留试验代码 ⟦img:x⟧：块图位只改"高度一行"，其余外观完全按正常块图
+   （实底、圆角、边框全不覆盖）。x 是字面保留名，库里永远没有它，所以
+   不查元数据、不装图。行高 1.8em 与正文同高（.plove-p / .cm-line 均 1.8）；
+   height 压过 is-unknown 的 16/9 与 min-height:96px 保底 */
+/* 示例框天生带 is-loaded（见 JS）：流光因此停止、min-height:96px 保底
+   那条 :not(.is-loaded) 规则也自动不匹配——一行高不再靠提特异度硬压 */
+.plv-img-block.is-sample {
+  height: 1.8em;
+  min-height: 1.8em;
+  max-height: 1.8em;
+  aspect-ratio: auto;
 }
