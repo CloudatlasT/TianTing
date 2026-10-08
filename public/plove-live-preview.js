@@ -1,6 +1,6 @@
 // plove-live-preview.js — plove 编辑器的即时渲染内核（Obsidian 式 Live Preview）
 // 依赖：/assets/vendor/cm-core.js（手搓单文件 CM6 内核）
-console.info('[plove] 编辑器内核已加载 20261010a');
+console.info('[plove] 编辑器内核已加载 20261010e');
 //
 // 设计基准：
 // · 一切语法标记（#、**、*、`、~~、>、```、||）用 Decoration.replace 空替换隐藏，
@@ -656,6 +656,9 @@ const uploadPlaceholderField = StateField.define({
         Decoration.widget({
           widget: new UploadPlaceholderWidget(pending.name, pending.width, pending.height),
           block: true,
+          // side 必须压过该行已有块图（它们按 index+1 递增）：默认 0 会让
+          // 新图的占位排到老图前面——"在已有徽章后粘贴，占位却出现在前面"
+          side: 999,
         }),
       );
       return builder.finish();
@@ -715,11 +718,10 @@ const uploadPloveImage = async (view, file, posHint) => {
     const landedEmpty = !landedLine.text.trim();
     const insertPos = landedLine.to;
     const marker = `⟦img:${data.name}⟧`;
-    // 空行落独立行标记（单身语义：不放光标、不遮盖），有字的行落行内徽章。
-    // 独立行分支不带换行：块图渲染在标记原位，多一个 \n 就是图片下方多出
-    // 一行空白（"粘贴后图片下面多一格"的真身）。行尾换行由文档载入时的
-    // 收尾换行统一兜底（行内引用的块图才需要"下一行"落点）
-    const insert = landedEmpty ? marker : ` ${marker} `;
+    // 两侧一律不加空格：pre-wrap 下标记前后的空格是真空格（显形占位，且
+    // 想删标记得按两次删除）。独立行分支也不带换行——块图渲染在标记原位，
+    // 多一个 \n 就是图片下方多一行空白。行尾换行由文档载入时统一兜底
+    const insert = marker;
     view.dispatch({
       changes: { from: insertPos, insert },
       selection: { anchor: insertPos + insert.length },
@@ -820,11 +822,11 @@ const collapseImgLineNeighbor = (view, dir) => {
   // 合并时若原样带上就会多出一个空格（"文字  ⟦img:x⟧" 两个空格的现场）
   const marker = target.text.trim();
   if (dir > 0) {
-    // 图片行并进上一行末尾：整条图片行换成"空格 + 干净标记"——上一行文字
-    // 接上来，独立行降级成行内引用（块图回落成徽章）
+    // 图片行并进上一行末尾：整条图片行换成干净标记（不加空格——pre-wrap
+    // 下空格显形且让删除多按一次）。独立行降级成行内引用（块图回落成徽章）
     const from = line.to;   // 上一行行尾 = 换行符前
     const to = target.to;   // 图片行行尾（整行覆盖，旧标记一并吃掉）
-    const insert = ` ${marker}`;
+    const insert = marker;
     const caret = from + insert.length;
     view.dispatch({
       changes: { from, to, insert },
@@ -835,8 +837,8 @@ const collapseImgLineNeighbor = (view, dir) => {
     // 下一行行首 Backspace：同上，标记并到下一行行首（视觉上图片往下归位）
     const from = target.from;  // 图片行行首（整行覆盖）
     const to = line.from;      // 下一行行首 = 换行符后
-    const insert = `${marker} `;
-    const caret = from + insert.length - 1;
+    const insert = marker;
+    const caret = from + insert.length;
     view.dispatch({
       changes: { from, to, insert },
       selection: { anchor: caret, head: caret },

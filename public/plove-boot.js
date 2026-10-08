@@ -3,7 +3,7 @@
 // 再驻留 900ms（与登录页开演节奏一致）即消散。diagnostic=static 时不演也不散
 // （与 loading-overlay 的跳过条件对齐，避免在静态对照模式自己开一场）
 // 版本号日志：F12 控制台核对这行，确认浏览器跑的不是旧缓存的会话
-console.info('[plove] 资产版本 20261010a（boot + 编辑器内核同版）');
+console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）');
 
 (() => {
   if (new URLSearchParams(location.search).get('diagnostic') === 'static') return;
@@ -1091,7 +1091,7 @@ console.info('[plove] 资产版本 20261010a（boot + 编辑器内核同版）')
       try {
         if (on) {
           if (!editorModule) {
-            editorModule = await import('/assets/plove-live-preview.js?v=20261010a');
+            editorModule = await import('/assets/plove-live-preview.js?v=20261010e');
           }
           section.isEditing = true;
           section.els.pane.classList.add('is-editing');
@@ -1378,7 +1378,7 @@ console.info('[plove] 资产版本 20261010a（boot + 编辑器内核同版）')
       if (!canEdit) return;
       try {
         if (!editorModule) {
-          editorModule = await import('/assets/plove-live-preview.js?v=20261010a');
+          editorModule = await import('/assets/plove-live-preview.js?v=20261010e');
         }
       } catch (err) {
         console.error('动态加载即时预览内核失败:', err);
@@ -1443,7 +1443,7 @@ console.info('[plove] 资产版本 20261010a（boot + 编辑器内核同版）')
       layout.append(addPane);
       // 预温编辑内核（模块缓存共享，activateEditors 拿到的是同一份）：
       // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载
-      import('/assets/plove-live-preview.js?v=20261010a')
+      import('/assets/plove-live-preview.js?v=20261010e')
         .then((mod) => { editorModule = mod; })
         .catch(() => {});
     }
