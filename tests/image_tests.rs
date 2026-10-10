@@ -11,7 +11,7 @@ use tianting::http::picgo::PicgoConfig;
 use tianting::http::{create_router, AppState};
 use tianting::limiter::AuthRateLimiter;
 use tianting::mail::{MailDeliveryError, Mailer};
-use tianting::storage::{FortuneStore, IdentityStore, PloveStore};
+use tianting::storage::{FortuneStore, IdentityStore, DocsStore};
 use tower::ServiceExt;
 
 pub struct RecordingMailer {
@@ -168,7 +168,7 @@ fn build_router(
     let mut state = AppState::new(
         Arc::new(IdentityStore::new(db_path).expect("store")),
         Arc::new(FortuneStore::new(db_path, Path::new("public")).expect("fortune store")),
-        Arc::new(PloveStore::new(&db_path.with_extension("plove.sqlite3")).expect("plove")),
+        Arc::new(DocsStore::new(&db_path.with_extension("docs.sqlite3")).expect("docs")),
         Arc::new(AuthRateLimiter::new(100, 60.0)),
         mailer,
         "avum.cc",
@@ -250,7 +250,7 @@ async fn register_and_login(harness: &Harness, admin: bool) -> Option<String> {
 fn register_dedupes_names_with_suffix() {
     let directory = tempfile::tempdir().expect("temp dir");
     let store =
-        PloveStore::new(&directory.path().join("p.sqlite3")).expect("plove store");
+        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (_, first) = store
         .register_image("猫", 100, 50, 1024, "image/png", "picgo", "abc")
         .expect("register first");
@@ -269,7 +269,7 @@ fn register_dedupes_names_with_suffix() {
 fn link_activates_and_lookup_reads_metadata() {
     let directory = tempfile::tempdir().expect("temp dir");
     let store =
-        PloveStore::new(&directory.path().join("p.sqlite3")).expect("plove store");
+        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (id, name) = store
         .register_image("图", 800, 600, 2048, "image/jpeg", "picgo", "def")
         .expect("register");
@@ -294,7 +294,7 @@ fn link_activates_and_lookup_reads_metadata() {
 fn failed_records_stay_lookupable_but_not_active() {
     let directory = tempfile::tempdir().expect("temp dir");
     let store =
-        PloveStore::new(&directory.path().join("p.sqlite3")).expect("plove store");
+        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (id, name) = store
         .register_image("败", 10, 10, 8, "image/png", "picgo", "ghi")
         .expect("register");
@@ -310,7 +310,7 @@ fn failed_records_stay_lookupable_but_not_active() {
 fn orphan_scan_uses_img_marker_reference() {
     let directory = tempfile::tempdir().expect("temp dir");
     let store =
-        PloveStore::new(&directory.path().join("p.sqlite3")).expect("plove store");
+        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     store
         .register_image("被引用", 1, 1, 1, "image/png", "picgo", "a")
         .expect("register referenced");
@@ -331,7 +331,7 @@ const PNG_BYTES: &[u8] = &[
 fn upload_request(cookie: Option<&str>, query: &str, body: &[u8]) -> Request {
     let mut builder = Request::builder()
         .method("POST")
-        .uri(format!("/api/plove/img?{query}"))
+        .uri(format!("/api/docs/img?{query}"))
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "image/png");
@@ -518,7 +518,7 @@ async fn meta_endpoint_serves_logged_in_and_404s_others() {
     assert_eq!(upload.status, 200);
 
     let request = Request::builder()
-        .uri("/api/plove/img/meta/元数据")
+        .uri("/api/docs/img/meta/元数据")
         .header("host", "avum.cc")
         .header("cookie", cookie)
         .body(Body::empty())
@@ -531,7 +531,7 @@ async fn meta_endpoint_serves_logged_in_and_404s_others() {
     assert_eq!(meta["mime"], "image/png");
 
     let anonymous = Request::builder()
-        .uri("/api/plove/img/meta/元数据")
+        .uri("/api/docs/img/meta/元数据")
         .header("host", "avum.cc")
         .body(Body::empty())
         .unwrap();
@@ -547,7 +547,7 @@ fn _type_touch(_path: PathBuf) {}
 fn sha256_dedup_reuses_active_record() {
     let directory = tempfile::tempdir().expect("temp dir");
     let store =
-        PloveStore::new(&directory.path().join("p.sqlite3")).expect("plove store");
+        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (id, name) = store
         .register_image("首传", 10, 10, 8, "image/png", "picgo", "same-hash")
         .expect("register first");

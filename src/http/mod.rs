@@ -26,7 +26,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
 pub struct AppState {
     pub store: Arc<IdentityStore>,
     pub fortune: Arc<FortuneStore>,
-    pub plove: Arc<crate::storage::PloveStore>,
+    pub docs: Arc<crate::storage::DocsStore>,
     pub limiter: Arc<AuthRateLimiter>,
     pub username_limiter: Arc<AuthRateLimiter>,
     pub card_limiter: Arc<AuthRateLimiter>,
@@ -45,7 +45,7 @@ impl AppState {
     pub fn new(
         store: Arc<IdentityStore>,
         fortune: Arc<FortuneStore>,
-        plove: Arc<crate::storage::PloveStore>,
+        docs: Arc<crate::storage::DocsStore>,
         limiter: Arc<AuthRateLimiter>,
         mailer: Arc<dyn Mailer>,
         public_host: &str,
@@ -54,7 +54,7 @@ impl AppState {
         Self {
             store,
             fortune,
-            plove,
+            docs,
             limiter,
             // 用户名查重是纯读接口，独立限流（30 次/分/IP），
             // 不与登录注册共享预算，避免打字查重把真实注册挤出配额。
@@ -152,6 +152,22 @@ async fn plove_page(State(state): State<AppState>, request: Request) -> Response
     .await
 }
 
+/// /docs：原 plove 工作台文档/内容管理页面
+async fn docs_page(State(state): State<AppState>, request: Request) -> Response {
+    let if_none_match = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    assets::serve_public(
+        &state,
+        "docs.html",
+        "text/html; charset=utf-8",
+        if_none_match.as_deref(),
+    )
+    .await
+}
+
 macro_rules! asset_handler {
     ($name:ident, $file:literal, $media:literal) => {
         async fn $name(State(state): State<AppState>, request: Request) -> Response {
@@ -191,15 +207,26 @@ asset_handler!(
     "loading-overlay.js",
     "text/javascript; charset=utf-8"
 );
-asset_handler!(plove_style, "plove.css", "text/css; charset=utf-8");
 asset_handler!(
-    plove_boot_script,
-    "plove-boot.js",
+    identity_badge_script,
+    "identity-badge.js",
+    "text/javascript; charset=utf-8"
+);
+asset_handler!(docs_style, "docs.css", "text/css; charset=utf-8");
+asset_handler!(
+    docs_boot_script,
+    "docs-boot.js",
     "text/javascript; charset=utf-8"
 );
 asset_handler!(
-    plove_live_preview_script,
-    "plove-live-preview.js",
+    docs_live_preview_script,
+    "docs-live-preview.js",
+    "text/javascript; charset=utf-8"
+);
+asset_handler!(plove_style, "plove.css", "text/css; charset=utf-8");
+asset_handler!(
+    plove_blank_script,
+    "plove-blank.js",
     "text/javascript; charset=utf-8"
 );
 asset_handler!(
@@ -288,6 +315,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/card/", get(card_page).fallback(method_not_allowed))
         .route("/plove", get(plove_page).fallback(method_not_allowed))
         .route("/plove/", get(plove_page).fallback(method_not_allowed))
+        .route("/docs", get(docs_page).fallback(method_not_allowed))
+        .route("/docs/", get(docs_page).fallback(method_not_allowed))
         .route(
             "/assets/login-background.css",
             get(login_background_style).fallback(method_not_allowed),
@@ -313,16 +342,28 @@ pub fn create_router(state: AppState) -> Router {
             get(loading_overlay_script).fallback(method_not_allowed),
         )
         .route(
+            "/assets/identity-badge.js",
+            get(identity_badge_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/docs.css",
+            get(docs_style).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/docs-boot.js",
+            get(docs_boot_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/docs-live-preview.js",
+            get(docs_live_preview_script).fallback(method_not_allowed),
+        )
+        .route(
             "/assets/plove.css",
             get(plove_style).fallback(method_not_allowed),
         )
         .route(
-            "/assets/plove-boot.js",
-            get(plove_boot_script).fallback(method_not_allowed),
-        )
-        .route(
-            "/assets/plove-live-preview.js",
-            get(plove_live_preview_script).fallback(method_not_allowed),
+            "/assets/plove-blank.js",
+            get(plove_blank_script).fallback(method_not_allowed),
         )
         .route(
             "/assets/vendor/cm-core.js",
@@ -382,34 +423,34 @@ pub fn create_router(state: AppState) -> Router {
             post(handlers::card_checkin).fallback(method_not_allowed),
         )
         .route(
-            "/api/plove/content",
-            get(handlers::plove_get_content)
-                .post(handlers::plove_save_content)
+            "/api/docs/content",
+            get(handlers::docs_get_content)
+                .post(handlers::docs_save_content)
                 .fallback(method_not_allowed),
         )
         .route(
-            "/api/plove/reorder",
-            post(handlers::plove_reorder_sections).fallback(method_not_allowed),
+            "/api/docs/reorder",
+            post(handlers::docs_reorder_sections).fallback(method_not_allowed),
         )
         .route(
-            "/api/plove/section",
-            delete(handlers::plove_delete_section).fallback(method_not_allowed),
+            "/api/docs/section",
+            delete(handlers::docs_delete_section).fallback(method_not_allowed),
         )
         .route(
-            "/api/plove/section/restore",
-            post(handlers::plove_restore_section).fallback(method_not_allowed),
+            "/api/docs/section/restore",
+            post(handlers::docs_restore_section).fallback(method_not_allowed),
         )
         .route(
-            "/api/plove/img",
-            post(handlers::plove_upload_image).fallback(method_not_allowed),
+            "/api/docs/img",
+            post(handlers::docs_upload_image).fallback(method_not_allowed),
         )
         .route(
             "/i/{name}",
-            get(handlers::plove_image_redirect).fallback(method_not_allowed),
+            get(handlers::docs_image_redirect).fallback(method_not_allowed),
         )
         .route(
-            "/api/plove/img/meta/{name}",
-            get(handlers::plove_image_meta).fallback(method_not_allowed),
+            "/api/docs/img/meta/{name}",
+            get(handlers::docs_image_meta).fallback(method_not_allowed),
         )
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。

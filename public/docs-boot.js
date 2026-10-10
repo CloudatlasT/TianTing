@@ -1,9 +1,9 @@
-// plove 开场收尾：data-autoplay 的遮罩在 head 期自演，但本页没有页面 bundle
+// docs 开场收尾：data-autoplay 的遮罩在 head 期自演，但本页没有页面 bundle
 // 接管消散——这里补上。星野由布景脚本在 DOMContentLoaded 挂好，window load 后
 // 再驻留 900ms（与登录页开演节奏一致）即消散。diagnostic=static 时不演也不散
 // （与 loading-overlay 的跳过条件对齐，避免在静态对照模式自己开一场）
 // 版本号日志：F12 控制台核对这行，确认浏览器跑的不是旧缓存的会话
-console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）');
+console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
 
 (() => {
   if (new URLSearchParams(location.search).get('diagnostic') === 'static') return;
@@ -13,45 +13,6 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     const release = () => setTimeout(() => overlay.dissolve(), 900);
     if (document.readyState === 'complete') release();
     else window.addEventListener('load', release, { once: true });
-  };
-
-  // 左下角身份角标：名字与动作分离——名字纯展示，动作（登录/退出登录）
-  // 是唯一可点项。HTML 预置未登录缺省，这里查明登录态后改写；查明前点击按未登录处理
-  const setupIdentity = () => {
-    const nameEl = document.getElementById('plove-identity-name');
-    const actionEl = document.getElementById('plove-identity-action');
-    if (!nameEl || !actionEl) return;
-    let username = null;
-
-    actionEl.addEventListener('click', async () => {
-      if (!username) {
-        location.href = '/login';
-        return;
-      }
-      try {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-          signal: AbortSignal.timeout(10000),
-        });
-      } catch (e) {
-        // 网络失败也按已退出处理：会话态以服务端为准
-      }
-      location.reload(); // 留在本页变回「过路人 · 登录」
-    });
-
-    fetch('/api/auth/me', { credentials: 'same-origin', signal: AbortSignal.timeout(10000) })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        username = data?.user?.username || null;
-        if (username) {
-          nameEl.textContent = username;
-          actionEl.textContent = '退出登录';
-        }
-      })
-      .catch(() => {});
   };
 
   // ================= Discord 风格轻量纯文本渲染引擎 =================
@@ -67,27 +28,27 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   const parseInline = (escaped) => {
     return escaped
       // 行内代码: `code`
-      .replace(/`([^`]+)`/g, '<code class="plove-code">$1</code>')
+      .replace(/`([^`]+)`/g, '<code class="docs-code">$1</code>')
       // 剧透黑块: ||text||。紧贴图片徽章的包裹（内容就是纯徽章元素）不盖
       // 徽章——那是给图片下的剧透指令，盖子在块图上，徽章保持可见当
       // 指示器；徽章连带文字一起框的正常剧透照旧盖
       .replace(/\|\|([^|]+)\|\|/g, (whole, content) => {
         const t = content.trim();
         if (t.startsWith('<span class="plv-img-badge"') && t.endsWith('</span>')) return content;
-        return `<span class="plove-spoiler" role="button" tabindex="0" data-revealed="false" title="点击查看剧透">${content}</span>`;
+        return `<span class="docs-spoiler" role="button" tabindex="0" data-revealed="false" title="点击查看剧透">${content}</span>`;
       })
       // 粗体: **text**
-      .replace(/\*\*([^*]+)\*\*/g, '<strong class="plove-bold">$1</strong>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong class="docs-bold">$1</strong>')
       // 斜体: *text*
-      .replace(/\*([^*]+)\*/g, '<em class="plove-italic">$1</em>')
+      .replace(/\*([^*]+)\*/g, '<em class="docs-italic">$1</em>')
       // 删除线: ~~text~~
-      .replace(/~~([^~]+)~~/g, '<del class="plove-strike">$1</del>');
+      .replace(/~~([^~]+)~~/g, '<del class="docs-strike">$1</del>');
   };
 
   // ================= 图片引用渲染（⟦img:名字⟧） =================
-  // 与编辑器（plove-live-preview.js）同构的规则：行内引用遮成自绘徽章、
+  // 与编辑器（docs-live-preview.js）同构的规则：行内引用遮成自绘徽章、
   // 图片块落在所在段之后；独立成行的标记直接落成块图。
-  // 宽高只查 /api/plove/img/meta/（首次进系统时已读一次入库），不碰图本体；
+  // 宽高只查 /api/docs/img/meta/（首次进系统时已读一次入库），不碰图本体；
   // 元数据缺席就原地放空的原尺寸容器（broken 态），页面绝不跳。
 
   const PLOVE_IMG_META_CACHE = new Map();
@@ -98,7 +59,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     if (!PLOVE_IMG_META_PENDING.has(name)) {
       PLOVE_IMG_META_PENDING.set(
         name,
-        fetch(`/api/plove/img/meta/${encodeURIComponent(name)}`, { credentials: 'same-origin' })
+        fetch(`/api/docs/img/meta/${encodeURIComponent(name)}`, { credentials: 'same-origin' })
           .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
           .then((meta) => {
             const value = { width: meta.width, height: meta.height };
@@ -116,11 +77,11 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   };
 
   // 渲染完读视图后跑一遍：给每个块图占位补元数据与 <img>
-  // —— 诊断埋点：控制台输 __ploveDiag 可导出全部事件，复现 bug 靠它说话 ——
-  const ploveDiag = (event, detail = {}) => {
+  // —— 诊断埋点：控制台输 __docsDiag 可导出全部事件，复现 bug 靠它说话 ——
+  const docsDiag = (event, detail = {}) => {
     const record = { at: new Date().toTimeString().slice(0, 8), event, ...detail };
-    (window.__ploveDiag = window.__ploveDiag || []).push(record);
-    console.info('[plove诊断]', event, detail);
+    (window.__docsDiag = window.__docsDiag || []).push(record);
+    console.info('[docs诊断]', event, detail);
   };
 
   // 编辑内核模块（import 一次，全栏目共用）。声明必须挂在外层：读视图 hydrate
@@ -148,20 +109,20 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
           return;
         }
         fetchPloveImgMeta(name).then((meta) => {
-          ploveDiag('img-meta-fetched', { name, ok: !!meta });
+          docsDiag('img-meta-fetched', { name, ok: !!meta });
           applyPloveImgMeta(fig, name, meta);
         });
       } catch (err) {
-        ploveDiag('hydrate-fig-crash', { name: fig.dataset.img, error: String(err && err.message || err) });
+        docsDiag('hydrate-fig-crash', { name: fig.dataset.img, error: String(err && err.message || err) });
         fig.classList.add('is-broken');
       }
     });
-    ploveDiag('hydrate', { figs: figCount });
+    docsDiag('hydrate', { figs: figCount });
   };
 
   const applyPloveImgMeta = (fig, name, meta) => {
     if (!meta) {
-      ploveDiag('img-meta-null', { name });
+      docsDiag('img-meta-null', { name });
       fig.classList.add('is-broken');
       return;
     }
@@ -171,11 +132,11 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     img.alt = name;
     img.src = `/i/${encodeURIComponent(name)}`;
     img.addEventListener('load', () => {
-      ploveDiag('img-loaded', { name, w: img.naturalWidth, h: img.naturalHeight });
+      docsDiag('img-loaded', { name, w: img.naturalWidth, h: img.naturalHeight });
       fig.classList.add('is-loaded');
     });
     img.addEventListener('error', () => {
-      ploveDiag('img-error', {
+      docsDiag('img-error', {
         name,
         src: img.src,
         complete: img.complete,
@@ -191,7 +152,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   // 名字捕获自 escapeHtml 之后的文本（⟦⟧ 非 HTML 特殊字符不受转义影响），
   // 直接安全入 title/data 属性
   // 徽章图形：双环链（曲别针形）线性图标（用户选型 2026-10-07）——与
-  // plove-live-preview.js 的 IMG_BADGE_SVG 必须保持同一段（两文件无共享模块）
+  // docs-live-preview.js 的 IMG_BADGE_SVG 必须保持同一段（两文件无共享模块）
   const IMG_BADGE_SVG =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -205,7 +166,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   // 剧透包裹的块图：模糊+盖色，点击揭晓（点击代理在 spoiler 的同一处，
   // data-revealed 语义与文字剧透完全一致）
   const makeImgCoverHtml = (name) =>
-    `<div class="plove-img-cover" data-revealed="false" role="button" tabindex="0" title="点击查看剧透图片">${makeImgBlockHtml(name)}</div>`;
+    `<div class="docs-img-cover" data-revealed="false" role="button" tabindex="0" title="点击查看剧透图片">${makeImgBlockHtml(name)}</div>`;
 
   const renderDiscordMarkdown = (rawText) => {
     // 空内容不落占位行：进编辑模式占位消失会带来整高跳变，且"暂无内容"
@@ -240,7 +201,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
     const flushParagraph = () => {
       if (paraLines.length > 0) {
-        result.push(`<p class="plove-p">${paraLines.join('<br>')}</p>`);
+        result.push(`<p class="docs-p">${paraLines.join('<br>')}</p>`);
       }
       flushImgs();
       paraLines = [];
@@ -252,7 +213,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         flushParagraph();
         // 空行逐行落地成真实空行（仅空格的行同样算空行）：所见即所得，
         // 编辑器里有几个空行读视图就落几个，不再折叠成一段
-        result.push('<p class="plove-p plove-blank" aria-hidden="true">&nbsp;</p>');
+        result.push('<p class="docs-p docs-blank" aria-hidden="true">&nbsp;</p>');
         continue;
       }
 
@@ -269,17 +230,17 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
       if (line.startsWith('### ')) {
         flushParagraph();
-        result.push(`<h3 class="plove-h3">${parseInline(escapeHtml(line.slice(4)))}</h3>`);
+        result.push(`<h3 class="docs-h3">${parseInline(escapeHtml(line.slice(4)))}</h3>`);
         continue;
       }
       if (line.startsWith('## ')) {
         flushParagraph();
-        result.push(`<h2 class="plove-h2">${parseInline(escapeHtml(line.slice(3)))}</h2>`);
+        result.push(`<h2 class="docs-h2">${parseInline(escapeHtml(line.slice(3)))}</h2>`);
         continue;
       }
       if (line.startsWith('# ')) {
         flushParagraph();
-        result.push(`<h1 class="plove-h1">${parseInline(escapeHtml(line.slice(2)))}</h1>`);
+        result.push(`<h1 class="docs-h1">${parseInline(escapeHtml(line.slice(2)))}</h1>`);
         continue;
       }
 
@@ -294,7 +255,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
           return makeImgBadgeHtml(name);
         }));
         result.push(
-          `<p class="plove-li"><span class="plove-li-dot" aria-hidden="true">·</span>${item}</p>`,
+          `<p class="docs-li"><span class="docs-li-dot" aria-hidden="true">·</span>${item}</p>`,
         );
         flushImgs();
         continue;
@@ -339,7 +300,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   }, true);
 
   document.addEventListener('click', (e) => {
-    const spoiler = e.target.closest('.plove-spoiler, .plove-img-cover');
+    const spoiler = e.target.closest('.docs-spoiler, .docs-img-cover');
     if (!spoiler) return;
     const sel = document.getSelection();
     const now = sel && sel.rangeCount > 0
@@ -356,9 +317,9 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
   document.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ' ')
-      && e.target.closest?.('.plove-spoiler, .plove-img-cover')) {
+      && e.target.closest?.('.docs-spoiler, .docs-img-cover')) {
       e.preventDefault();
-      const spoiler = e.target.closest('.plove-spoiler, .plove-img-cover');
+      const spoiler = e.target.closest('.docs-spoiler, .docs-img-cover');
       const isRevealed = spoiler.getAttribute('data-revealed') === 'true';
       spoiler.setAttribute('data-revealed', String(!isRevealed));
     }
@@ -369,7 +330,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
   // —— 涂抹点灯 × 触屏滚动仲裁 ——
   // 星野的涂抹点灯（login-background.js）靠 pointermove 连续喂点亮；触屏上
-  // 竖直拖动会被 .plove-layout 的 pan-y 滚动裁决抢走（pointercancel 掐断
+  // 竖直拖动会被 .docs-layout 的 pan-y 滚动裁决抢走（pointercancel 掐断
   // pointer 流，只有落笔那一下亮，横斜方向没有可滚的轴所以丝滑）。
   // 仲裁：只对「起手在栏目卡/固定组件之外」的触摸，从第一个 touchmove 起
   // preventDefault 屏蔽默认滚动——赶在浏览器起滚之前，pointer 流不断，
@@ -381,7 +342,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       drawingPanBlock = null;
     }
   };
-  const PLOVE_SCROLL_ZONES = '.plove-pane, .plove-add-pane, .plove-sync-badge, .plove-identity, .theme-toggle';
+  const PLOVE_SCROLL_ZONES = '.docs-pane, .docs-add-pane, .docs-sync-badge, .docs-identity, .theme-toggle';
   document.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse') return;
     const target = e.target instanceof Element ? e.target : null;
@@ -402,14 +363,14 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     // 剧透遮盖块一视同仁（文字剧透 + 图片剧透盖）：连击不在里头起选区，
     // 点按=干净开关。图片盖原本漏在白名单外，快速连击会被浏览器按
     // detail>=2 升级成选词/选行——"戳图片盖却框选了别的行"的真身
-    if (e.target.closest('.plove-spoiler, .plv-img-cover, .plove-img-cover')) {
+    if (e.target.closest('.docs-spoiler, .plv-img-cover, .docs-img-cover')) {
       e.preventDefault();
       if (e.detail >= 2) e.stopPropagation();
       return;
     }
     // 编辑器里整行选择是 CodeMirror 自己按 detail>=3 实现的，
     // 必须连事件一起拦下不让它看见。单击定位、双击选词不受影响
-    if (e.detail >= 3 && e.target.closest('.plove-article-view, .cm-editor')) {
+    if (e.detail >= 3 && e.target.closest('.docs-article-view, .cm-editor')) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -422,8 +383,8 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   // 一概放行，只拦真正的空白处
   document.addEventListener('mousedown', (e) => {
     const target = e.target instanceof Element ? e.target : null;
-    if (!target || !target.closest('.plove-layout')) return;
-    if (target.closest('.plove-pane, .plove-add-pane, button, input, .plove-identity')) return;
+    if (!target || !target.closest('.docs-layout')) return;
+    if (target.closest('.docs-pane, .docs-add-pane, button, input, .docs-identity')) return;
     e.preventDefault();
   }, true);
 
@@ -431,13 +392,13 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   // 一个栏目 = 一张玻璃卡（标题 + 副标题 + 可折叠正文）。编辑模式是全局开关：
   // 所有栏目同时进编辑器、标题副标题就地成输入框、卡列尾部亮出"添加下一栏目"
   const initPloveContent = async () => {
-    const layout = document.getElementById('plove-layout');
+    const layout = document.getElementById('docs-layout');
     if (!layout) return;
 
     let canEdit = false;
     let rawSections = [];
     try {
-      const res = await fetch('/api/plove/content', {
+      const res = await fetch('/api/docs/content', {
         credentials: 'same-origin',
         signal: AbortSignal.timeout(10000),
       });
@@ -499,7 +460,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       clearTimeout(section.saveTimer);
       section.saveTimer = setTimeout(async () => {
         try {
-          const res = await fetch('/api/plove/content', {
+          const res = await fetch('/api/docs/content', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
@@ -537,7 +498,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
     // 手风琴白名单：铅笔、删除钮、拖拽手柄、标题/副标题输入框不是折叠开关
     const isHeaderWidget = (target) =>
-      target.closest('.plove-edit-btn, .plove-delete-btn, .plove-drag-handle, .plove-title-input, .plove-subtitle-input');
+      target.closest('.docs-edit-btn, .docs-delete-btn, .docs-drag-handle, .docs-title-input, .docs-subtitle-input');
 
     // 折叠/展开：高度帽（max-height）不与 0fr 折叠轨道打架，可以一直挂在
     // 内联样式上——折叠动画从帽值高度直接平滑压到 0，不会先弹回完整尺寸。
@@ -566,10 +527,10 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       input.style.width = '0px';
       const internal = input.scrollWidth;
       // +8：scrollWidth 整数取整 + Windows 显示缩放的设备像素取整都会吃安全
-      // 边缘。余量加大后必须配文字居中（见 CSS .plove-subtitle-input）——
+      // 边缘。余量加大后必须配文字居中（见 CSS .docs-subtitle-input）——
       // 框宽出文字的部分对称分摊，文字视觉位置与读视图 span 逐像素同位
       input.style.width = `${internal + 8}px`;
-      ploveDiag('fit-header-input', {
+      docsDiag('fit-header-input', {
         cls: input.className,
         len: input.value.length,
         internal,
@@ -588,10 +549,10 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     // 竖屏顶部的无底页标题：内容=第一个栏目的大标题（改名/拖拽换位即刷）。
     // 空标题跟展示态一样记「未命名栏目」；一个栏目都没有就留空——盒子还占着
     // 自己那 30px 星空带，卡片起点不因有无标题而跳
-    const pageTitle = document.getElementById('plove-page-title');
+    const pageTitle = document.getElementById('docs-page-title');
     const syncPageTitle = () => {
       if (!pageTitle) return;
-      const firstPane = layout.querySelector('.plove-pane');
+      const firstPane = layout.querySelector('.docs-pane');
       const first = firstPane
         ? sectionStates.find((s) => s.els && s.els.pane === firstPane)
         : null;
@@ -611,12 +572,12 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     const showUndoToast = (label, action) => {
       if (!undoToastEl) {
         undoToastEl = document.createElement('div');
-        undoToastEl.className = 'plove-undo-toast';
+        undoToastEl.className = 'docs-undo-toast';
         undoToastEl.setAttribute('role', 'status');
         const text = document.createElement('span');
-        text.className = 'plove-undo-text';
+        text.className = 'docs-undo-text';
         const btn = document.createElement('button');
-        btn.className = 'plove-undo-btn';
+        btn.className = 'docs-undo-btn';
         btn.type = 'button';
         btn.textContent = '撤回';
         btn.addEventListener('click', () => {
@@ -652,7 +613,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       syncEditButtons();
       syncPageTitle();
       const createFallback = () => {
-        fetch('/api/plove/content', {
+        fetch('/api/docs/content', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
@@ -676,7 +637,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         createFallback();
         return;
       }
-      fetch('/api/plove/section/restore', {
+      fetch('/api/docs/section/restore', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -723,7 +684,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       setTimeout(() => pane.remove(), 330);
       sectionStates.splice(index, 1);
       if (section.id) {
-        fetch('/api/plove/section', {
+        fetch('/api/docs/section', {
           method: 'DELETE',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
@@ -738,19 +699,19 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
     const makePane = (section) => {
       const pane = document.createElement('section');
-      pane.className = 'plove-pane';
+      pane.className = 'docs-pane';
       pane.dataset.expanded = 'false';
 
       const header = document.createElement('header');
-      header.className = 'plove-header';
+      header.className = 'docs-header';
       header.setAttribute('role', 'button');
       header.tabIndex = 0;
       header.setAttribute('aria-expanded', 'false');
 
       const left = document.createElement('div');
-      left.className = 'plove-header-left';
+      left.className = 'docs-header-left';
       const dragHandle = document.createElement('div');
-      dragHandle.className = 'plove-drag-handle';
+      dragHandle.className = 'docs-drag-handle';
       dragHandle.title = '拖动调整栏目顺序';
       dragHandle.innerHTML = `
         <svg viewBox="0 0 9 14" width="9" height="14" fill="currentColor" aria-hidden="true">
@@ -763,10 +724,10 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         </svg>
       `;
       const titleSpan = document.createElement('span');
-      titleSpan.className = 'plove-title';
+      titleSpan.className = 'docs-title';
       titleSpan.textContent = section.title || '未命名栏目';
       const titleInput = document.createElement('input');
-      titleInput.className = 'plove-title-input';
+      titleInput.className = 'docs-title-input';
       titleInput.type = 'text';
       titleInput.maxLength = 100;
       titleInput.placeholder = '栏目标题';
@@ -774,12 +735,12 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       left.append(dragHandle, titleSpan, titleInput);
 
       const center = document.createElement('div');
-      center.className = 'plove-header-center';
+      center.className = 'docs-header-center';
       const subtitleSpan = document.createElement('span');
-      subtitleSpan.className = 'plove-subtitle';
+      subtitleSpan.className = 'docs-subtitle';
       subtitleSpan.textContent = section.subtitle;
       const subtitleInput = document.createElement('input');
-      subtitleInput.className = 'plove-subtitle-input';
+      subtitleInput.className = 'docs-subtitle-input';
       subtitleInput.type = 'text';
       subtitleInput.maxLength = 100;
       subtitleInput.placeholder = '副标题';
@@ -787,7 +748,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       center.append(subtitleSpan, subtitleInput);
 
       const right = document.createElement('div');
-      right.className = 'plove-header-right';
+      right.className = 'docs-header-right';
 
       let editBtn = null;
       let deleteBtn = null;
@@ -795,7 +756,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         // 删除钮藏在铅笔底下（DOM 在前、绘制在下）：铅笔被向左拽出才露脸，
         // absolute 定位不挤中线。纯展示引子，落删只认铅笔的拽放手势
         deleteBtn = document.createElement('button');
-        deleteBtn.className = 'plove-delete-btn';
+        deleteBtn.className = 'docs-delete-btn';
         deleteBtn.type = 'button';
         deleteBtn.setAttribute('aria-label', '删除栏目');
         deleteBtn.title = '删除栏目';
@@ -809,7 +770,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
           </svg>
         `;
         editBtn = document.createElement('button');
-        editBtn.className = 'plove-edit-btn';
+        editBtn.className = 'docs-edit-btn';
         editBtn.type = 'button';
         editBtn.setAttribute('aria-label', '编辑文档');
         editBtn.title = '编辑文档';
@@ -933,7 +894,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       }
 
       const indicator = document.createElement('div');
-      indicator.className = 'plove-collapse-indicator';
+      indicator.className = 'docs-collapse-indicator';
       indicator.setAttribute('aria-hidden', 'true');
       indicator.innerHTML = `
         <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -945,16 +906,16 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       header.append(left, center, right);
 
       const body = document.createElement('div');
-      body.className = 'plove-body';
+      body.className = 'docs-body';
       const bodyInner = document.createElement('div');
-      bodyInner.className = 'plove-body-inner';
+      bodyInner.className = 'docs-body-inner';
       const article = document.createElement('article');
-      article.className = 'plove-article-view';
+      article.className = 'docs-article-view';
       const editorMount = document.createElement('div');
-      editorMount.className = 'plove-editor-mount';
+      editorMount.className = 'docs-editor-mount';
       bodyInner.append(article, editorMount);
       const resizeGrip = document.createElement('div');
-      resizeGrip.className = 'plove-resize-grip';
+      resizeGrip.className = 'docs-resize-grip';
       resizeGrip.title = '拖动调整正文区高度（双击复位）';
       body.append(bodyInner, resizeGrip);
 
@@ -1015,11 +976,11 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       section.els.article.classList.remove('is-hidden');
       section.els.editorMount.classList.remove('is-active');
       section.els.editorMount.innerHTML = '';
-      ploveDiag('render-read-only', { chars: (section.content || '').length });
+      docsDiag('render-read-only', { chars: (section.content || '').length });
       try {
         hydratePloveImages(section.els.article);
       } catch (err) {
-        ploveDiag('hydrate-crash', { error: String(err && err.message || err) });
+        docsDiag('hydrate-crash', { error: String(err && err.message || err) });
       }
     };
 
@@ -1034,7 +995,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
           editorModule.cacheImgMeta(name, meta.width, meta.height);
         }
       }
-      ploveDiag('mount-editor', { chars: (section.content || '').length });
+      docsDiag('mount-editor', { chars: (section.content || '').length });
       section.editorView = editorModule.createPloveEditor({
         parent: section.els.editorMount,
         initialContent: section.content,
@@ -1047,7 +1008,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
     const isAnyEditing = () => sectionStates.some((s) => s.isEditing);
 
-    // 添加框退场定时器：is-vanishing 挂 320ms 后摘除（样式见 plove.css）
+    // 添加框退场定时器：is-vanishing 挂 320ms 后摘除（样式见 docs.css）
     let addVanishTimer = null;
     const syncEditButtons = () => {
       for (const section of sectionStates) {
@@ -1086,12 +1047,12 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     const setSectionEditing = async (section, on) => {
       if (section.editPending || section.isEditing === on) return;
       section.editPending = true;
-      ploveDiag('edit-toggle', { on, wasEditing: section.isEditing, chars: (section.content || '').length });
+      docsDiag('edit-toggle', { on, wasEditing: section.isEditing, chars: (section.content || '').length });
       const paneTopBefore = section.els.pane.getBoundingClientRect().top;
       try {
         if (on) {
           if (!editorModule) {
-            editorModule = await import('/assets/plove-live-preview.js?v=20261010e');
+            editorModule = await import('/assets/docs-live-preview.js?v=20261010f');
           }
           section.isEditing = true;
           section.els.pane.classList.add('is-editing');
@@ -1110,13 +1071,13 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
           try {
             renderSectionReadOnly(section);
           } catch (renderErr) {
-            ploveDiag('render-after-edit-crash', { error: String(renderErr && renderErr.message || renderErr) });
+            docsDiag('render-after-edit-crash', { error: String(renderErr && renderErr.message || renderErr) });
           }
         }
         // 几何诊断：切换完成时 pane/滚动容器的宽度——"进编辑往左挪一点"若
         // 是布局宽度变了（滚动条出现/消失，被 pane 的 0.75s 宽度过渡放大成
         // 抖动），这里 on:true / on:false 两组数一对比就现形
-        ploveDiag('toggle-geometry', {
+        docsDiag('toggle-geometry', {
           on,
           paneW: Math.round(section.els.pane.getBoundingClientRect().width * 10) / 10,
           layoutW: layout.clientWidth,
@@ -1125,14 +1086,14 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         if (paneDrift) layout.scrollTop += paneDrift;
         pinPaneTop(section, 700); // 异步高度变化（图片加载等）追着钉到过渡走完
       } catch (err) {
-        ploveDiag('edit-toggle-crash', { on, error: String(err && err.message || err) });
+        docsDiag('edit-toggle-crash', { on, error: String(err && err.message || err) });
         console.error('编辑模式切换失败:', err);
         section.isEditing = false;
         section.els.pane.classList.remove('is-editing');
         try {
           renderSectionReadOnly(section);
         } catch (renderErr) {
-          ploveDiag('render-after-crash', { error: String(renderErr && renderErr.message || renderErr) });
+          docsDiag('render-after-crash', { error: String(renderErr && renderErr.message || renderErr) });
         }
       } finally {
         section.editPending = false;
@@ -1141,7 +1102,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     };
 
     // —— 拖拽排序：手柄按住拖动，越过邻栏中线即换位（邻栏 FLIP 补间），松手落库 ——
-    const domPanes = () => [...layout.querySelectorAll('.plove-pane')];
+    const domPanes = () => [...layout.querySelectorAll('.docs-pane')];
     const domIndexOf = (section) => domPanes().indexOf(section.els.pane);
 
     const persistOrder = () => {
@@ -1150,7 +1111,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         .map((pane) => sectionStates.find((s) => s.els.pane === pane))
         .filter((s) => s && s.id)
         .map((s) => s.id);
-      fetch('/api/plove/reorder', {
+      fetch('/api/docs/reorder', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -1168,7 +1129,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         // 输入框/铅笔/删除钮上的按压归它们自己（把手不排除——它就是起手区
         // 的一部分，排除了它六点把手反而拖不动）。删除钮不排除的话，编辑态
         // 拖拽会把指针捕获抢到栏头上，click 被重定向、点删除变成点栏头
-        if (e.target.closest('.plove-edit-btn, .plove-delete-btn, .plove-title-input, .plove-subtitle-input')) return;
+        if (e.target.closest('.docs-edit-btn, .docs-delete-btn, .docs-title-input, .docs-subtitle-input')) return;
         e.preventDefault(); // 按住标题栏别变成框选/原生拖拽
         const pane = section.els.pane;
         const pointerId = e.pointerId;
@@ -1179,7 +1140,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
         // 两个槽位互换占用者，其余槽位坐标纹丝不动）；els/hs 是各槽位上的
         // 元素与其高度，换位时才交换。事件路径上零布局读取；且必须走 offset
         // 链——getBoundingClientRect 会被进行中的 transform 污染（"吸附"病根）
-        const GAP = 12; // 卡列缝，与 .plove-layout 的 gap 同数（指针领地判据的半缝容差用）
+        const GAP = 12; // 卡列缝，与 .docs-layout 的 gap 同数（指针领地判据的半缝容差用）
         let els = domPanes();
         let tops = els.map((p) => p.offsetTop);
         let curIndex = els.indexOf(pane);
@@ -1278,7 +1239,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
     // —— 正文底缘尺寸手柄：竖向拖动调「高度帽」（max-height：内容短就贴着
     // 内容走，超出帽值才内滚——面板永远不会被定死在高做空壳上）；
-    // 只动 .plove-body-inner，标题栏高度不参与；展开态才亮出，双击复位 ——
+    // 只动 .docs-body-inner，标题栏高度不参与；展开态才亮出，双击复位 ——
     const attachResize = (section, grip) => {
       grip.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
@@ -1371,14 +1332,14 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
 
     const addPane = document.createElement('button');
     addPane.type = 'button';
-    addPane.className = 'plove-add-pane';
+    addPane.className = 'docs-add-pane';
     addPane.textContent = '＋ 添加下一栏目';
     addPane.addEventListener('click', async () => {
       addPane.blur(); // 焦点留在按钮上时，之后单按 Shift 会凭空描边
       if (!canEdit) return;
       try {
         if (!editorModule) {
-          editorModule = await import('/assets/plove-live-preview.js?v=20261010e');
+          editorModule = await import('/assets/docs-live-preview.js?v=20261010f');
         }
       } catch (err) {
         console.error('动态加载即时预览内核失败:', err);
@@ -1407,15 +1368,15 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
     // 栏目化后它从卡内移到卡列尾部，管整列的底边距节奏
     const tailRow = document.createElement('div');
     if (canEdit) {
-      tailRow.className = 'plove-sync-badge';
+      tailRow.className = 'docs-sync-badge';
       tailRow.innerHTML = `
-        <span class="plove-sync-dot"></span>
-        <span class="plove-sync-text">云端已同步</span>
+        <span class="docs-sync-dot"></span>
+        <span class="docs-sync-text">云端已同步</span>
       `;
-      syncDot = tailRow.querySelector('.plove-sync-dot');
-      syncText = tailRow.querySelector('.plove-sync-text');
+      syncDot = tailRow.querySelector('.docs-sync-dot');
+      syncText = tailRow.querySelector('.docs-sync-text');
     } else {
-      tailRow.className = 'plove-bottom-spacer';
+      tailRow.className = 'docs-bottom-spacer';
       tailRow.setAttribute('aria-hidden', 'true');
     }
 
@@ -1443,7 +1404,7 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
       layout.append(addPane);
       // 预温编辑内核（模块缓存共享，activateEditors 拿到的是同一份）：
       // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载
-      import('/assets/plove-live-preview.js?v=20261010e')
+      import('/assets/docs-live-preview.js?v=20261010f')
         .then((mod) => { editorModule = mod; })
         .catch(() => {});
     }
@@ -1454,12 +1415,10 @@ console.info('[plove] 资产版本 20261010e（boot + 编辑器内核同版）')
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       boot();
-      setupIdentity();
       initPloveContent();
     }, { once: true });
   } else {
     boot();
-    setupIdentity();
     initPloveContent();
   }
 })();

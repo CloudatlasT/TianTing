@@ -1,0 +1,1355 @@
+/* docs 三栏工作台骨架。
+   左右两栏是后续要做成可折叠小窗的非驻留面板，中栏是主体（后续上下分多层、
+   折叠分级）。颜色令牌跟随布景脚本的 data-theme，日夜切换与星野同拍过渡。 */
+
+html {
+  --docs-pane-bg: rgba(255, 255, 255, 0.055);
+  --docs-pane-border: rgba(255, 255, 255, 0.13);
+  --docs-pane-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  --docs-text: rgba(255, 255, 255, 0.9);
+  --docs-text-muted: rgba(255, 255, 255, 0.55);
+  /* 触屏兜底：双击放大退场（iOS 无视 viewport 的 user-scalable=no）；
+     .docs-layout 另收 pan-y，滚动保留、捏合也退场 */
+  touch-action: manipulation;
+  /* 安卓默认点按高亮退场：淡蓝直角块不跟圆角裁切，和玻璃件不搭 */
+  -webkit-tap-highlight-color: transparent;
+  /* 根层过滚（橡皮筋/下拉刷新/回弹发光）整体退场：页面是 fixed 工作台，
+     根本没有可滚的根内容，这些反馈只会是误触干扰 */
+  overscroll-behavior: none;
+}
+
+html[data-theme="day"] {
+  --docs-pane-bg: rgba(255, 255, 255, 0.55);
+  --docs-pane-border: rgba(28, 28, 30, 0.1);
+  --docs-pane-shadow: 0 12px 32px rgba(48, 40, 26, 0.14);
+  --docs-text: #1c1c1e;
+  --docs-text-muted: rgba(28, 28, 30, 0.6);
+}
+
+.docs-layout {
+  position: fixed;
+  inset: 0;
+  z-index: 1; /* 星野(-1)之上，日夜切换钮(2)之下 */
+  display: flex;
+  flex-direction: column; /* 栏目卡竖向堆叠：中栏"上下分多层" */
+  /* 浏览器滚动锚定退场：进出编辑模式高度剧变时它会"好心"补偿把视口甩飞，
+     栏头锚定由 boot.js 自己做——两个机制打架只会都输 */
+  overflow-anchor: none;
+  align-items: center;
+  gap: 12px;
+  /* 右内距按留槽宽度收窄（16−10）：滚动条占的是内距不是内容，
+     内容宽度与无留槽时一致（内容右边距向右收，用户定档） */
+  padding: 24px 6px 24px 16px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  /* 触屏：只保竖向滚动——双击放大/横向捏合退场（html 层兜 manipulation，
+     布局层收紧到 pan-y）；桌面无感 */
+  touch-action: pan-y;
+  /* 滚动条常驻留槽：进编辑模式列表刚溢出时滚动条才现身，内容区骤窄 10px
+     （"进入编辑模式变窄"的病根）。留槽后宽度前后恒定，未溢出时只是条
+     透明空槽，视觉无感；手机是覆盖式滚动条，此规则本就无感 */
+  scrollbar-gutter: stable;
+  /* 这里不能挂 user-select:none——Chrome 对 none 祖先下的用户选区不进
+     getSelection()（肉眼有选区、rangeCount=0），枯笔选区层会读空。
+     禁选需求收窄到具体部件：栏头/添加框/页标题/身份角标各自 none */
+  /* 登录卡片同款缓动曲线，放缓至 0.75s；inset 一起过渡：竖屏滚动区顶边
+     （标题带下沿）与横屏全屏之间切换不跳变 */
+  transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1),
+              inset 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 竖屏顶部的无底页标题：钉在星空带里不随内容滚动，上下左右都在带内居中；
+   内容=第一个栏目的大标题（docs-boot.js 同步）。pointer-events 虚设——
+   不挡月亮、不拦星野点灯；卡列在带底那条线被裁掉，永远不会滚进标题带 */
+.docs-page-title {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 18px); /* 带 [safe, 66+safe] 的竖直正中 */
+  left: 0;
+  right: 0;
+  z-index: 1;
+  display: none; /* 横屏/桌面退场：只有竖屏最窄档把它点亮 */
+  margin: 0 auto;
+  max-width: 66%; /* 让开右上角的月亮钮；过长省略号收尾 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 30px;
+  text-align: center;
+  color: var(--docs-text-muted); /* 比卡片标题浅一档：陪衬不抢戏 */
+  user-select: none;
+  pointer-events: none;
+  transition: color 1.2s linear;
+}
+
+/* 滚动的前提：卡列子项不许被 flex 压缩——column 容器默认 flex-shrink:1，
+   而栏目卡又带着 min-height:40px 的显式下限，栏目一多所有卡会被压成
+   40px 矮片挤满一屏：溢出不发生，滚动条永远出不来（"加多了挤一页"病根） */
+.docs-pane,
+.docs-add-pane,
+.docs-sync-badge,
+.docs-bottom-spacer {
+  flex-shrink: 0;
+}
+
+/* 滚动手感：真实滚动面滚到头不把剩余量甩给外层（卡内正文滚尽时整页突然
+   一坠最败丝滑感），安卓在列表里起手的下拉刷新也一并退场；触屏老引擎动量兜底。
+   只能挂在真滚动容器上——overflow:hidden 的盒子在 Chromium 里也算滚动容器，
+   挂了 contain 会把滚轮链在那里吞掉（悬在正文上整页滚不动的病根），
+   所以卡内正文只在戴了高度帽（真内滚）时才挂 */
+.docs-layout,
+.docs-body-inner.has-height-cap {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable; /* 高度帽内滚现身时同样不许挤窄内容 */
+}
+
+/* 编辑器滚筒不参加留槽：它自己从不滚动（滚动归卡内正文/布局列），
+   常驻留槽只会白白吃掉 10px 正文宽度，换行点比读视图提前（实测病根） */
+
+.docs-pane {
+  position: relative; /* 拖拽时 z-index 抬升的定位锚 */
+  width: 50%;
+  margin: 0 auto;
+  min-width: 0;
+  min-height: 40px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--docs-pane-border);
+  border-radius: 12px; /* 对齐卡片圆角 */
+  background: var(--docs-pane-bg);
+  box-shadow: var(--docs-pane-shadow);
+  backdrop-filter: blur(14px) saturate(1.15);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  color: var(--docs-text);
+  /* 尺寸形变与位置追踪过渡：放缓至 0.75s；transform 专供拖拽换位补间 */
+  transition:
+    width 0.75s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 1.2s linear,
+    border-color 1.2s linear,
+    box-shadow 1.2s linear,
+    color 1.2s linear;
+}
+
+.docs-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: 40px; /* 焊死高度（不止 min-height）：编辑模式内容再怎么换，页眉不变高 */
+  padding: 0 14px;
+  cursor: pointer;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  outline: none;
+}
+
+.docs-header:focus-visible {
+  outline: 2px solid var(--docs-pane-border);
+  outline-offset: -2px;
+}
+
+/* 编辑态：整条标题栏（输入框/铅笔/手柄除外）都是拖拽起手区——手机上把手
+   热区太小、贴边起手还容易被系统边缘返回手势吃掉。touch-action:none 让
+   竖向触摸拖动流式进事件（非编辑态保持 pan-y：滚动照旧、也没有拖拽） */
+.docs-layout.is-editing .docs-header {
+  touch-action: none;
+  cursor: grab;
+}
+
+.docs-layout.is-editing .docs-header:active {
+  cursor: grabbing;
+}
+
+.docs-header-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.docs-title {
+  display: inline-block;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+.docs-header-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.docs-subtitle {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--docs-text-muted);
+  line-height: 1.2;
+}
+
+.docs-header-right {
+  position: relative; /* 删除钮的定位锚：absolute 叠在铅笔原位，不挤中线 */
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* 删除钮：藏在铅笔底下（DOM 在前、绘制在下），铅笔被向左拽出才露脸，
+   完全露脸转红武装，松手落删（行为全在 docs-boot.js）。指针不参与——
+   它只是手势的视觉反馈，误点不了 */
+.docs-delete-btn {
+  position: absolute;
+  top: 50%;
+  right: 22px; /* 铅笔原位：箭头 16 + 缝 6 */
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--docs-text-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: color 0.2s ease, background-color 0.2s ease, opacity 0.25s ease;
+}
+
+/* 拽动期间摘掉 opacity 过渡：逐帧跟手；松手摘类，淡出交还样式表 */
+.docs-delete-btn.is-revealing {
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+/* 吸附保持：拽出后常亮待命，此刻才真正可点（点它落删） */
+.docs-delete-btn.is-latched {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.docs-delete-btn.is-armed {
+  color: #fff;
+  background: rgba(214, 69, 56, 0.9);
+}
+
+.docs-edit-btn.is-dragging {
+  transition: none; /* 拽动期间摘掉过渡才跟手；松手摘类，弹回交还样式表 */
+}
+
+.docs-pane.is-removing {
+  overflow: hidden;
+  border-width: 0;
+  pointer-events: none;
+}
+
+.docs-edit-btn {
+  position: relative; /* 抬绘制层级：铅笔永远盖在底下露头的删除钮之上 */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--docs-text-muted);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.docs-edit-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--docs-text);
+  border-color: var(--docs-pane-border);
+}
+
+html[data-theme="day"] .docs-edit-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.docs-edit-btn.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #34c759;
+  border-color: rgba(52, 199, 89, 0.35);
+}
+
+html[data-theme="day"] .docs-edit-btn.is-active {
+  background: rgba(52, 199, 89, 0.12);
+  color: #248a3d;
+  border-color: rgba(36, 138, 61, 0.3);
+}
+
+.docs-collapse-indicator {
+  display: flex;
+  align-items: center;
+  color: var(--docs-text-muted);
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.docs-pane[data-expanded="true"] .docs-collapse-indicator {
+  transform: rotate(180deg);
+}
+
+.docs-body {
+  display: grid;
+  grid-template-rows: 0fr auto; /* 第二行是正文底缘的尺寸手柄（收起时隐藏归零） */
+  border-top: 1px solid transparent;
+  /* 两个方向同一条缓出曲线：起手立刻跟手、收尾轻放——收拢不再先僵半拍
+     再猛地抽合。文字 0.22s 淡出与收拢同步进行，正文带着透明度退场，
+     裁切线扫过时读作"化掉"而不是"切断" */
+  transition:
+    grid-template-rows 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.5s ease;
+}
+
+.docs-pane[data-expanded="true"] .docs-body {
+  grid-template-rows: 1fr auto;
+  border-top-color: var(--docs-pane-border);
+}
+
+.docs-body-inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  /* 收起：文字 0.22s 淡出与盒子收拢同步跑完（盒子前 220ms 已收掉九成，
+     文字正好在裁切最密的窗口里退场）；visibility 延迟到淡出毕再隐 */
+  visibility: hidden;
+  transition:
+    opacity 0.22s ease,
+    visibility 0s linear 0.22s;
+}
+
+.docs-pane[data-expanded="true"] .docs-body-inner {
+  opacity: 1;
+  visibility: visible;
+  /* 展开：文字零延迟速显——内容第一时间可读，不等盒子开门。前期那一瞬
+     的底缘裁切被高速开门压到几乎不可见（缓出曲线百毫秒内开到七成），
+     0.1s 的淡入只是抹掉硬蹦的生硬感，肉眼读作"立即出现" */
+  transition:
+    opacity 0.1s ease,
+    visibility 0s;
+}
+
+/* 正文底缘尺寸手柄：展开才亮出，竖向拖动改正文区高度；
+   只动 .docs-body-inner，标题栏高度不参与 */
+.docs-resize-grip {
+  display: none;
+  height: 12px;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  color: var(--docs-text-muted);
+  touch-action: none; /* 手柄上禁掉滚动，指针事件全程归拖拽 */
+}
+
+.docs-pane[data-expanded="true"] .docs-resize-grip {
+  display: flex;
+}
+
+.docs-resize-grip::before {
+  content: "";
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.4;
+  transition: opacity 0.2s ease;
+}
+
+.docs-resize-grip:hover::before,
+.docs-resize-grip:active::before {
+  opacity: 0.9;
+}
+
+/* 正文带高度帽时：内容超出帽值走内滚；帽值随收起摘下、展开戴回 */
+.docs-body-inner.has-height-cap {
+  overflow-y: auto;
+}
+
+.docs-article-view {
+  /* 底距 12px：收尾行（徽标/访客空行）已移到卡列尾部，卡内自己兜住底缘 */
+  padding: 16px 20px 12px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--docs-text);
+  word-break: break-word;
+  user-select: text; /* 布局层禁选，正文还原文选 */
+}
+
+/* 空正文留一行空白（不占位提示、也不归零成缝）：编辑模式前后观感一致 */
+.docs-article-view:empty {
+  min-height: 1.8em;
+}
+
+/* 标题梯：14px 正文上 24/20/16 三档（用户反馈原 18/16/14 区分不大），
+   编辑器侧 .plv-heading-* 与此同档对齐 */
+.docs-h1 {
+  font-size: 24px;
+  font-weight: 700;
+  margin: 18px 0 8px;
+  color: var(--docs-text);
+  line-height: 1.4;
+}
+
+/* 首元素顶距一律归零（h1/h2/h3 通吃）：编辑器的行模型显示不了 margin，
+   读视图若保留首元素顶距，凡以标题开头的文档一进编辑模式页眉下间距
+   就会缩一截（12px 级，像素差分实测）——两边构造性一致才是正解 */
+.docs-article-view > :first-child {
+  margin-top: 0;
+}
+
+.docs-h2 {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 14px 0 6px;
+  color: var(--docs-text);
+  line-height: 1.4;
+}
+
+.docs-h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 12px 0 5px;
+  color: var(--docs-text);
+  line-height: 1.4;
+}
+
+.docs-p {
+  margin: 0;
+  line-height: 1.8;
+}
+
+/* 无序列表行："- " 起手渲染成 · 点行（光杆 "-" 也是空条目，点照常立住）。
+   点 absolute 钉在本行左缘、文字让出固定小距——点贴着文字，折行悬挂对齐；
+   （上一版用 text-indent 负缩进，会被点内 span 继承把 · 拽去最左边） */
+.docs-li {
+  position: relative;
+  margin: 0;
+  min-height: 1.8em; /* 空条目也要有行高：点立得住 */
+  line-height: 1.8;
+  padding-left: 0.85em;
+}
+
+.docs-li-dot {
+  position: absolute;
+  left: 0;
+  color: var(--docs-text-muted);
+  /* 装饰点不进选区：选中列表文字时点的选区底会跟文字选区底叠在一起，
+     出双影；aria-hidden 的装饰也不该被复制进剪贴板 */
+  user-select: none;
+}
+
+/* 空行不靠段距假装：渲染器把每个空行（含仅空格的行）落成 .docs-blank
+   真实空行，高度就是一行行高——编辑器里几行，读视图就几行 */
+
+.docs-code {
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--docs-pane-border);
+  color: var(--docs-text);
+  vertical-align: middle; /* 对齐行中而非坐进基线下的降部空间：不再偏下 */
+  margin: 0 2px; /* 左右与邻字隔开 2px，码块不贴字 */
+}
+
+html[data-theme="day"] .docs-code {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.docs-bold {
+  font-weight: 700;
+  color: var(--docs-text);
+}
+
+.docs-italic {
+  font-style: italic;
+}
+
+.docs-strike {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+
+/* Discord 风格剧透黑块 (Spoiler) */
+.docs-spoiler {
+  display: inline-block;
+  /* 贴字紧凑块：块内行高收紧（不再继承 1.8），块高≈1.25em+内距，小于行盒——
+     剧透行不再被撑高，读视图/编辑器行距从此严格一致（"行距会变"的根源）；
+     vertical-align: middle 与行内码芯片同参：不再顺着基线下的降部空间下坠
+     （中文没有降部，旧版块底多出一截，且灰底把 1.8 行高的空带全吃进块里） */
+  vertical-align: middle;
+  line-height: 1.25;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.22);
+  color: transparent;
+  /* 只过渡底色，文字色瞬时切换：底色淡出与文字淡入并行时，
+     半透明文字叠着半透明遮罩，显隐瞬间会闪（用户报告的偶闪嫌疑） */
+  transition: background-color 0.25s ease;
+}
+
+html[data-theme="day"] .docs-spoiler {
+  background: rgba(28, 28, 30, 0.28);
+}
+
+.docs-spoiler[data-revealed="true"] {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--docs-text);
+  user-select: text;
+}
+
+html[data-theme="day"] .docs-spoiler[data-revealed="true"] {
+  background: rgba(28, 28, 30, 0.08);
+}
+
+/* 卡列尾部收尾行：管理员是同步呼吸徽标，访客是等高空行（原来在卡内，
+   栏目化后移到卡列尾，管整列的底边距节奏） */
+.docs-sync-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 50%;
+  box-sizing: border-box;
+  padding: 2px 20px 4px;
+  justify-content: flex-end;
+  font-size: 11px;
+  color: var(--docs-text-muted);
+  user-select: none;
+}
+
+.docs-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34c759;
+  transition: background-color 0.3s;
+}
+
+.docs-sync-dot.is-syncing {
+  background: #ff9500;
+  animation: docs-pulse 1s infinite;
+}
+
+@keyframes docs-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+/* 访客没有同步徽标行——补一条等高空行撑底边距，节奏与管理员一致 */
+.docs-bottom-spacer {
+  height: 29px;
+}
+
+/* ============ 栏目化：编辑模式专属（标题/副标题输入框 + 添加下一栏目） ============ */
+/* 输入框与展示态同字同位，透明底融入头部；只在 .is-editing 时接管头部 */
+.docs-title-input,
+.docs-subtitle-input {
+  display: none;
+  field-sizing: content; /* 输入框随内容自然伸缩——编辑态与展示态渲染一致 */
+  flex: none; /* 禁 flex 收缩：真放不下时和读视图的 span 一样外溢，不裁字
+                 （宽度兜底在 JS：镜像 span 量宽写 style.width，见 boot） */
+  background: transparent;
+  border: 0;
+  outline: none;
+  padding: 0;
+  color: var(--docs-text);
+  font-family: inherit;
+  user-select: text; /* 头部整体 user-select:none，输入框必须还原文选 */
+  cursor: text;
+  /* 聚焦下划线用 box-shadow 画：border 会撑高盒子、字基线挪动半像素
+     （"字本身像素级变"的病根），阴影不参与布局，切换零位移 */
+  box-shadow: 0 1px 0 0 transparent;
+}
+
+.docs-title-input {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+.docs-subtitle-input {
+  font-size: 12px;
+  color: var(--docs-text-muted);
+  line-height: 1.2;
+  /* 框体比文字宽 6px（fitHeaderInput 的安全余量），文字必须居中——否则
+     余量全堆在右侧，居中的框把文字整体拽左 3px，进出编辑模式就挪一下 */
+  text-align: center;
+}
+
+.docs-title-input::placeholder,
+.docs-subtitle-input::placeholder {
+  color: var(--docs-text-muted);
+  opacity: 0.7;
+}
+
+/* 占位兜宽只在空值时生效：有值时 field-sizing 精确贴字宽，
+   中列（副标题）居中才不横移 */
+.docs-title-input:placeholder-shown,
+.docs-subtitle-input:placeholder-shown {
+  min-width: 6em;
+}
+
+.docs-title-input:focus-visible,
+.docs-subtitle-input:focus-visible {
+  outline: none;
+  box-shadow: 0 1px 0 0 var(--docs-pane-border);
+}
+
+/* 编辑态作用域在单卡：铅笔只切本栏，标题/副标题输入框只在本卡接管 */
+.docs-pane.is-editing .docs-title,
+.docs-pane.is-editing .docs-subtitle {
+  display: none;
+}
+
+.docs-pane.is-editing .docs-title-input,
+.docs-pane.is-editing .docs-subtitle-input {
+  display: inline-block;
+}
+
+/* 输入框与展示态同字同距：字号/字重/字距不一致会让进出编辑模式的瞬间
+   标题栏宽度和基线抖一下。高度也要钉成与展示态行盒完全等高——Chrome
+   对单行输入框常无视 line-height、按字体原生度量撑盒挪字（页眉"首行
+   文字顶部间隙"变化的病根），显式 height+line-height 焊死前后一致 */
+.docs-title-input {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  height: 18px;
+  line-height: 18px;
+}
+
+.docs-subtitle-input {
+  font-size: 12px;
+  height: 14.4px;
+  line-height: 14.4px;
+}
+
+/* 拖拽手柄：⋮⋮ 两列竖点贴左（用户定档再左移 5px），平时安静，仅编辑态亮出 */
+.docs-drag-handle {
+  display: none;
+  flex: none;
+  align-items: center;
+  margin-left: -5px;
+  margin-right: 6px;
+  padding: 3px 1px;
+  border-radius: 4px;
+  color: var(--docs-text-muted);
+  opacity: 0.5;
+  cursor: grab;
+  touch-action: none; /* 手柄上禁掉滚动，指针事件全程归拖拽 */
+}
+
+.docs-layout.is-editing .docs-drag-handle {
+  display: flex;
+}
+
+.docs-drag-handle:hover {
+  opacity: 1;
+  color: var(--docs-text);
+}
+
+.docs-drag-handle:active {
+  cursor: grabbing;
+}
+
+.docs-pane.is-dragging {
+  transition: none; /* 跟手第一：拖拽中关掉自身过渡，松手再滑回卡槽 */
+  z-index: 2;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+/* 添加下一栏目：宽度同栏目卡、高度只到标题栏的虚线空框——中栏的生长
+   边缘，只在编辑模式亮出；点一下长出一栏，动笔才落库。
+   占位净空与 display:none 等价（负 margin 抵掉仍在的 12px 卡列缝）。
+   进出编辑模式只渐隐渐显：占位空间瞬切——贴底有钉底兜着，不在底时
+   框本就在画面外；不做高度生长的挤框形变（用户定档） */
+.docs-add-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 50%;
+  min-height: 0;
+  max-height: 0;
+  margin-top: -12px;
+  box-sizing: border-box;
+  user-select: none; /* 布局层禁选收窄后这里补上：虚线框拖不出选区 */
+  padding: 0 14px;
+  border: 1px dashed transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--docs-text-muted);
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  cursor: pointer;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none; /* 收起态是 0 高的隐形盒：不参与命中 */
+  transition:
+    opacity 0.35s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+/* 编辑模式亮出添加框；栏目清零时也常亮（is-empty）——没有栏目就没有
+   铅笔可进编辑模式，新建入口必须自己站出来 */
+.docs-layout.is-editing .docs-add-pane,
+.docs-layout.is-empty .docs-add-pane {
+  min-height: 40px;
+  max-height: 56px;
+  margin-top: 0;
+  margin-bottom: 24px; /* 让开左下角的身份角标：贴底时虚线框不再压在它上面 */
+  opacity: 1;
+  border-color: var(--docs-pane-border);
+  pointer-events: auto;
+}
+
+/* 退场动画：吸附在展开几何上淡出（is-vanishing 由 boot 在退场瞬间挂上、
+   320ms 后摘除）——几何若先瞬切到收起态，还在淡出的虚线边框会"上跳成
+   一条虚直线"再消失（实测病根）；吸附原地渐隐后几何再静默归位 */
+.docs-add-pane.is-vanishing {
+  min-height: 40px;
+  max-height: 56px;
+  margin-top: 0;
+  margin-bottom: 24px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+.docs-add-pane:hover {
+  border-color: var(--docs-text-muted);
+  color: var(--docs-text);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="day"] .docs-add-pane:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+/* 左下角身份角标：与卡页 .fortune-logout 同位同气质——角落里的安静出口。
+   名字与动作同灰并列（弱化色），只有动作可点；悬停动作才亮起，
+   名字与分隔符绝不联动；颜色走主题令牌适配昼夜 */
+.docs-identity {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 2; /* 与日夜切换钮同层：星野与面板之上 */
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none; /* 布局层禁选收窄后这里补上：角标拖不出选区 */
+  color: var(--docs-text-muted);
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  user-select: none;
+}
+
+.docs-identity-action {
+  color: inherit; /* 与名字同一灰，悬停才亮 */
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 6px 2px;
+  margin: -6px 0; /* 扩大热区但不挤动布局 */
+  font: inherit;
+  letter-spacing: inherit;
+  transition: color 0.25s ease;
+}
+
+.docs-identity-action:hover {
+  color: var(--docs-text);
+}
+
+/* 删除撤回浮条：列底居中浮出的玻璃条（虚线框同气质），8 秒自散。
+   瞬态要务，压在身份角标与月亮之上（z 3） */
+.docs-undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(80vw, 480px);
+  padding: 10px 16px;
+  border: 1px solid var(--docs-pane-border);
+  border-radius: 12px;
+  background: var(--docs-pane-bg);
+  backdrop-filter: blur(14px) saturate(1.15);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  box-shadow: var(--docs-pane-shadow);
+  color: var(--docs-text);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  transform: translate(-50%, 12px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.25s,
+    background-color 1.2s linear,
+    border-color 1.2s linear;
+}
+
+.docs-undo-toast.is-visible {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s,
+    background-color 1.2s linear,
+    border-color 1.2s linear;
+}
+
+.docs-undo-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docs-undo-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--docs-pane-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--docs-text);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.docs-undo-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="day"] .docs-undo-btn:hover {
+  background: rgba(28, 28, 30, 0.06);
+}
+
+/* ============ CM6 即时渲染编辑器（v2，plv- 前缀） ============ */
+/* 挂载位与只读视图的显隐全走类切换（CSP 禁内联 style） */
+/* position:relative：上传浮条的定位锚（编辑器容器） */
+.docs-editor-mount { display: none; position: relative; }
+.docs-editor-mount.is-active { display: block; }
+.docs-article-view.is-hidden { display: none; }
+
+.cm-editor {
+  background: transparent;
+  color: var(--docs-text);
+  font-size: 14px;
+}
+
+/* 内核主题运行时注入 <style>（同特异性、后到者胜），必须 !important 压住；
+   contenteditable 的 UA 焦点环同理——焦点指示交给光标本身 */
+.cm-editor.cm-focused,
+.cm-content:focus,
+.cm-content:focus-visible {
+  outline: none !important;
+}
+
+.cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  overflow-x: hidden;
+  /* 选区/光标图层的包含块锚回 scroller——backdrop-filter 会把绝对定位
+     后代的包含块抢到面板层，选区矩形会整体错位画到面板底部 */
+  position: relative;
+  z-index: 0;
+}
+
+/* 原生光标色：!important 防内核无条件注入 caret-color: transparent 压制
+   （drawSelection 移除后，原生光标就是唯一光标） */
+.cm-editor .cm-content {
+  /* 底距与只读视图同规：收尾行在卡列尾部，卡内自己兜住底缘 */
+  padding: 16px 20px 12px;
+  caret-color: var(--docs-text) !important;
+  user-select: text; /* 布局层禁选会继承进来，编辑器正文必须还原 */
+  /* 必须显式补上：内核的运行时注入主题被 CSP 拦截，缺了它 content 是
+     white-space:normal——Chromium 会把用户敲的每个空格自动替换成 U+00A0
+     不换行空格（防折叠），## 后面跟一个标题就哑了，且肉眼无从分辨 */
+  white-space: pre-wrap;
+}
+
+.cm-line {
+  padding: 0;
+  line-height: 1.8;
+}
+
+.cm-cursor,
+.cm-dropCursor {
+  border-left-color: var(--docs-text);
+}
+
+/* 选区回归浏览器原生绘制：编辑器已去掉 drawSelection 自绘图层——其绝对
+   定位矩形在本内核里坐标基准错位，整叠画到面板底部（"底部黑块"根源）。
+   原生选区永远画在文字本身，任何包含块/滚动状态都不会错位。
+   !important + 提升特异性：防内核若无条件注入"隐藏原生选区"主题时被压住 */
+.cm-editor .cm-content ::selection,
+.cm-editor .cm-content::selection {
+  background: rgba(255, 255, 255, 0.18) !important;
+}
+
+html[data-theme="day"] .cm-editor .cm-content ::selection,
+html[data-theme="day"] .cm-editor .cm-content::selection {
+  background: rgba(28, 28, 30, 0.15) !important;
+}
+
+.docs-article-view ::selection {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+html[data-theme="day"] .docs-article-view ::selection {
+  background: rgba(28, 28, 30, 0.15);
+}
+
+/* 标题行：字号与只读渲染器同档（14px 正文上 24/20/16）、行高按级别恒定——
+   显隐切换绝不引起跳动。间距必须走 padding：.cm-line 的 margin 不进内核
+   高度图，选区/光标图层按块高定位，margin 会造成矩形错位（底部残块根源之一） */
+/* 段距全走 padding（margin 不进内核高度图，选区/光标图层会错位）：
+   数值 = 读视图 .docs-h* 外距的折叠值（top=18/14/12，bottom=8/6/5），
+   两边块间距逐案对齐（像素差分定位的"进编辑间距变小"病根） */
+.cm-line.plv-heading-1 {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.4;
+  padding-top: 18px;
+  padding-bottom: 8px;
+}
+
+.cm-line.plv-heading-2 {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  padding-top: 14px;
+  padding-bottom: 6px;
+}
+
+.cm-line.plv-heading-3 {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding-top: 12px;
+  padding-bottom: 5px;
+}
+
+.cm-line.plv-heading-1:first-child,
+.cm-line.plv-heading-2:first-child,
+.cm-line.plv-heading-3:first-child {
+  padding-top: 0;
+}
+
+/* 相邻标题在读视图外距折叠（取 max）：编辑器没有折叠，把前者的
+   padding-bottom 收回，总距 = 后者 padding-top（各对里它恒是较大值） */
+.cm-line[class*="plv-heading"]:has(+ .cm-line[class*="plv-heading"]) {
+  padding-bottom: 0;
+}
+
+/* 围栏代码块行底纹（等宽） */
+.cm-line.plv-fence {
+  background: rgba(255, 255, 255, 0.045);
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 0.93em;
+}
+
+html[data-theme="day"] .cm-line.plv-fence {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+/* 引用行：左侧竖线；引用符隐藏后文字贴线 */
+.cm-line.plv-quote {
+  border-left: 3px solid var(--docs-pane-border);
+  padding-left: 10px;
+  color: var(--docs-text-muted);
+}
+
+/* 显形的语法标记：弱化色，不与正文争抢 */
+.plv-token-reveal {
+  color: var(--docs-text-muted);
+  letter-spacing: 0.2px;
+}
+
+/* 行内正文样式 */
+.plv-bold { font-weight: 700; }
+
+.plv-italic { font-style: italic; }
+
+/* 行内码芯片与读视图 .docs-code 同参同距：定值字号（0.92em 在标题里
+   会放大到 18px+，粗糙感来源）、同内距、同行中对齐、左右 2px 隔离 */
+.plv-code {
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--docs-pane-border);
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+html[data-theme="day"] .plv-code {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.plv-strike { text-decoration: line-through; }
+
+/* 剧透黑块：光标在外遮罩，在内就地展开可编辑（内距与读视图 .docs-spoiler 同规） */
+.plv-spoiler {
+  /* 与读视图 .docs-spoiler 同规的贴字紧凑块：inline-block + 块内行高 1.25
+     + vertical-align: middle——两侧盒模型一致，行盒都不被撑（详见读视图侧注释） */
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1.25;
+  background: rgba(255, 255, 255, 0.22);
+  color: transparent;
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: pointer;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+html[data-theme="day"] .plv-spoiler {
+  background: rgba(28, 28, 30, 0.28);
+}
+
+.plv-spoiler.is-open {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--docs-text);
+  cursor: text;
+}
+
+html[data-theme="day"] .plv-spoiler.is-open {
+  background: rgba(28, 28, 30, 0.08);
+}
+
+
+/* 竖屏切换阈值：910px（用户定档，主栏放宽切换点） */
+@media (max-width: 910px) {
+  .docs-layout {
+    /* 顶距保持与横屏一致的 24px；
+       右侧 70px + 留槽 10px = 80px：考虑滚动条与月亮视觉重心，
+       内容右缘与横屏同位（留槽吃内距不吃内容）；
+       左侧同步保持绝对对称的 80px */
+    padding: calc(24px + env(safe-area-inset-top, 0px))
+             calc(70px + env(safe-area-inset-right, 0px))
+             calc(24px + env(safe-area-inset-bottom, 0px))
+             calc(80px + env(safe-area-inset-left, 0px));
+  }
+
+  .docs-pane,
+  .docs-add-pane,
+  .docs-sync-badge {
+    width: 100%;
+  }
+}
+
+/* 最窄档：≤600px（手机竖屏）——栏目卡左右近乎贯贴到两头（仅留 5px 呼吸缝 +
+   刘海安全区）。页标题钉在顶部星空带（上下左右居中）；滚动区从月亮钮下沿
+   （= 首卡顶边 66px）起步：卡片上滚到这条线被裁掉，永不滚进标题带 */
+@media (max-width: 600px) {
+  .docs-layout {
+    inset: calc(66px + env(safe-area-inset-top, 0px)) 0 0 0;
+    padding: 0 calc(5px + env(safe-area-inset-right, 0px))
+             calc(24px + env(safe-area-inset-bottom, 0px))
+             calc(5px + env(safe-area-inset-left, 0px));
+  }
+
+  .docs-page-title {
+    display: block;
+  }
+
+  /* 撤回浮条上移一层：窄屏里身份角标同在列底，居中浮条会压到它 */
+  .docs-undo-toast {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* 触屏：昼夜切换瞬时换装——1.2s 全屏颜色渐变会让玻璃卡的 backdrop-filter
+   每帧重采样，手机上画面抽搐（卡页早有同款处理，两页同拍）；
+   桌面端保留渐变仪式感 */
+@media (hover: none) and (pointer: coarse) {
+  html,
+  .login-background,
+  .login-background::before,
+  .theme-toggle,
+  .theme-toggle * {
+    transition: none !important;
+  }
+}
+
+/* ============ 滚动条自绘 ============ */
+/* 原生滚动条的箭头按钮与直角滑块和玻璃面板气质不合：箭头按钮退场、
+   圆角细滑块、透明轨道，悬停提亮，日夜两套配色。仅 Chromium/Edge 生效
+   （Firefox 忽略这组伪元素、回落原生条，无碍使用；不设 scrollbar-color
+   等标准属性——设了 Chrome 会优先标准属性、废弃这组自绘） */
+.docs-layout::-webkit-scrollbar,
+.docs-body-inner::-webkit-scrollbar,
+.cm-editor .cm-scroller::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.docs-layout::-webkit-scrollbar-button,
+.docs-body-inner::-webkit-scrollbar-button,
+.cm-editor .cm-scroller::-webkit-scrollbar-button,
+.docs-layout::-webkit-scrollbar-corner,
+.docs-body-inner::-webkit-scrollbar-corner,
+.cm-editor .cm-scroller::-webkit-scrollbar-corner {
+  display: none; /* 箭头按钮与拐角全部退场 */
+}
+
+.docs-layout::-webkit-scrollbar-track,
+.docs-body-inner::-webkit-scrollbar-track,
+.cm-editor .cm-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.docs-layout::-webkit-scrollbar-thumb,
+.docs-body-inner::-webkit-scrollbar-thumb,
+.cm-editor .cm-scroller::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  border: 2.5px solid transparent; /* 内缩出细滑块视觉 */
+  background-clip: padding-box;
+}
+
+.docs-layout::-webkit-scrollbar-thumb:hover,
+.docs-body-inner::-webkit-scrollbar-thumb:hover,
+.cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+  background-clip: padding-box;
+}
+
+html[data-theme="day"] .docs-layout::-webkit-scrollbar-thumb,
+html[data-theme="day"] .docs-body-inner::-webkit-scrollbar-thumb,
+html[data-theme="day"] .cm-editor .cm-scroller::-webkit-scrollbar-thumb {
+  background: rgba(28, 28, 30, 0.18);
+  background-clip: padding-box;
+}
+
+html[data-theme="day"] .docs-layout::-webkit-scrollbar-thumb:hover,
+html[data-theme="day"] .docs-body-inner::-webkit-scrollbar-thumb:hover,
+html[data-theme="day"] .cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: rgba(28, 28, 30, 0.38);
+  background-clip: padding-box;
+}
+
+/* ===================== 图片域：徽章 / 块图 / 上传浮条 ===================== */
+
+/* 行内徽章：双环链（曲别针形）线性 SVG 图标（用户选型 2026-10-07）——
+   矢量描边任何字号都锐利，stroke=currentColor 跟随主题文字色；
+   复制由编辑器 copy 拦截兑换成 U+FFFC，视觉与复制两层分离 */
+.plv-img-badge {
+  display: inline-flex;
+  width: 1.1em;
+  height: 1.1em;
+  vertical-align: -0.16em;
+  margin: 0 0.12em;
+  color: var(--docs-text-muted);
+  cursor: default;
+}
+.plv-img-badge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0.85;
+}
+
+/* 块图：等尺寸占位的地基——宽高比来自图片元数据（入库一次，渲染只查库），
+   图来没来容器尺寸纹丝不动，页面绝不跳 */
+.plv-img-block {
+  position: relative;
+  max-width: 100%;
+  margin: 6px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(127, 127, 127, 0.14);
+  /* 宽高比可过渡：元数据落地时占位从 16/9 平滑长成真实比例（高度动画跟随）；
+     filter 过渡服务剧透盖的模糊揭晓 */
+  transition: aspect-ratio 0.3s ease, filter 0.35s ease;
+}
+.plv-img-block.is-unknown {
+  aspect-ratio: 16 / 9;
+  max-height: 220px;
+}
+.plv-img-block::before {
+  /* 加载中骨架：斜向流光扫过。淡出走透明度（display:none 会掐断过渡），
+     图片淡入与骨架淡出交叉进行，加载完成不再是"闪变" */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 30%,
+    rgba(127, 127, 127, 0.12) 45%,
+    rgba(127, 127, 127, 0.2) 50%,
+    rgba(127, 127, 127, 0.12) 55%,
+    transparent 70%
+  );
+  background-size: 240% 100%;
+  animation: plv-img-shimmer 1.4s ease-in-out infinite;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+@keyframes plv-img-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+.plv-img-block.is-loaded::before,
+.plv-img-block.is-broken::before {
+  opacity: 0;
+  animation: none; /* 停掉流光：透明后不再空转烧 GPU */
+}
+.plv-img-block img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.plv-img-block.is-loaded img {
+  opacity: 1;
+}
+/* 失败/源图失效：原地原尺寸（aspect-ratio 保留），虚线框 + 提示文字 */
+.plv-img-block.is-broken {
+  border: 1.5px dashed rgba(127, 127, 127, 0.4);
+  min-height: 88px;
+}
+.plv-img-block.is-broken::after {
+  content: "源图失效：" attr(data-img);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: var(--docs-text-muted);
+  padding: 8px;
+  text-align: center;
+  word-break: break-all;
+}
+
+/* 上传中占位框：等尺寸容器 + 中央文案；shimmer 骨架动画沿用 .plv-img-block::before */
+.plv-img-uploading-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: var(--docs-text-muted);
+  padding: 8px;
+}
+
+/* 占位保底：元数据未到手的块图也立得住（不再 0 高隐形）——
+   图来没来、库里有没有，占位框永远是可见的一块地皮 */
+.plv-img-block:not(.is-loaded):not(.is-broken) {
+  min-height: 96px;
+}
+
+/* ===================== 图片域二期：光标落点 / 剧透盖 / 动画丝滑化 ===================== */
+
+/* 编辑器块图的入场：标记落笔（上传完成/粘贴）时轻浮起，不是凭空一闪。
+   只限编辑器——读视图每次进出编辑都整体重排，入场动画会反复重播烦人 */
+@keyframes plv-img-enter {
+  from { opacity: 0; transform: translateY(6px); }
+}
+.docs-editor-mount .plv-img-block {
+  animation: plv-img-enter 0.35s ease;
+}
+
+/* 剧透盖（编辑器 .plv-img-cover / 读视图 .docs-img-cover 同参）：
+   本体模糊+盖色，点击揭晓——模糊渐散是"丝滑"的主秀 */
+.plv-img-cover,
+.docs-img-cover {
+  position: relative;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.plv-img-cover::before,
+.docs-img-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: opacity 0.25s ease;
+}
+html[data-theme="day"] .plv-img-cover::before,
+html[data-theme="day"] .docs-img-cover::before {
+  background: rgba(28, 28, 30, 0.28);
+}
+.plv-img-cover:not([data-revealed="true"]) .plv-img-block,
+.docs-img-cover:not([data-revealed="true"]) .plv-img-block {
+  filter: blur(14px) saturate(0.8);
+}
+.plv-img-cover[data-revealed="true"]::before,
+.docs-img-cover[data-revealed="true"]::before {
+  opacity: 0;
+}
+.plv-img-cover[data-revealed="true"],
+.docs-img-cover[data-revealed="true"] .plv-img-block {
+  cursor: default;
+}
+/* 被剧透包住的行内徽章：迷你盖（编辑器侧；读视图由文字剧透的 span
+   天然包住徽章，无需另做） */
+.plv-img-badge-cover {
+  display: inline-flex;
+  position: relative;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.plv-img-badge-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: opacity 0.25s ease;
+}
+html[data-theme="day"] .plv-img-badge-cover::before {
+  background: rgba(28, 28, 30, 0.28);
+}
+.plv-img-badge-cover[data-revealed="true"]::before {
+  opacity: 0;
+}
+.plv-img-badge-cover[data-revealed="true"] {
+  cursor: default;
+}
+
+/* 保留试验代码 ⟦img:x⟧：块图位只改"高度一行"，其余外观完全按正常块图
+   （实底、圆角、边框全不覆盖）。x 是字面保留名，库里永远没有它，所以
+   不查元数据、不装图。行高 1.8em 与正文同高（.docs-p / .cm-line 均 1.8）；
+   height 压过 is-unknown 的 16/9 与 min-height:96px 保底 */
+/* 示例框天生带 is-loaded（见 JS）：流光因此停止、min-height:96px 保底
+   那条 :not(.is-loaded) 规则也自动不匹配——一行高不再靠提特异度硬压 */
+.plv-img-block.is-sample {
+  height: 1.8em;
+  min-height: 1.8em;
+  max-height: 1.8em;
+  aspect-ratio: auto;
+}

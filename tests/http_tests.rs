@@ -4,7 +4,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tianting::storage::{FortuneStore, IdentityStore, PloveStore};
+use tianting::storage::{FortuneStore, IdentityStore, DocsStore};
 use tianting::limiter::AuthRateLimiter;
 use tianting::mail::{MailDeliveryError, Mailer};
 use tianting::http::{create_router, AppState};
@@ -51,14 +51,14 @@ pub struct TestHarness {
 pub fn harness(auth_limit: usize) -> TestHarness {
     let directory = tempfile::tempdir().expect("temp dir");
     let db_path = directory.path().join("test.sqlite3");
-    let plove_db_path = directory.path().join("test_plove.sqlite3");
+    let docs_db_path = directory.path().join("test_docs.sqlite3");
     let store = IdentityStore::new(&db_path).expect("store");
-    let plove_store = PloveStore::new(&plove_db_path).expect("plove store");
+    let docs_store = DocsStore::new(&docs_db_path).expect("docs store");
     let mailer = RecordingMailer::new();
     let state = AppState::new(
         Arc::new(store),
         Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
-        Arc::new(plove_store),
+        Arc::new(docs_store),
         Arc::new(AuthRateLimiter::new(auth_limit, 60.0)),
         mailer.clone(),
         "avum.cc",
@@ -246,9 +246,12 @@ async fn login_page_and_assets_are_served() {
         ("/assets/login-background.js", "text/javascript; charset=utf-8"),
         ("/assets/loading-overlay.css", "text/css; charset=utf-8"),
         ("/assets/loading-overlay.js", "text/javascript; charset=utf-8"),
+        ("/assets/identity-badge.js", "text/javascript; charset=utf-8"),
+        ("/assets/docs.css", "text/css; charset=utf-8"),
+        ("/assets/docs-boot.js", "text/javascript; charset=utf-8"),
+        ("/assets/docs-live-preview.js", "text/javascript; charset=utf-8"),
         ("/assets/plove.css", "text/css; charset=utf-8"),
-        ("/assets/plove-boot.js", "text/javascript; charset=utf-8"),
-        ("/assets/plove-live-preview.js", "text/javascript; charset=utf-8"),
+        ("/assets/plove-blank.js", "text/javascript; charset=utf-8"),
         ("/assets/vendor/cm-core.js", "text/javascript; charset=utf-8"),
         ("/assets/comet-card.css", "text/css; charset=utf-8"),
         ("/assets/comet-card.js", "text/javascript; charset=utf-8"),
@@ -263,9 +266,9 @@ async fn login_page_and_assets_are_served() {
 }
 
 #[tokio::test]
-async fn plove_page_is_served() {
+async fn docs_and_plove_pages_are_served() {
     let harness = harness(100);
-    for path in ["/plove", "/plove/"] {
+    for path in ["/plove", "/plove/", "/docs", "/docs/"] {
         let reply = send(&harness.router, get(path, "avum.cc")).await;
         assert_eq!(reply.status, 200, "{path}");
         assert_eq!(
@@ -479,12 +482,12 @@ async fn unconfigured_mailer_returns_email_unavailable() {
     let directory = tempfile::tempdir().expect("temp dir");
     let db_path = directory.path().join("test.sqlite3");
     let store = IdentityStore::new(&db_path).expect("store");
-    let plove_db_path = directory.path().join("test_plove2.sqlite3");
-    let plove_store = PloveStore::new(&plove_db_path).expect("plove store");
+    let docs_db_path = directory.path().join("test_docs2.sqlite3");
+    let docs_store = DocsStore::new(&docs_db_path).expect("docs store");
     let state = AppState::new(
         Arc::new(store),
         Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
-        Arc::new(plove_store),
+        Arc::new(docs_store),
         Arc::new(AuthRateLimiter::new(100, 60.0)),
         Arc::new(tianting::mail::UnavailableMailer),
         "avum.cc",
@@ -583,11 +586,11 @@ async fn username_check_has_independent_rate_limit() {
 }
 
 #[tokio::test]
-async fn plove_content_authorization_and_persistence() {
+async fn docs_content_authorization_and_persistence() {
     let harness = harness(100);
 
     // 1. 游客读取：公开可读；全新库播了 intro 种子栏目，can_edit 为 false
-    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
     assert_eq!(guest_reply.status, 200);
     let guest_json = guest_reply.json();
     assert_eq!(guest_json["can_edit"], false);
@@ -600,7 +603,7 @@ async fn plove_content_authorization_and_persistence() {
 
     // 2. 匿名写：拒绝 401
     let anon_save = send(&harness.router, json_post(
-        "/api/plove/content", "avum.cc", "https://avum.cc",
+        "/api/docs/content", "avum.cc", "https://avum.cc",
         r##"{"content":"# 恶意内容"}"##,
     )).await;
     assert_eq!(anon_save.status, 401);
@@ -621,7 +624,7 @@ async fn plove_content_authorization_and_persistence() {
 
     let create = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/content")
+        .uri("/api/docs/content")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -639,7 +642,7 @@ async fn plove_content_authorization_and_persistence() {
 
     let update = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/content")
+        .uri("/api/docs/content")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -653,7 +656,7 @@ async fn plove_content_authorization_and_persistence() {
     assert_eq!(update.json()["id"], "intro");
 
     // 4. 游客再读：两栏按序，intro 内容已更新
-    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
     let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0]["id"], "intro");
@@ -665,7 +668,7 @@ async fn plove_content_authorization_and_persistence() {
     // 4.5 重排：新栏排到最前；带 position 新建则插到中间
     let reorder = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/reorder")
+        .uri("/api/docs/reorder")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -678,7 +681,7 @@ async fn plove_content_authorization_and_persistence() {
 
     let create2 = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/content")
+        .uri("/api/docs/content")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -692,7 +695,7 @@ async fn plove_content_authorization_and_persistence() {
     let middle_id = created2["id"].as_str().expect("middle section id").to_string();
 
     // 游客三读：重排与插位都生效
-    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
     let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
     assert_eq!(sections.len(), 3);
     assert_eq!(sections[0]["id"], new_id);
@@ -713,7 +716,7 @@ async fn plove_content_authorization_and_persistence() {
     let token = cookie_token(&register, "__Host-avum_session").expect("bob session");
     let forbidden = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/content")
+        .uri("/api/docs/content")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -726,13 +729,13 @@ async fn plove_content_authorization_and_persistence() {
 }
 
 #[tokio::test]
-async fn plove_delete_section_archives_and_restores() {
+async fn docs_delete_section_archives_and_restores() {
     let harness = harness(100);
 
     // 1. 匿名删：401
     let anon_delete = send(&harness.router, Request::builder()
         .method("DELETE")
-        .uri("/api/plove/section")
+        .uri("/api/docs/section")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -756,7 +759,7 @@ async fn plove_delete_section_archives_and_restores() {
 
     let create = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/content")
+        .uri("/api/docs/content")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -782,7 +785,7 @@ async fn plove_delete_section_archives_and_restores() {
     let bob_token = cookie_token(&register, "__Host-avum_session").expect("bob session");
     let forbidden = send(&harness.router, Request::builder()
         .method("DELETE")
-        .uri("/api/plove/section")
+        .uri("/api/docs/section")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -794,7 +797,7 @@ async fn plove_delete_section_archives_and_restores() {
     // 4. 管理员删：200；再删一次（幂等）仍 200；库里不再有这一行
     let delete = send(&harness.router, Request::builder()
         .method("DELETE")
-        .uri("/api/plove/section")
+        .uri("/api/docs/section")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -806,7 +809,7 @@ async fn plove_delete_section_archives_and_restores() {
 
     let delete_again = send(&harness.router, Request::builder()
         .method("DELETE")
-        .uri("/api/plove/section")
+        .uri("/api/docs/section")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -815,7 +818,7 @@ async fn plove_delete_section_archives_and_restores() {
         .unwrap()).await;
     assert_eq!(delete_again.status, 200, "{:?}", delete_again.body);
 
-    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
     let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0]["id"], "intro");
@@ -823,7 +826,7 @@ async fn plove_delete_section_archives_and_restores() {
     // 4.5 解档找回：原行原 id 回到指定位（插到最前），列表恢复两栏
     let restore = send(&harness.router, Request::builder()
         .method("POST")
-        .uri("/api/plove/section/restore")
+        .uri("/api/docs/section/restore")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")
@@ -836,7 +839,7 @@ async fn plove_delete_section_archives_and_restores() {
     assert_eq!(restore.json()["ok"], true);
     assert_eq!(restore.json()["id"], doomed_id.as_str());
 
-    let guest_reply = send(&harness.router, get("/api/plove/content", "avum.cc")).await;
+    let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
     let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0]["id"], doomed_id.as_str());
@@ -846,7 +849,7 @@ async fn plove_delete_section_archives_and_restores() {
     // 5. 缺 id 字段：400
     let missing_id = send(&harness.router, Request::builder()
         .method("DELETE")
-        .uri("/api/plove/section")
+        .uri("/api/docs/section")
         .header("host", "avum.cc")
         .header("origin", "https://avum.cc")
         .header("content-type", "application/json")

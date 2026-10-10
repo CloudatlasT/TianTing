@@ -431,7 +431,7 @@ pub async fn card_checkin(
 }
 
 /// 获取中枢台栏目列表（公开可读，附带当前用户是否为管理员的权限指示）
-pub async fn plove_get_content(
+pub async fn docs_get_content(
     State(state): State<crate::http::AppState>,
     request: Request,
 ) -> Response {
@@ -452,8 +452,8 @@ pub async fn plove_get_content(
         false
     };
 
-    let plove = state.plove.clone();
-    let sections = tokio::task::spawn_blocking(move || plove.list_sections())
+    let docs = state.docs.clone();
+    let sections = tokio::task::spawn_blocking(move || docs.list_sections())
         .await
         .ok()
         .and_then(|res| res.ok())
@@ -480,7 +480,7 @@ pub async fn plove_get_content(
 
 /// 保存中枢台栏目（仅管理员苏迁安硬鉴权可写）：
 /// 带 id 更新已有栏目，不带 id（或 id 不存在）新建并返回真实 id
-pub async fn plove_save_content(
+pub async fn docs_save_content(
     State(state): State<crate::http::AppState>,
     request: Request,
 ) -> Response {
@@ -538,14 +538,14 @@ pub async fn plove_save_content(
         return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
     }
 
-    let plove = state.plove.clone();
+    let docs = state.docs.clone();
     let save_res = tokio::task::spawn_blocking(move || {
         if let Some(id) = section_id {
-            if plove.update_section(&id, &title, &subtitle, &content)? {
+            if docs.update_section(&id, &title, &subtitle, &content)? {
                 return Ok(id);
             }
         }
-        plove.create_section(&title, &subtitle, &content, position)
+        docs.create_section(&title, &subtitle, &content, position)
     })
     .await;
 
@@ -558,7 +558,7 @@ pub async fn plove_save_content(
 }
 
 /// 重排中枢台栏目（仅管理员）：按给定 id 顺序落 position
-pub async fn plove_reorder_sections(
+pub async fn docs_reorder_sections(
     State(state): State<crate::http::AppState>,
     request: Request,
 ) -> Response {
@@ -593,8 +593,8 @@ pub async fn plove_reorder_sections(
         return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
     }
 
-    let plove = state.plove.clone();
-    let reorder_res = tokio::task::spawn_blocking(move || plove.reorder_sections(&ids)).await;
+    let docs = state.docs.clone();
+    let reorder_res = tokio::task::spawn_blocking(move || docs.reorder_sections(&ids)).await;
 
     match reorder_res {
         Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
@@ -605,7 +605,7 @@ pub async fn plove_reorder_sections(
 /// 删除中枢台栏目（仅管理员苏迁安硬鉴权可删）：底层归档并非真删——
 /// 数据留底（archived=1），uuid 行各归各、同名栏互不覆盖；可走 restore 解档。
 /// id 不存在视作已删成（幂等，重复拽删不报错）
-pub async fn plove_delete_section(
+pub async fn docs_delete_section(
     State(state): State<crate::http::AppState>,
     request: Request,
 ) -> Response {
@@ -640,8 +640,8 @@ pub async fn plove_delete_section(
         return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
     }
 
-    let plove = state.plove.clone();
-    let delete_res = tokio::task::spawn_blocking(move || plove.archive_section(&section_id)).await;
+    let docs = state.docs.clone();
+    let delete_res = tokio::task::spawn_blocking(move || docs.archive_section(&section_id)).await;
 
     match delete_res {
         Ok(Ok(_)) => Json(serde_json::json!({ "ok": true })).into_response(),
@@ -651,7 +651,7 @@ pub async fn plove_delete_section(
 
 /// 解档归档栏目（仅管理员）：按 id 解档并放回指定位，返回该栏身份。
 /// 撤回窗口内原行原样找回，不产生新 id
-pub async fn plove_restore_section(
+pub async fn docs_restore_section(
     State(state): State<crate::http::AppState>,
     request: Request,
 ) -> Response {
@@ -687,10 +687,10 @@ pub async fn plove_restore_section(
         return ApiError::new("仅管理员拥有中枢台编辑权限", 403, "forbidden").into_response();
     }
 
-    let plove = state.plove.clone();
+    let docs = state.docs.clone();
     let restore_id = section_id.clone();
     let restore_res =
-        tokio::task::spawn_blocking(move || plove.restore_section(&restore_id, position)).await;
+        tokio::task::spawn_blocking(move || docs.restore_section(&restore_id, position)).await;
 
     match restore_res {
         Ok(Ok(true)) => {
@@ -742,7 +742,7 @@ fn sanitize_image_name(raw: Option<&str>) -> String {
 /// 上传图片（仅管理员）：收图字节 → 登记（查重定名）→ 服务端转传图床 →
 /// 补链激活 → 返回最终名字与站内短链。图字节经 localhost/家宽上行，
 /// 服务器公网带宽与图床直链分发互不沾边。
-pub async fn plove_upload_image(
+pub async fn docs_upload_image(
     State(state): State<crate::http::AppState>,
     request: Request,
 ) -> Response {
@@ -843,9 +843,9 @@ pub async fn plove_upload_image(
     // 内容指纹去重：同一张图粘 N 次只有第一次真的上传图床
     // （图床对重复上传会直接拒绝，本地复用才是根治）
     {
-        let plove = state.plove.clone();
+        let docs = state.docs.clone();
         let digest_hex = sha256_hex.clone();
-        let reused = match tokio::task::spawn_blocking(move || plove.find_active_by_sha256(&digest_hex)).await {
+        let reused = match tokio::task::spawn_blocking(move || docs.find_active_by_sha256(&digest_hex)).await {
             Ok(Ok(Some(record))) => Some(record),
             _ => None,
         };
@@ -859,9 +859,9 @@ pub async fn plove_upload_image(
         }
     }
 
-    let plove = state.plove.clone();
+    let docs = state.docs.clone();
     let (record_id, final_name) = match tokio::task::spawn_blocking(move || {
-        plove.register_image(
+        docs.register_image(
             &requested_name,
             width,
             height,
@@ -879,8 +879,8 @@ pub async fn plove_upload_image(
 
     // 转传图床（服务端持有 key）；失败留 failed 痕，前端零插入
     let Some(config) = state.picgo.clone() else {
-        let plove = state.plove.clone();
-        let _ = tokio::task::spawn_blocking(move || plove.mark_image_failed(&record_id)).await;
+        let docs = state.docs.clone();
+        let _ = tokio::task::spawn_blocking(move || docs.mark_image_failed(&record_id)).await;
         return ApiError::new("图床未配置（secrets/picgo.json）", 503, "picgo_unconfigured")
             .into_response();
     };
@@ -895,15 +895,15 @@ pub async fn plove_upload_image(
         Ok(url) => url,
         Err(error) => {
             tracing::warn!(error = %error, "图片转传图床失败");
-            let plove = state.plove.clone();
-            let _ = tokio::task::spawn_blocking(move || plove.mark_image_failed(&record_id)).await;
+            let docs = state.docs.clone();
+            let _ = tokio::task::spawn_blocking(move || docs.mark_image_failed(&record_id)).await;
             return ApiError::new("图床转传失败", 502, "picgo_upload_failed").into_response();
         }
     };
 
-    let plove = state.plove.clone();
+    let docs = state.docs.clone();
     let linked =
-        tokio::task::spawn_blocking(move || plove.link_image(&record_id, &direct_url)).await;
+        tokio::task::spawn_blocking(move || docs.link_image(&record_id, &direct_url)).await;
     match linked {
         Ok(Ok(true)) => Json(serde_json::json!({
             "name": final_name,
@@ -950,7 +950,7 @@ fn percent_decode(value: &str) -> String {
 /// 中转分发：站内短链 /i/{名字} → 302 到图床直链。
 /// 三道门：地址栏直开（Sec-Fetch-Dest: document）404、无登录 404、
 /// 记录非 active（未补链/失败）404。指路不搬字节，图片流量直连图床。
-pub async fn plove_image_redirect(
+pub async fn docs_image_redirect(
     State(state): State<crate::http::AppState>,
     axum::extract::Path(name): axum::extract::Path<String>,
     request: Request,
@@ -982,8 +982,8 @@ pub async fn plove_image_redirect(
         return ApiError::new("资源不存在", 404, "not_found").into_response();
     }
 
-    let plove = state.plove.clone();
-    let record = match tokio::task::spawn_blocking(move || plove.lookup_image(&name)).await {
+    let docs = state.docs.clone();
+    let record = match tokio::task::spawn_blocking(move || docs.lookup_image(&name)).await {
         Ok(Ok(Some(record))) => record,
         _ => return ApiError::new("资源不存在", 404, "not_found").into_response(),
     };
@@ -1004,7 +1004,7 @@ pub async fn plove_image_redirect(
 
 /// 图片元数据（登录即可读）：宽高给占位容器等尺寸撑住用，
 /// 渲染现场只查这里，不再碰图本体
-pub async fn plove_image_meta(
+pub async fn docs_image_meta(
     State(state): State<crate::http::AppState>,
     axum::extract::Path(name): axum::extract::Path<String>,
     request: Request,
@@ -1023,8 +1023,8 @@ pub async fn plove_image_meta(
     if !authenticated {
         return ApiError::new("资源不存在", 404, "not_found").into_response();
     }
-    let plove = state.plove.clone();
-    let record = match tokio::task::spawn_blocking(move || plove.lookup_image(&name)).await {
+    let docs = state.docs.clone();
+    let record = match tokio::task::spawn_blocking(move || docs.lookup_image(&name)).await {
         Ok(Ok(Some(record))) => record,
         _ => return ApiError::new("资源不存在", 404, "not_found").into_response(),
     };

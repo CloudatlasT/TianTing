@@ -1,5 +1,5 @@
-//! plove 独立存储域：栏目（section）与内容管理。
-//! 与身份域 identity.db 完全物理隔离，采用独立的 SQLite 文件（data/plove.db），
+//! docs 独立存储域：栏目（section）与内容管理。
+//! 与身份域 identity.db 完全物理隔离，采用独立的 SQLite 文件（data/docs.db），
 //! 支持 WAL 模式与独立迁移，未来可平滑替换为自定义文件格式。
 //! 一个栏目 = documents 表一行（标题/副标题/正文/排序位）。
 
@@ -19,18 +19,18 @@ pub const DEFAULT_SECTION_SUBTITLE: &str = "前言";
 pub const DEFAULT_SECTION_CONTENT: &str = "# 欢迎来到『绘妄』酒馆\n\n中枢台已建立。支持 **粗体**、*斜体*、~~删除线~~，以及 ||剧透黑块（点击可揭秘）||。\n\n管理终端支持随敲即存。";
 
 #[derive(Debug)]
-pub struct PloveInitError(pub String);
+pub struct DocsInitError(pub String);
 
-impl std::fmt::Display for PloveInitError {
+impl std::fmt::Display for DocsInitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for PloveInitError {}
+impl std::error::Error for DocsInitError {}
 
 #[derive(Debug, Clone)]
-pub struct PloveSection {
+pub struct DocsSection {
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -52,18 +52,18 @@ pub struct ImageRecord {
     pub status: String,
 }
 
-pub struct PloveStore {
+pub struct DocsStore {
     db_path: PathBuf,
 }
 
-impl PloveStore {
-    pub fn new(db_path: &Path) -> Result<Self, PloveInitError> {
+impl DocsStore {
+    pub fn new(db_path: &Path) -> Result<Self, DocsInitError> {
         let store = Self {
             db_path: db_path.to_path_buf(),
         };
         let connection = store
             .connect()
-            .map_err(|e| PloveInitError(format!("connect plove db: {e}")))?;
+            .map_err(|e| DocsInitError(format!("connect docs db: {e}")))?;
 
         connection
             .execute_batch(
@@ -89,7 +89,7 @@ impl PloveStore {
                      updated_at INTEGER NOT NULL
                  );",
             )
-            .map_err(|e| PloveInitError(format!("init plove schema: {e}")))?;
+            .map_err(|e| DocsInitError(format!("init docs schema: {e}")))?;
 
         Self::migrate(&connection)?;
         Self::seed(&connection)?;
@@ -108,16 +108,16 @@ impl PloveStore {
 
     /// 栏目化迁移：只增列，靠 PRAGMA 探测保证幂等；旧库的 intro 行
     /// 补一次缺省标题/副标题（只认 title 为空的行，管理员改名后不再碰）
-    fn migrate(connection: &Connection) -> Result<(), PloveInitError> {
+    fn migrate(connection: &Connection) -> Result<(), DocsInitError> {
         let existing: Vec<String> = {
             let mut statement = connection
                 .prepare("PRAGMA table_info(documents)")
-                .map_err(|e| PloveInitError(format!("inspect plove schema: {e}")))?;
+                .map_err(|e| DocsInitError(format!("inspect docs schema: {e}")))?;
             let rows = statement
                 .query_map([], |row| row.get::<_, String>(1))
-                .map_err(|e| PloveInitError(format!("inspect plove schema: {e}")))?;
+                .map_err(|e| DocsInitError(format!("inspect docs schema: {e}")))?;
             rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| PloveInitError(format!("inspect plove schema: {e}")))?
+                .map_err(|e| DocsInitError(format!("inspect docs schema: {e}")))?
         };
         for (name, ddl) in [
             (
@@ -140,7 +140,7 @@ impl PloveStore {
             if !existing.iter().any(|column| column == name) {
                 connection
                     .execute_batch(ddl)
-                    .map_err(|e| PloveInitError(format!("migrate plove schema ({name}): {e}")))?;
+                    .map_err(|e| DocsInitError(format!("migrate docs schema ({name}): {e}")))?;
             }
         }
         connection
@@ -152,15 +152,15 @@ impl PloveStore {
                     DEFAULT_SECTION_SUBTITLE
                 ],
             )
-            .map_err(|e| PloveInitError(format!("backfill intro section: {e}")))?;
+            .map_err(|e| DocsInitError(format!("backfill intro section: {e}")))?;
         Ok(())
     }
 
     /// 全新库播下第一颗栏目种子，保证读取端永远有内容可呈现
-    fn seed(connection: &Connection) -> Result<(), PloveInitError> {
+    fn seed(connection: &Connection) -> Result<(), DocsInitError> {
         let count: i64 = connection
             .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
-            .map_err(|e| PloveInitError(format!("count plove sections: {e}")))?;
+            .map_err(|e| DocsInitError(format!("count docs sections: {e}")))?;
         if count == 0 {
             connection
                 .execute(
@@ -174,12 +174,12 @@ impl PloveStore {
                         DEFAULT_SECTION_SUBTITLE
                     ],
                 )
-                .map_err(|e| PloveInitError(format!("seed intro section: {e}")))?;
+                .map_err(|e| DocsInitError(format!("seed intro section: {e}")))?;
         }
         Ok(())
     }
 
-    pub fn list_sections(&self) -> Result<Vec<PloveSection>, rusqlite::Error> {
+    pub fn list_sections(&self) -> Result<Vec<DocsSection>, rusqlite::Error> {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(
@@ -187,7 +187,7 @@ impl PloveStore {
                  WHERE archived = 0 ORDER BY position ASC, rowid ASC",
             )?;
         let rows = statement.query_map([], |row| {
-            Ok(PloveSection {
+            Ok(DocsSection {
                 id: row.get(0)?,
                 title: row.get(1)?,
                 subtitle: row.get(2)?,

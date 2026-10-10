@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tianting::http::{create_router, AppState};
 use tianting::limiter::AuthRateLimiter;
 use tianting::mail::{config_path, configured_mailer};
-use tianting::storage::{FortuneStore, IdentityStore, PloveStore};
+use tianting::storage::{FortuneStore, IdentityStore, DocsStore};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 fn init_logging(log_dir: Option<PathBuf>) -> Option<tracing_appender::non_blocking::WorkerGuard> {
@@ -93,18 +93,18 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let plove_db_path = db.parent().unwrap_or_else(|| std::path::Path::new("data")).join("plove.db");
-    let plove_store = match PloveStore::new(&plove_db_path) {
+    let docs_db_path = db.parent().unwrap_or_else(|| std::path::Path::new("data")).join("docs.db");
+    let docs_store = match DocsStore::new(&docs_db_path) {
         Ok(store) => store,
         Err(error) => {
-            tracing::error!(db = %plove_db_path.display(), error = %error, "plove 独立存储初始化失败");
+            tracing::error!(db = %docs_db_path.display(), error = %error, "docs 独立存储初始化失败");
             std::process::exit(1);
         }
     };
     let state = AppState::new(
         Arc::new(store),
         Arc::new(fortune_store),
-        Arc::new(plove_store),
+        Arc::new(docs_store),
         limiter,
         mailer,
         "avum.cc",

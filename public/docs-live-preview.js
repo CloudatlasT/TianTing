@@ -1,6 +1,6 @@
-// plove-live-preview.js — plove 编辑器的即时渲染内核（Obsidian 式 Live Preview）
+// docs-live-preview.js — docs 编辑器的即时渲染内核（Obsidian 式 Live Preview）
 // 依赖：/assets/vendor/cm-core.js（手搓单文件 CM6 内核）
-console.info('[plove] 编辑器内核已加载 20261010e');
+console.info('[docs] 编辑器内核已加载 20261010e');
 //
 // 设计基准：
 // · 一切语法标记（#、**、*、`、~~、>、```、||）用 Decoration.replace 空替换隐藏，
@@ -10,7 +10,7 @@ console.info('[plove] 编辑器内核已加载 20261010e');
 // · 标题行挂行装饰放大字号，行高按级别恒定——显隐切换绝不引起行高跳动；
 // · 折行走 EditorView.lineWrapping，不碰 CSS white-space；
 // · 语法树来自 markdown({ base: markdownLanguage })（GFM：删除线/表格可用）。
-// 覆盖面与只读渲染器（plove-boot.js）对齐：标题/粗体/斜体/行内代码/删除线/剧透，
+// 覆盖面与只读渲染器（docs-boot.js）对齐：标题/粗体/斜体/行内代码/删除线/剧透，
 // 另加围栏代码块与引用块的行级样式。
 
 import {
@@ -31,7 +31,7 @@ import {
   keymap
 } from '/assets/vendor/cm-core.js';
 
-// —— 装饰与类名（样式全在 plove.css，CSP 禁内联）——
+// —— 装饰与类名（样式全在 docs.css，CSP 禁内联）——
 const revealMark = Decoration.mark({ class: 'plv-token-reveal' });
 const boldMark = Decoration.mark({ class: 'plv-bold' });
 const italicMark = Decoration.mark({ class: 'plv-italic' });
@@ -314,12 +314,12 @@ const spoilerPlugin = ViewPlugin.fromClass(class {
  * · 嵌在文字里 → 标记遮成行内徽章（自绘符号，hover 显名），图片块以块级
  *   widget 插在该行之后——行内引用、下一行渲染，两端（编辑器/读视图）同构
  * 等尺寸占位的地基：宽高在图片首次进系统时读一次存库，此后渲染只查
- * /api/plove/img/meta/，不再碰图本体；取不到就在原地放空的原尺寸容器，
+ * /api/docs/img/meta/，不再碰图本体；取不到就在原地放空的原尺寸容器，
  * 页面绝不跳。
  */
 
 const IMG_MARK_RE = /⟦img:([^⟧\n]+)⟧/g;
-const IMG_PRIVATE_FLAVOR = 'application/x-plove-imgs';
+const IMG_PRIVATE_FLAVOR = 'application/x-docs-imgs';
 // 保留试验代码：⟦img:x⟧ 的 x 是字面保留名（不是变量），库里永远不会有它。
 // 块图位渲染成一行高的示例框，徽章位与普通图片无异——调试排版专用
 const IMG_SAMPLE_NAME = 'x';
@@ -347,7 +347,7 @@ const fetchImgMeta = (name) => {
   if (!imgMetaPending.has(name)) {
     imgMetaPending.set(
       name,
-      fetch(`/api/plove/img/meta/${encodeURIComponent(name)}`, { credentials: 'same-origin' })
+      fetch(`/api/docs/img/meta/${encodeURIComponent(name)}`, { credentials: 'same-origin' })
         .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
         .then((meta) => {
           const value = { width: meta.width, height: meta.height };
@@ -390,7 +390,7 @@ const attachBlockImage = (fig, name) => {
 
 // 徽章图形：双环链（曲别针形）线性图标（用户选型 2026-10-07）。Feather link
 // 同款几何，描边 2.2 贴近原图的粗壮感；stroke=currentColor 跟随主题文字色。
-// 与 plove-boot.js 的 IMG_BADGE_SVG 必须保持同一段（两文件无共享模块，改一处必改另一处）
+// 与 docs-boot.js 的 IMG_BADGE_SVG 必须保持同一段（两文件无共享模块，改一处必改另一处）
 const IMG_BADGE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -694,7 +694,7 @@ const uploadPloveImage = async (view, file, posHint) => {
   view.dispatch({ effects: setPendingUploadEffect.of({ pos: anchorPos, width, height, name }) });
   try {
     const query = `name=${encodeURIComponent(name)}&width=${width}&height=${height}`;
-    const response = await fetch(`/api/plove/img?${query}`, {
+    const response = await fetch(`/api/docs/img?${query}`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': file.type || 'application/octet-stream' },
@@ -854,7 +854,7 @@ const imgDeleteKeymap = keymap.of([
 ]);
 
 /**
- * 创建 plove 即时渲染编辑器实例
+ * 创建 docs 即时渲染编辑器实例
  * @param {Object} options
  * @param {HTMLElement} options.parent 挂载的目标父容器
  * @param {string} options.initialContent 初始文本内容
