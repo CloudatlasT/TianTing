@@ -5,7 +5,7 @@
 use axum::body::Body;
 use axum::extract::Request;
 use http_body_util::BodyExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
@@ -543,10 +543,6 @@ async fn meta_endpoint_serves_logged_in_and_404s_others() {
     let reply = send(&harness.router, anonymous).await;
     assert_eq!(reply.status, 404);
 }
-
-// 供 PathBuf import 使用（db_path 类型）
-#[allow(dead_code)]
-fn _type_touch(_path: PathBuf) {}
 
 #[test]
 fn sha256_dedup_reuses_active_record() {

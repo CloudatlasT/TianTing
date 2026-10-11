@@ -16,9 +16,6 @@ pub const COIN_LEVEL_FACTOR: f64 = 1.12;
 pub const EVENT_GOOD_LUCK: i64 = 40;
 /// 运势上限（getFortune 的 maxRange 默认 100）。
 pub const LUCK_MAX_RANGE: f64 = 100.0;
-/// 转账手续费（Cloudatlas bank/index.ts，第二批银行操作用）。
-pub const TRANSFER_FEE_RATE: f64 = 0.02;
-
 /// 北京时间（UTC+8）——签到日、零点种子、计息时点全用它。
 pub fn beijing_now() -> DateTime<FixedOffset> {
     Utc::now().with_timezone(&FixedOffset::east_opt(8 * 3600).expect("+08:00 is a valid offset"))
