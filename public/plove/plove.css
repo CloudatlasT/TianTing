@@ -162,7 +162,7 @@ html[data-theme="day"] {
   border-radius: var(--plove-radius);
   background: var(--plove-item-bg);
   cursor: pointer;
-  overflow: hidden; /* 名字随弹簧伸缩露出/藏起，窄态截断不撑破 */
+  /* 不设 overflow：光圈柔光要溢出条目边缘，裁了光芒就没了（名字 span 自带截断） */
   transition: background-color 0.18s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 

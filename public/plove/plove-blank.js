@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261013d（导入流水日志 + 谷歌资料默认名）');
+console.info('[plove] 资产版本 20261013e（光圈恢复 + 终态「成功」）');
 
 (() => {
   'use strict';
@@ -449,7 +449,7 @@ console.info('[plove] 资产版本 20261013d（导入流水日志 + 谷歌资料
       'spawning-browser': '调起浏览器…',
       injecting: '灌种中…',
       'harvesting-identity': '认名中…',
-      'closing-browser': '收工，关浏览器',
+      'closing-browser': '成功',
     };
     const itemStatus = (idx, text) => {
       const span = railNameEl(idx);
