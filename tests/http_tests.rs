@@ -579,6 +579,45 @@ async fn username_check_has_independent_rate_limit() {
 }
 
 #[tokio::test]
+async fn card_endpoints_gate_and_shape() {
+    let harness = harness(100);
+
+    // 匿名快照：401（与会话域同款契约）
+    let anon = send(&harness.router, get("/api/card/snapshot", "avum.cc")).await;
+    assert_eq!(anon.status, 401);
+    assert_eq!(anon.error_code(), "unauthenticated");
+
+    // 签到体不是空对象：400（限流先于会话判定，但合法 Origin/形状下走得到 401）
+    let wrong_body = send(&harness.router, json_post(
+        "/api/card/checkin", "avum.cc", "https://avum.cc", r#"{"x":1}"#,
+    )).await;
+    assert_eq!(wrong_body.status, 400);
+    assert_eq!(wrong_body.error_code(), "invalid_fields");
+
+    // 登录后快照：占位即答案（陌路人待机形状）
+    let code = issue_code(&harness, "card@qq.com").await;
+    let register = send(&harness.router, json_post(
+        "/api/auth/register", "avum.cc", "https://avum.cc",
+        &format!(r#"{{"username":"cards","password":"password123","email":"card@qq.com","code":"{code}"}}"#),
+    )).await;
+    assert_eq!(register.status, 201, "{:?}", register.body);
+    let token = cookie_token(&register, "__Host-avum_session").expect("session");
+    let snapshot = send(&harness.router, Request::builder()
+        .method("GET")
+        .uri("/api/card/snapshot")
+        .header("host", "avum.cc")
+        .header("cookie", format!("__Host-avum_session={token}"))
+        .body(Body::empty())
+        .unwrap()).await;
+    assert_eq!(snapshot.status, 200, "{:?}", snapshot.body);
+    let body = snapshot.json();
+    assert_eq!(body["name"], "cards");
+    assert_eq!(body["signedIn"], false);
+    assert_eq!(body["walletBalance"], 0);
+    assert!(body["luck"].is_null());
+}
+
+#[tokio::test]
 async fn docs_content_authorization_and_persistence() {
     let harness = harness(100);
 
