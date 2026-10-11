@@ -72,6 +72,7 @@ None——显示名走名称牌，不依赖它。
 | `GET /api/hosting/accounts` | 台账：六条槽位的状态灯数据（state: none/ready/cooldown/unknown） |
 | `POST /api/hosting/accounts/{名}/refresh` | 续杯：守护进程活着收新鲜罐，否则退回快照验活 |
 | `POST /api/hosting/accounts/{名}/daemon` | 拉起常驻浏览器（幂等，返回端口） |
+| `POST /api/hosting/accounts/{名}/profile-import` | **导入账号包**：body = base64(tgz)（开通工具剪贴板交付物），解包为该账号 profile 并建档。NDJSON：unpacking/done |
 | `PATCH /api/hosting/accounts/{名}` | 改名（名称牌）：`{"display_name": "…"}`，1~32 字，只动显示名不动目录名 |
 | `DELETE /api/hosting/accounts/{名}` | 整套删除：先优雅关浏览器再连根拔目录 |
 
@@ -83,13 +84,15 @@ None——显示名走名称牌，不依赖它。
 都去姓成「沐雪」；读不到退回槽位名。面板大窗左上的名称牌显示它，双击可改
 （PATCH），改完左列同步。
 
-## 账号开通（独立小工具）
+## 账号开通（独立小工具 + 面板粘贴）
 
 `tools/onboard_account.py`（双击 `tools/开通账号.bat`）：纯净 **Linux** 浏览器
 （WSL，`--password-store=basic`）里真登录一次 → 自动检测登录完成 → 打包 profile
-为 `data/hosting/packages/<名>.tgz`（排除缓存，几 MB）= 账号的全部。服务器部署 =
-scp 包上去解压到 `.browser/<名SHA1前16位>/`。用 Linux 浏览器是因为 cookie 加密跟
-操作系统走——生在 Linux 才能在 Linux 服务器上解开；Windows Edge 用不了它。
+为 `data/hosting/packages/<名>.tgz`（排除缓存，几 MB）= 账号的全部，**并自动复制
+到剪贴板**。交付：打开天庭面板（本地或服务器的 /plove）→ 拖出条目 → 点登录钮 →
+Ctrl+V → 条目显示「上传中…→解包中…→成功」，profile 落进
+`.browser/<名SHA1前16位>/`。用 Linux 浏览器是因为 cookie 加密跟操作系统走——
+生在 Linux 才能在 Linux 服务器上解开；Windows Edge 用不了它。
 
 ## 存储
 

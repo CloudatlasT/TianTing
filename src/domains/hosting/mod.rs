@@ -89,6 +89,10 @@ pub fn router() -> Router<AppState> {
             post(handlers::upload_jar).fallback(method_not_allowed),
         )
         .route(
+            "/api/hosting/accounts/{name}/profile-import",
+            post(handlers::profile_import).fallback(method_not_allowed),
+        )
+        .route(
             "/api/hosting/accounts/{name}/refresh",
             post(handlers::refresh).fallback(method_not_allowed),
         )

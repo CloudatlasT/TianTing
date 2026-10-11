@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261013f（砍绿白与保活循环，正道=真登录）');
+console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
 
 (() => {
   'use strict';
@@ -454,6 +454,68 @@ console.info('[plove] 资产版本 20261013f（砍绿白与保活循环，正道
       const span = railNameEl(idx);
       if (span) span.textContent = text;
     };
+    // NDJSON 事件流读取：逐行喂给条目当日志，返回终局 done 事件
+    const consumeEvents = async (res, idx) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let out = null;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (!line) continue;
+          let evt;
+          try { evt = JSON.parse(line); } catch { continue; }
+          if (evt.step === 'done') {
+            out = evt;
+          } else if (evt.step === 'error') {
+            itemStatus(idx, `出错：${evt.message ?? ''}`);
+            console.info(`[plove] 栏目 ${idx + 1}：${evt.message ?? '出错'}`);
+          } else if (STEP_TEXT[evt.step]) {
+            itemStatus(idx, STEP_TEXT[evt.step]);
+            console.info(`[plove] 栏目 ${idx + 1}：${STEP_TEXT[evt.step]}`);
+          }
+        }
+      }
+      return out;
+    };
+
+    // 账号包导入（开通工具的剪贴板交付物）：整 profile 上传，服务器解包建档
+    const handleProfilePackage = async (idx, b64) => {
+      const name = items[idx].dataset.name || `槽位${idx + 1}`;
+      items[idx].classList.add('lamp-busy');
+      itemStatus(idx, '上传中…');
+      try {
+        const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}/profile-import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: b64,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const out = await consumeEvents(res, idx);
+        items[idx].classList.remove('lamp-busy');
+        if (out?.ok) {
+          items[idx].dataset.name = name;
+          items[idx].dataset.state = 'ready';
+          itemStatus(idx, name);
+          blinkLamp(idx, 'green');
+          console.info(`[plove] 栏目 ${idx + 1}：账号包导入成功（${out.imported ?? 0} 项）——守护浏览器拉起即为活卡`);
+        } else {
+          blinkLamp(idx, 'red');
+          console.info(`[plove] 栏目 ${idx + 1}：导入失败（${out?.detail ?? '未知'}）`);
+        }
+      } catch (err) {
+        items[idx].classList.remove('lamp-busy');
+        blinkLamp(idx, 'red');
+        console.info('[plove] 上传失败', String(err).slice(0, 60));
+      }
+    };
+
     const handleCookieText = async (idx, text) => {
       const jar = parseCookieJson(text);
       if (!jar) {
@@ -462,6 +524,11 @@ console.info('[plove] 资产版本 20261013f（砍绿白与保活循环，正道
         return;
       }
       const prevName = displayNameOf(idx);
+      if (text.startsWith('TIANTING-ACCOUNT-V1:')) {
+        // 账号包（开通工具交付的整 profile）走导入通道
+        await handleProfilePackage(idx, text.slice('TIANTING-ACCOUNT-V1:'.length).trim());
+        return;
+      }
       items[idx].classList.add('lamp-busy'); // 往返中：琥珀常亮，名字栏当流水日志
       try {
         const name = items[idx].dataset.name || `槽位${idx + 1}`;
@@ -471,33 +538,7 @@ console.info('[plove] 资产版本 20261013f（砍绿白与保活循环，正道
           body: JSON.stringify(jar),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`); // 401/503 等门槛层错误
-        // NDJSON 事件流：逐行吃，事无巨细写上条目（用户钦定）
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let out = null;
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let nl;
-          while ((nl = buffer.indexOf('\n')) >= 0) {
-            const line = buffer.slice(0, nl).trim();
-            buffer = buffer.slice(nl + 1);
-            if (!line) continue;
-            let evt;
-            try { evt = JSON.parse(line); } catch { continue; }
-            if (evt.step === 'done') {
-              out = evt;
-            } else if (evt.step === 'error') {
-              itemStatus(idx, `出错：${evt.message ?? ''}`);
-              console.info(`[plove] 栏目 ${idx + 1}：${evt.message ?? '出错'}`);
-            } else if (STEP_TEXT[evt.step]) {
-              itemStatus(idx, STEP_TEXT[evt.step]);
-              console.info(`[plove] 栏目 ${idx + 1}：${STEP_TEXT[evt.step]}`);
-            }
-          }
-        }
+        const out = await consumeEvents(res, idx); // NDJSON 逐行吃，事无巨细写上条目
         items[idx].classList.remove('lamp-busy');
         if (!out) { blinkLamp(idx, 'white'); return; }
         if (out.ok && out.alive) {

@@ -133,6 +133,54 @@ impl AccountStore {
         }
     }
 
+    /// 解包账号 profile（开通工具交付的 tgz，包内条目根为 profile/）。
+    /// 防穿越：拒绝 ParentDir 条目；返回落盘条目数。
+    pub fn unpack_profile(&self, tgz: &[u8], dest: &Path) -> Result<usize, String> {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+
+        let gz = GzDecoder::new(tgz);
+        let mut archive = tar::Archive::new(gz);
+        archive.set_preserve_permissions(false);
+        let mut count = 0usize;
+        for entry in archive.entries().map_err(|e| format!("包损坏: {e}"))? {
+            let mut entry = entry.map_err(|e| format!("包损坏: {e}"))?;
+            let raw = entry.path().map_err(|e| format!("包损坏: {e}"))?.into_owned();
+            let components: Vec<_> = raw.components().collect();
+            // 去掉包内顶层 profile/ 前缀；出现 ParentDir 一律拒收
+            let skip = match components.first() {
+                Some(std::path::Component::Normal(first))
+                    if first.to_string_lossy() == "profile" =>
+                {
+                    1
+                }
+                _ => 0,
+            };
+            if components
+                .iter()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err("包内有非法路径（..），拒收".to_string());
+            }
+            let rel: std::path::PathBuf = components.iter().skip(skip).collect();
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let target = dest.join(rel);
+            if entry.header().entry_type().is_dir() {
+                std::fs::create_dir_all(&target).map_err(|e| format!("建目录失败: {e}"))?;
+            } else {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("建目录失败: {e}"))?;
+                }
+                let mut out = std::fs::File::create(&target).map_err(|e| format!("写文件失败: {e}"))?;
+                std::io::copy(&mut entry, &mut out).map_err(|e| format!("解包失败: {e}"))?;
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.dir(name)
             .map(|dir| Self::meta_path(&dir).is_file())

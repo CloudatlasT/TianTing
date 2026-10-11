@@ -27,8 +27,11 @@ WIN_PROXY = "http://127.0.0.1:7897"  # 本机 clash（下载 Chrome 安装包用
 CHROME_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
 
 
-def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, **kw)
+def run(cmd, timeout=60, **kw):
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"命令超时（{timeout}s）：{' '.join(cmd[:4])}…")
 
 
 def wsl_list_distros():
@@ -44,16 +47,26 @@ def wsl_bash(distro, script, root=False):
     if root:
         args += ["-u", "root"]
     args += ["-e", "bash", "-c", script]
-    r = run(args)
+    r = run(args, timeout=300)
     return r.stdout.decode("utf-8", errors="ignore").strip(), r.returncode
 
 
 def ensure_wsl():
     distros = wsl_list_distros()
     if not distros:
-        print("× 没有 WSL 发行版。请开一个管理员 PowerShell 运行：")
-        print("    wsl --install -d Ubuntu")
-        print("  装完重启电脑，再运行本工具。")
+        print("× 没有可用的 WSL 发行版（这是账号浏览器的家，必须装）。")
+        print("  我可以帮你装：会弹出一次管理员授权（UAC），装完 Ubuntu 首次启动")
+        print("  会让你设置一个用户名密码——设完再重新运行本工具即可。")
+        ans = input("现在自动安装 Ubuntu 吗？[Y/n]：").strip().lower()
+        if ans in ("", "y", "yes"):
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Start-Process -Verb RunAs wsl -ArgumentList '--install','-d','Ubuntu'"],
+                check=False,
+            )
+            print("已发起安装。等 Ubuntu 装完并完成首次初始化后，再运行本工具。")
+        else:
+            print("  自装：管理员 PowerShell 运行  wsl --install -d Ubuntu")
         sys.exit(1)
     print(f"✓ WSL 就绪（{distros[0]}）")
     return distros[0]
@@ -161,6 +174,8 @@ def pack_profile(distro, profile_wsl, out_win):
 
 
 def main():
+    print("═══ 天庭·账号开通工具 ═══")
+    print("流程：自动装环境 → 弹出 Linux 浏览器 → 你登录一次 → 自动打包交付\n")
     os.makedirs(PACKAGES_DIR, exist_ok=True)
     distro = ensure_wsl()
     ensure_chrome(distro)
@@ -201,16 +216,26 @@ def main():
 
     size_mb = os.path.getsize(out_win) / 1024 / 1024
     fingerprint = hashlib.sha1(name.encode()).hexdigest()[:16]
+
+    # 账号包进剪贴板（面板粘贴上传的交付物）
+    import base64 as b64lib
+    encoded = b64lib.b64encode(open(out_win, "rb").read()).decode()
+    clip_file = os.path.join(os.environ.get("TEMP", "."), "tianting-account-clip.txt")
+    with open(clip_file, "w") as f:
+        f.write("TIANTING-ACCOUNT-V1:" + encoded)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         "Set-Clipboard -Value ([IO.File]::ReadAllText('" + clip_file.replace("'", "''") + "'))"],
+        check=False,
+    )
+
     print(f"\n✓ 完成：{out_win}（{size_mb:.1f} MB）")
     print("─" * 56)
-    print("这个 .tgz 就是账号的全部。部署到服务器（一生一次）：")
-    print(f"  scp \"{out_win}\" user@服务器:/tmp/")
-    print("  ssh user@服务器 \"mkdir -p ~/tianting/data/hosting/.browser/"
-          f"{fingerprint} && tar -xzf /tmp/{name}.tgz "
-          f"-C ~/tianting/data/hosting/.browser/{fingerprint} --strip-components=2\"")
+    print("✓ 账号包已复制到剪贴板。接下来：")
+    print("  打开天庭面板（本地或服务器的 /plove）→ 拖出条目 → 点登录钮 → Ctrl+V")
+    print("  条目会显示：上传中… → 解包中… → 成功。完成即活卡入驻。")
+    print(f"（包文件也在 {out_win}，剪贴板被覆盖就用它重新复制）")
     print("─" * 56)
-    print("说明：包内 profile 是 Linux 加密，只能由 Linux 浏览器使用")
-    print("（服务器原生 / 本机 WSL），Windows Edge 用不了它——这是特性，不是缺陷。")
 
 
 if __name__ == "__main__":

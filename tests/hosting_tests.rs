@@ -129,6 +129,60 @@ fn account_pairs_pair_names_with_emails() {
 }
 
 #[test]
+fn unpack_profile_extracts_and_blocks_traversal() {
+    use std::io::Write as _;
+    use tianting::domains::hosting::accounts::AccountStore;
+
+    fn make_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, content) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, path, *content).unwrap();
+        }
+        let inner = builder.into_inner().unwrap();
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::copy(&mut inner.as_slice(), &mut enc).unwrap();
+        enc.finish().unwrap()
+    }
+
+    let dir = tempfile::tempdir().expect("temp");
+    let store = AccountStore::new(dir.path().to_path_buf());
+    let dest = dir.path().join("dest").join("profile");
+
+    // 含 .. 的包必须整包拒收（builder 不肯写 .. 路径，先造好 tar 再等长篡改字节）
+    let mut builder = tar::Builder::new(Vec::new());
+    let content = b"hello";
+    let mut header = tar::Header::new_gnu();
+    header.set_size(content.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "profile/Default/Network/Cookies", &content[..])
+        .unwrap();
+    let mut raw = builder.into_inner().unwrap();
+    for i in 0..raw.len().saturating_sub(15) {
+        if &raw[i..i + 15] == b"profile/Default" {
+            raw[i..i + 15].copy_from_slice(b"profile/../evil");
+            break;
+        }
+    }
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::copy(&mut raw.as_slice(), &mut enc).unwrap();
+    let evil_tgz = enc.finish().unwrap();
+    assert!(store.unpack_profile(&evil_tgz, &dest).is_err());
+    assert!(!dest.join("evil.txt").exists());
+
+    // 合法包正常解出（顶层 profile/ 前缀剥掉）
+    let good_tgz = make_tgz(&[("profile/Default/Network/Cookies", b"hello")]);
+    let count = store.unpack_profile(&good_tgz, &dest).expect("解包成功");
+    assert!(count >= 1);
+    assert!(dest.join("Default/Network/Cookies").exists());
+}
+
+#[test]
 fn display_name_sanitizes_like_a_label() {
     // 名称牌是短标签：去首尾空白、禁空、限 32 字
     assert_eq!(

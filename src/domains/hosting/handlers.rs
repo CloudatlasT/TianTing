@@ -430,6 +430,64 @@ async fn run_import(
     }
 }
 
+/// 从包导入 profile（开通工具的交付物）：请求体 = base64(tgz) 原文。
+/// 解包到 .browser/<哈希>/profile（整替换），建档（若无）。NDJSON 同款。
+pub async fn profile_import(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    let hosting = match hosting(&state) {
+        Ok(hosting) => hosting.clone(),
+        Err(response) => return response,
+    };
+    let body = match crate::kernel::http::extract::raw_body(request, 64 * 1024 * 1024).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        use base64::Engine as _;
+        let text = String::from_utf8_lossy(&body);
+        let decoded = match base64::engine::general_purpose::STANDARD.decode(text.trim()) {
+            Ok(decoded) => decoded,
+            Err(_) => {
+                emit(&tx, "error", serde_json::json!({ "message": "包不是合法的 base64" }));
+                emit(&tx, "done", serde_json::json!({ "ok": false, "detail": "包不是合法的 base64" }));
+                return;
+            }
+        };
+        emit(&tx, "unpacking", serde_json::json!({}));
+        let profile_dir = hosting.accounts.browser_profile_dir(&name);
+        let _ = std::fs::remove_dir_all(&profile_dir); // 重导 = 整替换
+        match hosting.accounts.unpack_profile(&decoded, &profile_dir) {
+            Ok(count) => {
+                if !hosting.accounts.has(&name) {
+                    let _ = hosting.accounts.create(&name);
+                }
+                emit(&tx, "done", serde_json::json!({ "ok": true, "imported": count }));
+            }
+            Err(detail) => {
+                emit(&tx, "error", serde_json::json!({ "message": detail }));
+                emit(&tx, "done", serde_json::json!({ "ok": false, "detail": detail }));
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|line| {
+            (
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(format!("{line}\n"))),
+                rx,
+            )
+        })
+    });
+    Response::builder()
+        .header("content-type", "application/x-ndjson")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
+}
+
 /// 录入（cookie 搬家的落点）：NDJSON 事件流响应——每行一个 JSON 事件，
 /// 终局事件 step=done 带完整契约。管理员门槛照旧在提取器上。
 pub async fn upload_jar(
