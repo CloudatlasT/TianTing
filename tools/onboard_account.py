@@ -28,17 +28,39 @@ CHROME_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_curren
 
 
 def run(cmd, timeout=60, **kw):
-    try:
-        return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"命令超时（{timeout}s）：{' '.join(cmd[:4])}…")
+    for attempt in (1, 2):  # wsl.exe 在管道下偶发挂死：超时自动重试一次
+        try:
+            return subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                raise RuntimeError(f"命令超时（{timeout}s×2）：{' '.join(cmd[:4])}…")
+            print(f"  （{' '.join(cmd[:3])} 超时一次，重试…）")
 
 
 def wsl_list_distros():
-    """列出 WSL 发行版（wsl -l -q 输出是 UTF-16LE）。"""
-    r = run(["wsl", "-l", "-q"])
-    text = r.stdout.decode("utf-16-le", errors="ignore")
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    """列出 WSL 发行版——走注册表（wsl.exe -l 在管道下有挂死怪癖，绕开）。"""
+    import winreg
+    try:
+        root = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Lxss",
+        )
+    except FileNotFoundError:
+        return []  # WSL 平台从未装过
+    names = []
+    index = 0
+    while True:
+        try:
+            sub = winreg.OpenKey(root, winreg.EnumKey(root, index))
+        except OSError:
+            break
+        try:
+            name, _ = winreg.QueryValueEx(sub, "DistributionName")
+            names.append(name)
+        except FileNotFoundError:
+            pass
+        index += 1
+    return names
 
 
 def wsl_bash(distro, script, root=False):
@@ -93,10 +115,9 @@ def ensure_chrome(distro):
             print(f"  走代理下载失败（{e}），改直连…")
             with urllib.request.urlopen(CHROME_DEB_URL, timeout=180) as resp, open(deb_win, "wb") as f:
                 f.write(resp.read())
-    deb_wsl = subprocess.run(
-        ["wsl", "-d", distro, "-e", "wslpath", "-a", deb_win],
-        capture_output=True,
-    ).stdout.decode("utf-8", errors="ignore").strip()
+    deb_wsl = run(["wsl", "-d", distro, "-e", "wslpath", "-a", deb_win]).stdout.decode(
+        "utf-8", errors="ignore"
+    ).strip()
     _, code = wsl_bash(
         distro,
         f"apt-get update -y -qq && apt-get install -y -qq '{deb_wsl}' >/dev/null 2>&1 "
@@ -159,10 +180,9 @@ def wait_for_login(distro, profile_wsl):
 def pack_profile(distro, profile_wsl, out_win):
     parent = os.path.dirname(profile_wsl)
     base = os.path.basename(profile_wsl)
-    out_wsl = subprocess.run(
-        ["wsl", "-d", distro, "-e", "wslpath", "-a", out_win],
-        capture_output=True,
-    ).stdout.decode("utf-8", errors="ignore").strip()
+    out_wsl = run(["wsl", "-d", distro, "-e", "wslpath", "-a", out_win]).stdout.decode(
+        "utf-8", errors="ignore"
+    ).strip()
     script = (
         f"cd '{parent}' && tar -czf '{out_wsl}' "
         f"--exclude='profile/Cache' --exclude='profile/Code Cache' "
