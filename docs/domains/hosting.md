@@ -83,6 +83,14 @@ None——显示名走名称牌，不依赖它。
 都去姓成「沐雪」；读不到退回槽位名。面板大窗左上的名称牌显示它，双击可改
 （PATCH），改完左列同步。
 
+## 账号开通（独立小工具）
+
+`tools/onboard_account.py`（双击 `tools/开通账号.bat`）：纯净 **Linux** 浏览器
+（WSL，`--password-store=basic`）里真登录一次 → 自动检测登录完成 → 打包 profile
+为 `data/hosting/packages/<名>.tgz`（排除缓存，几 MB）= 账号的全部。服务器部署 =
+scp 包上去解压到 `.browser/<名SHA1前16位>/`。用 Linux 浏览器是因为 cookie 加密跟
+操作系统走——生在 Linux 才能在 Linux 服务器上解开；Windows Edge 用不了它。
+
 ## 存储
 
 `data/hosting/<名>/` 两件：`jar.json`（cookie 罐快照）、`meta.json`（台账：
