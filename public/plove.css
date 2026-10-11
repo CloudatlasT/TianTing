@@ -2,44 +2,65 @@
    几何唯一事实源是下面三个变量（plove-blank.js 只把它们翻译成 SVG mask
    的像素矩形）——改版式只动本文件，别处不跟数字。 */
 html {
-  --plove-rail: 74px;   /* 左侧留壁宽：大窗从壁右沿起步 */
+  --plove-rail: 104px;  /* 左列宽：大窗从列右沿起步，列内 hosts 系统列表 */
   --plove-frame: 8px;   /* 上右下三向留缝，呼应 Edge 视口 8px 原生圆角 */
   --plove-radius: 8px;  /* 大窗圆角，与抠空矩形严格同参 */
+  --plove-item-h: 24px; /* 系统条高（触摸屏经媒体查询加高，见文件尾） */
 
   --plove-wall-bg: rgba(22, 22, 24, 0.2);
-  --plove-paper-grain: none;
   --plove-border-color: rgba(255, 255, 255, 0.16); /* 黑天淡白细线 */
   --plove-text: rgba(255, 255, 255, 0.9);
   --plove-text-muted: rgba(255, 255, 255, 0.55);
-  touch-action: manipulation;
+  --plove-item-bg: rgba(255, 255, 255, 0.06);
+  --plove-item-bg-hover: rgba(255, 255, 255, 0.11);
+  --plove-dot: rgba(255, 255, 255, 0.35);
+  /* 聚焦光圈三色（夜）：琥珀/雾青/丁香，低饱和极光调 */
+  --plove-glow-a: #f0b47c;
+  --plove-glow-b: #8fd0d4;
+  --plove-glow-c: #c8a8ee;
+  touch-action: none; /* 手机按住拖动=画画。manipulation 允许平移，滚动手势会掐断指针流
+                          （卡页同款教训）；本页无滚动内容，全面禁掉 */
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
 }
 
 html[data-theme="day"] {
   --plove-wall-bg: rgba(226, 219, 208, 0.2);
-  --plove-paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='paper'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.25 0 0 0 0 0.22 0 0 0 0 0.18 0 0 0 0.08 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23paper)'/%3E%3C/svg%3E");
   --plove-border-color: rgba(0, 0, 0, 0.12); /* 白天淡黑细线 */
   --plove-text: #1c1c1e;
   --plove-text-muted: rgba(28, 28, 30, 0.6);
+  --plove-item-bg: rgba(255, 255, 255, 0.42);
+  --plove-item-bg-hover: rgba(255, 255, 255, 0.58);
+  --plove-dot: rgba(28, 28, 30, 0.42);
+  /* 聚焦光圈三色（昼）：陶土/黛青/藤紫，比夜深一档才压得住浅底 */
+  --plove-glow-a: #d98e5f;
+  --plove-glow-b: #5aa8a8;
+  --plove-glow-c: #9a7fd1;
 }
 
-/* 整块完整面板：铺满全屏，承载毛玻璃与白天类纸纹理，通过 mask 在右侧物理抠出大窗 */
+/* 整块完整面板：铺满全屏，承载毛玻璃与昼夜墙色，通过 mask 在右侧物理抠出大窗。
+   墙色不画在滤镜元素本体——本体颜色的逐帧变化会逼 backdrop 每帧重新光栅化
+   （昼夜切换一抽一抽+块状接缝的根因），挪进 ::before 着色层就只是普通合成 */
 .plove-board {
   position: fixed;
   inset: 0;
   z-index: 1;
   pointer-events: none;
   box-sizing: border-box;
-  background-color: var(--plove-wall-bg);
-  background-image: var(--plove-paper-grain);
-  background-repeat: repeat;
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--plove-border-color); /* 整板外边框 */
   mask: url(#plove-mask);
   -webkit-mask: url(#plove-mask);
-  transition: background-color 0.6s ease, border-color 0.6s ease;
+  transition: border-color 0.6s ease;
+}
+
+.plove-board::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: var(--plove-wall-bg);
+  transition: background-color 0.6s ease;
 }
 
 /* 抠出的大窗：右侧主体，圆角与抠空同参，1px 淡色细线勾边 */
@@ -93,6 +114,115 @@ html[data-theme="day"] {
   transition: color 0.25s ease;
 }
 
+/* 左列系统列表：贴顶六条矮宽横条。几何与窗口同呼吸——上沿对齐窗口上边、
+   左贴页面边、右贴窗口左边，缝统一 --plove-frame（8px）；灯圆球右置。
+   悬停弹簧（dock 式邻近放大+伸长入窗）在 plove-blank.js，宽度由 JS 驱动 */
+.plove-rail {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: var(--plove-rail);
+  box-sizing: border-box; /* 不加则 width+padding 相加成 120px，条右头伸进窗 */
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--plove-frame);
+  padding: 10px 6px var(--plove-frame) var(--plove-frame); /* 上10右6下8左8：区顶下移2、右边外扩2 */
+  pointer-events: auto; /* 容器收指针流喂悬停弹簧（只在左列条带内，不碰窗） */
+}
+
+.plove-rail-item {
+  height: var(--plove-item-h);
+  box-sizing: border-box;
+  position: relative; /* 聚焦光圈 ::before 的定位基准 */
+  will-change: width; /* 悬停弹簧每帧写宽度，提前提升合成层 */
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 8px;
+  border: 1px solid var(--plove-border-color);
+  border-radius: var(--plove-radius);
+  background: var(--plove-item-bg);
+  cursor: pointer;
+  transition: background-color 0.18s ease;
+}
+
+/* 聚焦光晕：细环贴边 + 外圈柔光，三色低饱和极光调，慢速漂移。
+   出现/消散的节奏完全由悬停弹簧驱动——JS 把弹簧值折算成 --plove-glow(0..1)：
+   进弹簧快=跟手即现，出弹簧慢=光芒缓散。流动只在 is-glowing 时转（离场即停） */
+@property --plove-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.plove-rail-item::before,
+.plove-rail-item::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: calc(var(--plove-glow, 0) * var(--plove-glow-max, 1));
+  background: conic-gradient(from var(--plove-angle),
+    var(--plove-glow-a), var(--plove-glow-b), var(--plove-glow-c), var(--plove-glow-a));
+}
+
+.plove-rail-item::before {
+  padding: 1px; /* 细环：贴边一圈 */
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; /* 挖心中空：只留环 */
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+.plove-rail-item::after {
+  --plove-glow-max: 0.35; /* 柔光晕弱一档 */
+  filter: blur(7px);
+  inset: -4px; /* 光晕比环外溢一点，呼吸感 */
+}
+
+.plove-rail-item.is-glowing::before,
+.plove-rail-item.is-glowing::after {
+  animation: plove-glow-spin 7s linear infinite; /* 慢漂移，光不是走马灯 */
+}
+
+@keyframes plove-glow-spin {
+  to { --plove-angle: 360deg; }
+}
+
+.plove-rail-item:hover {
+  background: var(--plove-item-bg-hover);
+}
+
+.plove-rail-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--plove-dot);
+}
+
 .plove-identity-action:hover {
   color: var(--plove-text);
+}
+
+/* 触摸屏：系统条加高一档，指头好落、点按容错大（桌面不动） */
+@media (pointer: coarse) {
+  html {
+    --plove-item-h: 34px;
+    /* 无活模糊的补偿：墙色浓一档充当磨砂（天空色变不再逼模糊逐帧重光栅，
+       昼夜切换只剩普通合成——手机 GPU 从此不参与这场过渡） */
+    --plove-wall-bg: rgba(22, 22, 24, 0.78);
+  }
+
+  html[data-theme="day"] {
+    --plove-wall-bg: rgba(226, 219, 208, 0.82);
+  }
+
+  .plove-board {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
