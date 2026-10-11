@@ -52,10 +52,15 @@ pub async fn debug_alive(port: u16) -> bool {
 }
 
 /// 拉起常驻浏览器（detached：本进程退出它照活），等调试端口就绪。
+/// headless=true 用于灌种等无人值守场景——零可见窗口；有头模式留给"人到场"
+/// 的守护浏览器。有头 × 中文 profile 路径会触发 Edge 单例转交（启动请求被
+/// 塞进用户已开着的浏览器，独立实例起不来，2026-10-11 实测）——有头调用
+/// 必须配 ASCII profile 路径（见 AccountStore::browser_profile_dir）。
 pub async fn spawn_daemon(
     browser_exe: &str,
     profile_dir: &Path,
     port: u16,
+    headless: bool,
 ) -> Result<(), String> {
     if debug_alive(port).await {
         return Ok(());
@@ -63,12 +68,17 @@ pub async fn spawn_daemon(
     std::fs::create_dir_all(profile_dir).map_err(|e| format!("profile 目录创建失败: {e}"))?;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    let child = Command::new(browser_exe)
+    let mut command = Command::new(browser_exe);
+    command
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg(format!("--remote-debugging-port={port}"))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
-        .arg("--disable-session-crashed-bubble")
+        .arg("--disable-session-crashed-bubble");
+    if headless {
+        command.arg("--headless=new");
+    }
+    let child = command
         .arg("about:blank")
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()

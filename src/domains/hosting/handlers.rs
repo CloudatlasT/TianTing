@@ -165,20 +165,18 @@ fn hosting<'s>(state: &'s AppState) -> Result<&'s HostingState, Response> {
 }
 
 /// 罐子灌入常驻浏览器再收工（"导入即登录"，用户钦定的形态）：粘贴的 cookie
-/// 视为一次性种子——开一下浏览器把罐灌进 profile，登录态本体就此"备着"，
-/// 不占内存。浏览器已在跑就复用且不关（用户可能正在用）。幂等 best-effort。
+/// 视为一次性种子——开一下**headless** 浏览器把罐灌进 profile，登录态本体
+/// 就此"备着"，零可见窗口、不占内存。浏览器已在跑就复用且不关（用户可能
+/// 正在用）。幂等 best-effort。
 async fn seed_browser(state: &HostingState, name: &str, jar: &CookieJar) -> Result<(), String> {
     let Some(browser) = state.browser_exe.clone() else {
         return Err("未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）".to_string());
     };
     let port = state.accounts.port_for(name);
-    let profile = state
-        .accounts
-        .profile_dir(name)
-        .ok_or_else(|| "账号名不合法".to_string())?;
+    let profile = state.accounts.browser_profile_dir(name);
     let was_running = daemon::debug_alive(port).await;
     if !was_running {
-        daemon::spawn_daemon(&browser, &profile, port).await?;
+        daemon::spawn_daemon(&browser, &profile, port, true).await?;
     }
     daemon::inject_cookies(port, jar).await?;
     if !was_running {
@@ -364,6 +362,9 @@ pub async fn delete_account(State(state): State<AppState>, _admin: Admin, Path(n
     if let Err(detail) = state.accounts.remove(&name) {
         return ApiError::new(&detail, 500, "internal_error").into_response();
     }
+    // 浏览器资料住在与账号名解耦的 ASCII 路径，一并连根拔（已在跑的上面关过了）
+    let hashed = state.accounts.browser_profile_dir(&name);
+    let _ = std::fs::remove_dir_all(hashed.parent().unwrap_or(&hashed));
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -381,10 +382,8 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
             .into_response();
     };
     let port = state.accounts.port_for(&name);
-    let Some(profile) = state.accounts.profile_dir(&name) else {
-        return ApiError::new("账号名不合法", 400, "invalid_fields").into_response();
-    };
-    match daemon::spawn_daemon(&browser, &profile, port).await {
+    let profile = state.accounts.browser_profile_dir(&name);
+    match daemon::spawn_daemon(&browser, &profile, port, false).await {
         Ok(()) => {
             // 拉起即登录：profile 若还空着（导入时灌种失败/老账号），把当前罐补灌进去
             if let Some(jar) = state.accounts.load_jar(&name) {

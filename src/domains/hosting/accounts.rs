@@ -5,6 +5,7 @@
 //!   meta.json  台账（时间戳、最近校验结果、守护进程端口）
 
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -92,6 +93,39 @@ impl AccountStore {
 
     pub fn profile_dir(&self, name: &str) -> Option<PathBuf> {
         self.dir(name).map(|dir| dir.join("profile"))
+    }
+
+    /// 浏览器 profile 的实际住址：与账号名解耦的 ASCII 哈希路径。有头 Edge 对
+    /// 中文 user-data-dir 会触发单例转交（启动请求被塞进用户已开着的浏览器，
+    /// 独立实例起不来，2026-10-11 实测；headless 无此坑但守护浏览器必须 headed），
+    /// 所以浏览器资料一律住 `data/hosting/.browser/<名SHA1前16位>/profile`。
+    pub fn browser_profile_dir(&self, name: &str) -> PathBuf {
+        let mut sha = Sha1::new();
+        sha.update(name.as_bytes());
+        let digest: String = sha
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let id: String = digest.chars().take(16).collect();
+        self.root.join(".browser").join(id).join("profile")
+    }
+
+    /// 旧账搬迁：早期版本把 profile 放在账号目录内（中文路径），挪到 ASCII 住址。
+    /// 幂等；失败不致命（下次启动再试）。
+    pub fn migrate_browser_profiles(&self) {
+        for meta in self.list() {
+            let Some(legacy) = self.profile_dir(&meta.name) else {
+                continue;
+            };
+            let target = self.browser_profile_dir(&meta.name);
+            if legacy.is_dir() && !target.exists() {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::rename(&legacy, &target);
+            }
+        }
     }
 
     pub fn has(&self, name: &str) -> bool {

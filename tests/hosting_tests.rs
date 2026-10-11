@@ -121,6 +121,24 @@ fn jar_from_cookies_honors_domain_gate() {
 }
 
 #[tokio::test]
+async fn headless_spawn_survives_unicode_profile_path() {
+    // 2026-10-11 事故回归：有头 × 中文 profile 路径会触发 Edge 单例转交
+    // （启动被塞进用户已开着的浏览器，独立实例起不来）。headless 必须能带着
+    // 中文路径独立起实例——灌种（seed_browser）全靠它。
+    let Some(browser) = tianting::domains::hosting::daemon::detect_browser(None) else {
+        return; // 无浏览器的环境跳过
+    };
+    let dir = tempfile::tempdir().expect("temp");
+    let profile = dir.path().join("槽位1").join("profile");
+    let port = 9387;
+    tianting::domains::hosting::daemon::spawn_daemon(&browser, &profile, port, true)
+        .await
+        .expect("headless 实例应带着中文路径独立启动");
+    assert!(tianting::domains::hosting::daemon::debug_alive(port).await);
+    let _ = tianting::domains::hosting::daemon::close_daemon(port).await;
+}
+
+#[tokio::test]
 async fn hosting_endpoints_require_admin_session() {
     let router = harness();
     let (status, body) = send(

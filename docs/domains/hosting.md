@@ -76,8 +76,9 @@ CreateAssignment 请求 `[预分配名, …, null, reCAPTCHA令牌]`——令牌
 
 ## 存储
 
-`data/hosting/<名>/` 三件套：`profile/`（浏览器持久资料，**登录态本体**）、
-`jar.json`（cookie 罐快照）、`meta.json`（台账：debugPort/email/时间戳/最近验活）。
+`data/hosting/<名>/` 两件：`jar.json`（cookie 罐快照）、`meta.json`（台账：
+debugPort/email/时间戳/最近验活）；**浏览器持久资料（登录态本体）住在与账号名
+解耦的 ASCII 路径** `data/hosting/.browser/<名SHA1前16位>/profile`——原因见坑 9。
 文件即台账，无 sqlite——体量就一个数字。
 
 ## 面板接线（plove）
@@ -112,6 +113,11 @@ CreateAssignment 请求 `[预分配名, …, null, reCAPTCHA令牌]`——令牌
    无 Domain）；网页里 `document.cookie` 覆盖不了已有的 httpOnly cookie（新设备挑战
    页 401 的假凶之一）；纯协议判决脚本 `proto-probe.py` 不经浏览器即可验罐子死活。
    新指纹浏览器灌新罐过 Colab 首屏**没有**触发人机挑战（陈罐才会被重定向到挑战页）。
+9. **有头 × 中文 user-data-dir = Edge 单例转交**（2026-10-11 事故）：有头模式启动
+   msedge 且 profile 路径含中文时，Edge 把启动请求塞进用户已开着的浏览器
+   （"正在现有浏览器会话中打开"），独立实例起不来、调试端口永不就绪。headless
+   无此坑。对策：浏览器 profile 一律住 ASCII 哈希路径（`browser_profile_dir`），
+   灌种（seed_browser）一律 headless 零可见窗口，有头守护用 ASCII 路径。
 
 ## 下一步（见 路线图.md H 节）
 

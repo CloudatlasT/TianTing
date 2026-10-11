@@ -62,11 +62,15 @@ impl HostingState {
     pub fn init(root: PathBuf) -> Option<Self> {
         let config = load_config();
         match RuntimeService::new(config.proxy.as_deref(), 0) {
-            Ok(runtime) => Some(Self {
-                accounts: AccountStore::new(root),
-                runtime,
-                browser_exe: daemon::detect_browser(config.browser.as_deref()),
-            }),
+            Ok(runtime) => {
+                let accounts = AccountStore::new(root);
+                accounts.migrate_browser_profiles();
+                Some(Self {
+                    accounts,
+                    runtime,
+                    browser_exe: daemon::detect_browser(config.browser.as_deref()),
+                })
+            }
             Err(error) => {
                 tracing::error!(error = %error, "hosting 域装配失败");
                 None
