@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261011k');
+console.info('[plove] 资产版本 20261012r（意图不判死）');
 
 (() => {
   'use strict';
@@ -44,11 +44,11 @@ console.info('[plove] 资产版本 20261011k');
   syncCutout();
   window.addEventListener('resize', syncCutout, { passive: true });
 
-  // 3. 左列悬停弹簧 + 独占聚焦光圈 + 触摸点按。
+  // 3. 左列悬停弹簧 + 独占聚焦光圈 + 触摸松手即提交。
   //    目标锚定（用户钦定）：落进谁的范围谁就恒定满长、光圈恒亮，范围内怎么
   //    抖都不动；真正越界超过滞回余量才换目标。非目标条常驻一丝突出作联动。
-  //    光圈=「松手会被选中的那一条」的预告，与伸长量解绑（独占，永不并存）。
-  //    触摸点按：按下锚定条目，之后手抖不改目标；滑动（>10px）= 取消。
+  //    光圈双角色：预览=悬停/指下的条（流动旋转，松手预告）；选中=点进去的
+  //    条（静止常亮，不伸出）。触摸：划到哪松手就选哪条；划出列表松手=弃单。
   const rail = document.querySelector('.plove-rail');
   const items = rail ? [...rail.querySelectorAll('.plove-rail-item')] : [];
   if (rail && items.length) {
@@ -64,9 +64,10 @@ console.info('[plove] 资产版本 20261011k');
     const STIFF_OUT = 80, DAMP_OUT = 17;  // 回落：ζ≈0.95，缓而不荡
     const GLOW_ATTACK = 0.05;             // 光圈浮现时间常数（秒）——跟手即现
     const GLOW_RELEASE = 0.28;            // 光圈消散时间常数（秒）——缓散
-    const TAP_SLOP = 10;                  // 按下后移动超此距离 = 滑动，不是点按
-    const TAP_MAX_MS = 600;               // 超此时长的按住不算点按
-    const PULSE_MS = 220;                 // 选择确认脉冲时长
+    const BAND_SLOP = 8;                  // 松手落点超出列表带的容差（px）
+    const MAXPULL = 34;                   // 拖拽最大拉出距离（露出左侧操作钮）
+    const PULL_REF = 40;                  // 阻力参考行程（40px 拖满，曲线温和些）
+    const PULL_GO = 16;                   // 松手触发动作的拉出阈值（px）= 钮完整可见点
     // 注：不做竖向放大——scaleY 与伸长叠加会把圆角拉成椭圆（本体形变感），
     // 只伸长不变形，圆角全程正圆
     const state = items.map(() => ({ v: 0, vel: 0, cy: 0, g: 0, glowing: false }));
@@ -74,15 +75,44 @@ console.info('[plove] 资产版本 20261011k');
     let running = false;
     let last = 0;
     let targetIndex = -1;      // 滞回锚定的当前目标
-    let pulseSeq = 0;          // 脉冲令牌：新交互作废旧脉冲定时器
-    let pulseHold = false;     // 脉冲进行中（触屏隐式 pointerleave 不得打断）
-    let tap = null;            // 触摸点按锚：{y0, t0, index, moved}
+    let pressed = false;       // 指针按在列表上：状态灯白亮的反馈窗口（按下常亮/抬起瞬灭）
+    let lampIndex = -1;        // 当前白灯条目
+    let revealed = -1;         // 锁存敞开的操作钮（拖出定住，点钮触发；-1 无）
     let suppressClick = false; // 触摸路径已自行处理选择，吞掉紧随的原生 click
+    let selectedIndex = -1;    // 选中态：点进去的条目（光圈常亮不伸出，窗口归属它）
+    let bandTop = 0;           // 纵向作用带（列表盒上下沿，随 measure 刷新）：
+    let bandBottom = 0;        // 触摸隐式捕获会让出带的 move 仍打到列表，出带即离场
+    let drag = null;           // 阻力拖拽：{ index, el, x0, y0, t0, active, pull }
 
-    const measure = () => items.forEach((el, i) => {
-      const r = el.getBoundingClientRect();
-      state[i].cy = r.top + r.height / 2;
+    // 操作钮（每个条目一枚，藏在条目底下、向右拖拽时从左缘滑出）：
+    // 无账号（data-state=none）= 登录；有账号 = 删除整套。形态随 data-state 同步
+    const ACTION_ICONS = {
+      login: '<svg data-icon="login" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6.5 2H12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2 8h7M6.5 5.5 9 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      delete: '<svg data-icon="delete" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.7 9a1 1 0 0 0 1 1h3.6a1 1 0 0 0 1-1l.7-9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    };
+    const actions = items.map((item) => {
+      const btn = document.createElement('div');
+      btn.className = 'plove-rail-action';
+      btn.dataset.state = item.dataset.state || 'none';
+      btn.setAttribute('aria-hidden', 'true');
+      btn.style.top = `${item.offsetTop}px`;
+      btn.style.height = `${item.offsetHeight}px`;
+      btn.innerHTML = ACTION_ICONS.login + ACTION_ICONS.delete;
+      rail.appendChild(btn);
+      new MutationObserver(() => { btn.dataset.state = item.dataset.state || 'none'; })
+        .observe(item, { attributes: true, attributeFilter: ['data-state'] });
+      return btn;
     });
+
+    const measure = () => {
+      items.forEach((el, i) => {
+        const r = el.getBoundingClientRect();
+        state[i].cy = r.top + r.height / 2;
+      });
+      const rr = rail.getBoundingClientRect(); // 纵向作用带 = 列表盒（含内衬）
+      bandTop = rr.top;
+      bandBottom = rr.bottom;
+    };
 
     const nearestIndex = (y) => {
       let best = -1;
@@ -128,16 +158,19 @@ console.info('[plove] 资产版本 20261011k');
           active = true;
         }
         el.style.width = (w0 + ext * s.v).toFixed(2) + 'px';
-        // 独占光圈与伸长解绑：目标是唯一可升者、恒亮；离场缓散
-        const goal = i === targetIndex && pointerY != null ? 1 : 0;
+        // 光圈双角色（用户钦定）：预览=悬停目标（流动旋转，松手预告）；
+        // 选中=点进去的条目（静止常亮，不伸出）。选中条宽度目标与其他条一致，
+        // 常亮光圈即其唯一标识
+        const isPreview = i === targetIndex && pointerY != null;
+        const goal = isPreview || i === selectedIndex ? 1 : 0;
         const tau = goal > s.g ? GLOW_ATTACK : GLOW_RELEASE;
         s.g += (goal - s.g) * (1 - Math.exp(-dt / tau));
         if (s.g < 0.002 && goal === 0) s.g = 0;
         el.style.setProperty('--plove-glow', s.g.toFixed(3));
-        const wantGlow = s.g > 0.01;
-        if (wantGlow !== s.glowing) {
-          s.glowing = wantGlow;
-          el.classList.toggle('is-glowing', wantGlow);
+        const wantSpin = isPreview && s.g > 0.01; // 旋转只属于预览；选中的光是静的
+        if (wantSpin !== s.glowing) {
+          s.glowing = wantSpin;
+          el.classList.toggle('is-glowing', wantSpin);
         }
       });
       if (active) requestAnimationFrame(tick);
@@ -153,64 +186,326 @@ console.info('[plove] 资产版本 20261011k');
     };
 
     const select = (i) => {
+      selectedIndex = i;
+      if (pasteArmed >= 0) {
+        pasteArmed = -1; // 换选：粘贴等待随之取消
+        console.info('[plove] 取消等待粘贴');
+      }
+      items.forEach((el, k) => el.classList.toggle('is-selected', k === i));
+      // 内容区归属切换：窗口挂账号标记。内容区具体渲染由后续版本定义
+      const win = document.getElementById('plove-window');
+      if (win) {
+        win.dataset.account = String(i + 1);
+        win.setAttribute('aria-label', `工作舞台 · 系统 ${i + 1}`);
+      }
       console.info(`[plove] 选中系统 ${i + 1}`); // TODO: 接真实账号动作（colab-pilot API）
     };
 
-    // 选择确认脉冲：目标条满长+光圈恒亮 PULSE_MS 后缓落缓散。
-    // pulseHold 护住：触屏抬手后的隐式 pointerleave 不许掐断动画
-    //（这正是此前「手机点击没动画」的根因）；令牌制让新交互作废旧定时器
-    const pulseSelect = (i) => {
-      const token = ++pulseSeq;
-      pulseHold = true;
-      pointerY = state[i].cy;
-      kick();
-      setTimeout(() => {
-        if (pulseSeq !== token) return; // 已被新交互接管
-        pulseHold = false;
-        pointerY = null;
-        kick();
-      }, PULSE_MS);
+    // 状态灯=按压反馈（用户钦定）：按住常亮、抬手瞬灭，单击就是一记麻利的闪。
+    // 灯的本职是状态位（running绿/cooldown红/ready青/none灰），白只是按压瞬时态
+    const setLamp = (i) => {
+      if (lampIndex === i) return;
+      if (lampIndex >= 0) items[lampIndex].classList.remove('lamp-flash');
+      lampIndex = i;
+      if (i >= 0) items[i].classList.add('lamp-flash');
+    };
+    const clearLamp = () => setLamp(-1);
+
+    // 操作钮锁存（用户钦定：拖出来定住，点钮触发）：拉过阈值定住敞开，
+    // 点钮执行动作并收起，点别处/往回拖也收起
+    const openReveal = (i) => {
+      if (revealed >= 0 && revealed !== i) closeReveal();
+      revealed = i;
+      items[i].classList.add('is-revealed');
+      items[i].style.transform = `translateX(${MAXPULL}px)`;
+      actions[i].classList.add('is-open');
+      actions[i].style.opacity = '';
+      actions[i].style.transform = '';
+    };
+    const closeReveal = () => {
+      if (revealed < 0) return;
+      items[revealed].classList.remove('is-revealed');
+      items[revealed].style.transform = '';
+      actions[revealed].classList.remove('is-open');
+      revealed = -1;
+    };
+    const fireAction = (i) => {
+      const action = (items[i].dataset.state || 'none') === 'none' ? 'login' : 'delete';
+      console.info(`[plove] 栏目 ${i + 1} 动作：${action}`); // TODO: 接 colab-pilot API（删除=整套删除）
+    };
+
+    // ---- cookie 搬家（用户钦定）：点登录钮，然后——
+    // 电脑：等你在页面任意处按 Ctrl+V（paste 事件，内容直接到手，零权限弹窗）；
+    // 手机：点钮当下读一次剪贴板（权限在这次点击手势里申请，读一次就完）。
+    // 结果三色：格式不对=红×2；不活/过期=白×2；成功=绿×2（状态转就绪）。
+    // 同邮箱合并只在后端默默做（不重复建档），灯永远绿在当前条目
+    const API = 'http://127.0.0.1:8765';
+
+    const blinkLamp = (i, kind, times = 2) => {
+      const el = items[i];
+      const cls = kind === 'red' ? 'lamp-flash-red' : kind === 'green' ? 'lamp-flash-green' : 'lamp-flash';
+      let k = 0;
+      const step = () => {
+        if (k >= times * 2) {
+          el.classList.remove('lamp-flash', 'lamp-flash-red', 'lamp-flash-green');
+          return;
+        }
+        const on = k % 2 === 0;
+        el.classList.toggle('lamp-flash', cls === 'lamp-flash' && on);
+        el.classList.toggle('lamp-flash-red', cls === 'lamp-flash-red' && on);
+        el.classList.toggle('lamp-flash-green', cls === 'lamp-flash-green' && on);
+        k += 1;
+        setTimeout(step, 150);
+      };
+      step();
+    };
+
+    // 扩展导出格式（Cookie-Editor 等的 cookie 对象数组）或已组好的罐 → 罐
+    const parseCookieJson = (text) => {
+      try {
+        const data = JSON.parse(text);
+        const jar = { SAPISID: '', '__Secure-1PSID': '', '__Secure-3PSID': '', extra: {} };
+        if (Array.isArray(data)) {
+          for (const c of data) {
+            if (!c?.name || typeof c.value !== 'string') continue;
+            // 只要 .google.com 正主与 colab 本域——谷歌的 .google.com.sg 寄生副本
+            // 同名不同值，混进来必 401
+            const d = c.domain || '';
+            if (d !== '.google.com' && d !== 'google.com' && !d.endsWith('colab.research.google.com')) continue;
+            if (c.name === 'SAPISID') jar.SAPISID = c.value;
+            else if (c.name === '__Secure-1PSID') jar['__Secure-1PSID'] = c.value;
+            else if (c.name === '__Secure-3PSID') jar['__Secure-3PSID'] = c.value;
+            else jar.extra[c.name] = c.value;
+          }
+        } else if (data && typeof data === 'object' && typeof data.SAPISID === 'string') {
+          jar.SAPISID = data.SAPISID ?? '';
+          jar['__Secure-1PSID'] = data['__Secure-1PSID'] ?? '';
+          jar['__Secure-3PSID'] = data['__Secure-3PSID'] ?? '';
+          jar.extra = data.extra ?? {};
+        } else {
+          return null;
+        }
+        return jar.SAPISID && jar['__Secure-1PSID'] ? jar : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const handleCookieText = async (idx, text) => {
+      const jar = parseCookieJson(text);
+      if (!jar) {
+        blinkLamp(idx, 'red'); // 格式不对：红×2
+        console.info(`[plove] 栏目 ${idx + 1}：剪贴板里不是 cookie`);
+        return;
+      }
+      items[idx].classList.add('lamp-busy'); // 往返中：琥珀常亮（验活+比对要几秒）
+      try {
+        const name = items[idx].dataset.name || `槽位${idx + 1}`;
+        const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}/jar`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify(jar),
+        });
+        const out = await res.json().catch(() => ({}));
+        items[idx].classList.remove('lamp-busy');
+        if (res.ok && out.alive) {
+          if (out.duplicate && out.existing) {
+            // 同邮箱已在库里存活（用户钦定）：绿灯闪在已托管它的那个条目上，
+            // 当前条目不响应；库里没绑槽位时才由当前条目收养
+            const bound = items.findIndex((el) => el.dataset.name === out.existing);
+            if (bound >= 0) {
+              blinkLamp(bound, 'green');
+              console.info(`[plove] 栏目 ${idx + 1}：粘贴的是「${out.existing}」的会话——对应栏目 ${bound + 1} 亮绿灯，本条目不变`);
+            } else {
+              items[idx].dataset.name = out.existing;
+              items[idx].dataset.state = 'ready';
+              blinkLamp(idx, 'green');
+              console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${out.existing}，收养至本条目），状态=就绪`);
+            }
+          } else {
+            items[idx].dataset.name = name;
+            items[idx].dataset.state = 'ready';
+            blinkLamp(idx, 'green');
+            console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${name}），状态=就绪`);
+          }
+        } else {
+          blinkLamp(idx, 'white'); // 不活/过期：白×2
+          console.info(`[plove] 栏目 ${idx + 1}：会话不活（${out.detail ?? '过期/不全'}）`);
+        }
+      } catch (err) {
+        items[idx].classList.remove('lamp-busy');
+        blinkLamp(idx, 'white');
+        console.info('[plove] 本地 API 没通——控制器侧先跑 serve？', String(err).slice(0, 60));
+      }
+    };
+
+    let pasteArmed = -1; // 电脑：等待 Ctrl+V 的条目（-1 无）
+    let lastPointerType = 'mouse'; // 登录钮的分支判据是输入类型，不是窗口宽度
+    const onPaste = async (e) => {
+      if (pasteArmed < 0) return;
+      const idx = pasteArmed;
+      pasteArmed = -1;
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      await handleCookieText(idx, text);
+    };
+    document.addEventListener('paste', onPaste);
+
+    const armPaste = (i) => {
+      pasteArmed = i;
+      console.info(`[plove] 栏目 ${i + 1}：等你在页面任意处按 Ctrl+V`);
+    };
+
+    const readOnce = async (i) => {
+      try {
+        const text = await navigator.clipboard.readText(); // 点击手势内调用：权限只问这一次
+        await handleCookieText(i, text ?? '');
+      } catch (err) {
+        blinkLamp(i, 'red');
+        console.info('[plove] 手机读剪贴板失败（权限？）', String(err).slice(0, 50));
+      }
     };
 
     rail.addEventListener('pointermove', (e) => {
       measure();
-      if (tap && e.pointerType === 'touch' && Math.abs(e.clientY - tap.y0) > TAP_SLOP) {
-        tap.moved = true;
+      if (drag?.active) {
+        // 已激活的横向拖拽：只认水平位移（真实手的纵向抖动不影响）
+        const dx = e.clientX - drag.x0;
+        if (drag.fromRevealed) {
+          // 已锁存态：直接跟手回位，往左拉过关门槛就收起
+          const offset = Math.max(0, Math.min(MAXPULL, MAXPULL + dx));
+          drag.pull = offset;
+          drag.el.style.transform = `translateX(${offset.toFixed(2)}px)`;
+        } else {
+          // 阻力跟手（性别栏公式同构）：距离幂次衰减 × 时间坡道，封顶 MAXPULL
+          const travel = Math.max(0, dx);
+          const duration = Math.min(1, (performance.now() - drag.t0) / 140);
+          const resisted = Math.min(MAXPULL, MAXPULL * Math.pow(Math.min(1, travel / PULL_REF), 1.2)
+            * (0.15 + 0.85 * Math.pow(duration, 1.25)));
+          drag.pull = resisted;
+          drag.el.style.transform = `translateX(${resisted.toFixed(2)}px)`;
+          actions[drag.index].style.opacity = Math.min(1, resisted / 16).toFixed(3);
+          actions[drag.index].style.transform = `scale(${(0.7 + 0.3 * Math.min(1, resisted / PULL_GO)).toFixed(3)})`;
+        }
+        return; // 拖拽期间悬停弹簧目标不动
       }
-      pointerY = e.clientY;
+      if (drag) {
+        // 横向意图确立（累计 ≥10px 且横占优）才激活；真实手有抖动，
+        // 永不因单次纵向占优而判死——没激活前弹簧/灯照常跟随
+        const dx = e.clientX - drag.x0;
+        const dy = e.clientY - drag.y0;
+        if (Math.abs(dx) >= 10 && Math.abs(dx) > Math.abs(dy)) {
+          drag.active = true;
+          drag.t0 = performance.now();
+          drag.x0 = e.clientX; // 起点重定到激活处：阻力从手当下所在处起算
+          drag.y0 = e.clientY;
+          drag.el.classList.add('is-dragging');
+          console.info(`[dbg] 激活 dx=${dx.toFixed(1)}`);
+        }
+      }
+      if (pressed && !drag?.active) {
+        // 按压中：白灯跟着指下的条目走，出带即灭
+        const inBand = e.clientY >= bandTop && e.clientY <= bandBottom;
+        setLamp(inBand ? nearestIndex(e.clientY) : -1);
+      }
+      // 触摸隐式捕获：指头滑出列表后 move 仍派发给列表——纵向出带即视为离场
+      //（预览熄灭，松手也将弃单），根治「滑到下面松手选上最后一个」
+      pointerY = e.clientY >= bandTop && e.clientY <= bandBottom ? e.clientY : null;
       kick();
     });
     rail.addEventListener('pointerleave', () => {
-      if (pulseHold) return;
+      if (pressed && !drag?.active) clearLamp(); // 指头离列表：灯灭（松手时同样灭）
       pointerY = null;
       kick();
     });
     rail.addEventListener('pointercancel', () => {
-      tap = null;
-      if (pulseHold) return;
+      const d = drag;
+      drag = null;
+      pressed = false;
+      clearLamp();
+      if (d?.active) {
+        d.el.classList.remove('is-dragging');
+        d.el.style.transform = '';
+        actions[d.index].style.opacity = '0';
+        actions[d.index].style.transform = 'scale(0.7)';
+      }
       pointerY = null;
       kick();
     });
 
-    // 触摸点按：按下即锚定（落下那刻的 cy）——之后手抖不改目标；
-    // 按住即有反馈（目标条伸长+光圈亮起），不用等松手
+    // 按下：灯即刻常亮（按压反馈窗口开始），并备好拖拽手势
     rail.addEventListener('pointerdown', (e) => {
-      if (e.pointerType !== 'touch') return;
-      pulseSeq++; // 新交互接管，作废在飞的脉冲定时器
-      pulseHold = false;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      lastPointerType = e.pointerType || 'mouse';
+      pressed = true;
       measure();
-      tap = { y0: e.clientY, t0: performance.now(), index: nearestIndex(e.clientY), moved: false };
-      pointerY = e.clientY;
-      kick();
+      setLamp(nearestIndex(e.clientY));
+      const el = e.target.closest('.plove-rail-item');
+      drag = el ? {
+        index: items.indexOf(el), el,
+        x0: e.clientX, y0: e.clientY, t0: performance.now(),
+        active: false, pull: 0,
+        fromRevealed: items.indexOf(el) === revealed,
+      } : null;
+      // 点别处收钮——但点在锁存钮本体上不收（那一下是要去触发动作的）
+      const onRevealedButton = revealed >= 0 && e.target instanceof Element
+        && e.target.closest('.plove-rail-action') === actions[revealed];
+      if (revealed >= 0 && !onRevealedButton && drag?.index !== revealed) closeReveal();
+      if (drag) {
+        // 按下即捕获指针：真实拖拽拉出列表边界后 move 仍归列表
+        //（否则被舞台截走，拉出量凑不够锁存阈值——真实输入特有，合成测试测不出）
+        try { drag.el.setPointerCapture(e.pointerId); } catch { /* 合成事件 */ }
+      }
+      if (e.pointerType === 'touch') {
+        pointerY = e.clientY;
+        kick();
+      }
     });
+    // 触摸松手即提交（用户钦定）：划到哪、松手就选同水平那条；静止点按是它的
+    // 特例。落点只认纵向作用带（±BAND_SLOP 容差）——滑出带外松手 = 弃单。
+    // 横向拖拽在此分流：拉过阈值「锁存敞开」（点钮触发，不是松手触发），否则弹回
     rail.addEventListener('pointerup', (e) => {
+      pressed = false;
+      clearLamp();
+      const d = drag;
+      drag = null;
+      if (d) console.info(`[dbg] 松手 pull=${(d.pull ?? 0).toFixed(1)} active=${d.active}`);
+      if (d?.active) {
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 400);
+        d.el.classList.remove('is-dragging'); // 松手 → CSS 过渡
+        if (d.fromRevealed) {
+          if (d.pull < 14) closeReveal(); // 往回拉过门槛：收起
+          else openReveal(d.index);       // 仍拉住：重新锁存
+          return;
+        }
+        if (d.pull >= PULL_GO && performance.now() - d.t0 >= 60) {
+          openReveal(d.index); // 拉出定住（用户钦定：点钮触发，不是松手触发）
+        } else {
+          d.el.style.transform = '';
+          actions[d.index].style.opacity = '0';
+          actions[d.index].style.transform = 'scale(0.7)';
+        }
+        return;
+      }
       if (e.pointerType !== 'touch') return;
-      const t = tap;
-      tap = null;
+      if (e.target instanceof Element && e.target.closest('.plove-rail-action')) return;
       suppressClick = true; // 选择权在本逻辑，原生 click（若产生）一律吞掉
-      if (t && !t.moved && performance.now() - t.t0 < TAP_MAX_MS) {
-        select(t.index);
-        pulseSelect(t.index); // 松手确认：亮一拍再缓落，点按必有动画
+      setTimeout(() => { suppressClick = false; }, 400); // 无 click 跟随时自动复位
+      if (e.clientY < bandTop - BAND_SLOP || e.clientY > bandBottom + BAND_SLOP) return;
+      const i = nearestIndex(e.clientY);
+      select(i);
+    });
+    // 抬在列表外也必须灭灯（鼠标拖出列表松手不经过 rail 的 pointerup）
+    window.addEventListener('pointerup', () => {
+      if (pressed) {
+        pressed = false;
+        clearLamp();
+      }
+    });
+    window.addEventListener('pointercancel', () => {
+      if (pressed) {
+        pressed = false;
+        clearLamp();
       }
     });
 
@@ -223,6 +518,31 @@ console.info('[plove] 资产版本 20261011k');
       const el = e.target.closest('.plove-rail-item');
       if (!el) return;
       select(items.indexOf(el));
+    });
+
+    // 点锁存的操作钮：登录=武装剪贴板监听（再点一次取消）；删除=执行动作
+    actions.forEach((btn, i) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (revealed !== i) return;
+        const action = (items[i].dataset.state || 'none') === 'none' ? 'login' : 'delete';
+        if (action === 'login') {
+          if (lastPointerType === 'touch') readOnce(i); // 手指点的：当下读一次剪贴板
+          else armPaste(i); // 鼠标点的：等 Ctrl+V（窗口多窄都是电脑行为）
+        } else {
+          fireAction(i);
+        }
+        closeReveal();
+      });
+    });
+    // 敞开时点别处：收起（锁存钮自身与所属条目除外——那两处各有语义）
+    document.addEventListener('pointerdown', (e) => {
+      if (revealed < 0) return;
+      const t = e.target;
+      if (t instanceof Element
+        && (t.closest('.plove-rail-item') === items[revealed]
+          || t.closest('.plove-rail-action') === actions[revealed])) return;
+      closeReveal();
     });
   }
 })();

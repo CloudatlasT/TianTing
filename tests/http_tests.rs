@@ -252,6 +252,7 @@ async fn login_page_and_assets_are_served() {
         ("/assets/docs-live-preview.js", "text/javascript; charset=utf-8"),
         ("/assets/plove.css", "text/css; charset=utf-8"),
         ("/assets/plove-blank.js", "text/javascript; charset=utf-8"),
+        ("/assets/plove-idle.js", "text/javascript; charset=utf-8"),
         ("/assets/vendor/cm-core.js", "text/javascript; charset=utf-8"),
         ("/assets/comet-card.css", "text/css; charset=utf-8"),
         ("/assets/comet-card.js", "text/javascript; charset=utf-8"),

@@ -14,6 +14,8 @@ html {
   --plove-item-bg: rgba(255, 255, 255, 0.06);
   --plove-item-bg-hover: rgba(255, 255, 255, 0.11);
   --plove-dot: rgba(255, 255, 255, 0.35);
+  --plove-lamp-green: #86d9a3;  /* 运行中 */
+  --plove-lamp-red: #e08080;    /* 冷却中（今日额度用尽） */
   /* 聚焦光圈三色（夜）：琥珀/雾青/丁香，低饱和极光调 */
   --plove-glow-a: #f0b47c;
   --plove-glow-b: #8fd0d4;
@@ -32,6 +34,8 @@ html[data-theme="day"] {
   --plove-item-bg: rgba(255, 255, 255, 0.42);
   --plove-item-bg-hover: rgba(255, 255, 255, 0.58);
   --plove-dot: rgba(28, 28, 30, 0.42);
+  --plove-lamp-green: #4faf7a;
+  --plove-lamp-red: #c96b6b;
   /* 聚焦光圈三色（昼）：陶土/黛青/藤紫，比夜深一档才压得住浅底 */
   --plove-glow-a: #d98e5f;
   --plove-glow-b: #5aa8a8;
@@ -129,12 +133,14 @@ html[data-theme="day"] {
   gap: var(--plove-frame);
   padding: 10px 6px var(--plove-frame) var(--plove-frame); /* 上10右6下8左8：区顶下移2、右边外扩2 */
   pointer-events: auto; /* 容器收指针流喂悬停弹簧（只在左列条带内，不碰窗） */
+  user-select: none; /* 根除原生框选抢指针：框选起步即 pointercancel，拖拽必死 */
 }
 
 .plove-rail-item {
   height: var(--plove-item-h);
   box-sizing: border-box;
   position: relative; /* 聚焦光圈 ::before 的定位基准 */
+  z-index: 2; /* 压住底下的操作钮（拖拽滑开才露出来） */
   will-change: width; /* 悬停弹簧每帧写宽度，提前提升合成层 */
   pointer-events: auto;
   display: flex;
@@ -145,8 +151,39 @@ html[data-theme="day"] {
   border-radius: var(--plove-radius);
   background: var(--plove-item-bg);
   cursor: pointer;
+  transition: background-color 0.18s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plove-rail-item.is-dragging {
+  /* 拖拽跟手：transform 不设过渡（松手弹回走上面的 0.3s） */
   transition: background-color 0.18s ease;
 }
+
+/* 操作钮：藏在条目底下（z 1 < 2），向右阻力拖拽时从左缘滑出、拉过阈值定住。
+   无边框无底（用户钦定）：就一个图标。形态随 data-state：无账号=登录（箭头），
+   有账号=删除（垃圾桶）；锁存敞开（is-open）后才可点 */
+.plove-rail-action {
+  position: absolute;
+  left: 6px;
+  width: 30px;
+  height: var(--plove-item-h);
+  display: grid;
+  place-items: center;
+  color: var(--plove-text);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  transition: opacity 0.2s ease;
+}
+
+.plove-rail-action.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1) !important;
+}
+
+.plove-rail-action[data-state]:not([data-state="none"]) svg[data-icon="login"] { display: none; }
+.plove-rail-action[data-state="none"] svg[data-icon="delete"] { display: none; }
 
 /* 聚焦光晕：细环贴边 + 外圈柔光，三色低饱和极光调，慢速漂移。
    出现/消散的节奏完全由悬停弹簧驱动——JS 把弹簧值折算成 --plove-glow(0..1)：
@@ -165,12 +202,15 @@ html[data-theme="day"] {
   border-radius: inherit;
   pointer-events: none;
   opacity: calc(var(--plove-glow, 0) * var(--plove-glow-max, 1));
+  /* 透明度过渡让状态切换（选中提亮/闪光回落）都是平滑的，哪怕驱动它的
+     自定义属性是瞬时跳变 */
+  transition: opacity 0.2s ease;
   background: conic-gradient(from var(--plove-angle),
     var(--plove-glow-a), var(--plove-glow-b), var(--plove-glow-c), var(--plove-glow-a));
 }
 
 .plove-rail-item::before {
-  padding: 1px; /* 细环：贴边一圈 */
+  padding: 1px; /* 环厚全程恒定——padding 是布局属性，动画它就是卡顿本身 */
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor; /* 挖心中空：只留环 */
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -178,13 +218,17 @@ html[data-theme="day"] {
 }
 
 .plove-rail-item::after {
-  --plove-glow-max: 0.35; /* 柔光晕弱一档 */
+  --plove-glow-max: 0.45; /* 柔光晕弱一档 */
   filter: blur(7px);
   inset: -4px; /* 光晕比环外溢一点，呼吸感 */
+  /* 光晕静止：流动只属于细环。模糊层若跟随逐帧渐变，每帧都要重渲染模糊——
+     粗糙感和卡顿的另一半来源 */
 }
 
-.plove-rail-item.is-glowing::before,
-.plove-rail-item.is-glowing::after {
+/* 状态灯=账号状态位（data-state 驱动），不随选中变色；
+   抢眼的一次性差分交给点击白闪（lamp-flash，闪完回状态色） */
+
+.plove-rail-item.is-glowing::before {
   animation: plove-glow-spin 7s linear infinite; /* 慢漂移，光不是走马灯 */
 }
 
@@ -196,12 +240,54 @@ html[data-theme="day"] {
   background: var(--plove-item-bg-hover);
 }
 
+/* 状态灯：灯=账号状态位（data-state 驱动：running绿/cooldown红/ready青/none灰），
+   点击只做瞬时白闪昭示选上，闪完回状态色。灯抬到光圈两层之上（此前被
+   ::before/::after 绝对定位层盖住，看不清） */
 .plove-rail-dot {
+  position: relative;
+  z-index: 2;
   width: 6px;
   height: 6px;
   flex: none;
   border-radius: 50%;
-  background: var(--plove-dot);
+  background: var(--plove-dot); /* 无过渡：白闪瞬亮瞬灭（用户钦定），状态切换同瞬 */
+}
+
+.plove-rail-item[data-state="ready"] .plove-rail-dot {
+  background: var(--plove-glow-b);
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--plove-glow-b) 55%, transparent);
+}
+
+.plove-rail-item[data-state="running"] .plove-rail-dot {
+  background: var(--plove-lamp-green);
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--plove-lamp-green) 55%, transparent);
+}
+
+.plove-rail-item[data-state="cooldown"] .plove-rail-dot {
+  background: var(--plove-lamp-red);
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--plove-lamp-red) 50%, transparent);
+}
+
+.plove-rail-item.lamp-flash .plove-rail-dot {
+  background: #fff;
+  box-shadow: 0 0 9px 2px rgba(255, 255, 255, 0.7);
+}
+
+/* 忙碌灯：验活+邮箱比对的往返期间琥珀常亮（用户钦定），结果出来换三色闪 */
+.plove-rail-item.lamp-busy .plove-rail-dot {
+  background: var(--plove-glow-a);
+  box-shadow: 0 0 9px 2px color-mix(in srgb, var(--plove-glow-a) 70%, transparent);
+}
+
+/* 三色结果灯（cookie 搬家反馈）：红=监听出错，绿=录入成功，白=会话不活 */
+.plove-rail-item.lamp-flash-red .plove-rail-dot {
+  background: #ff4d4f;
+  box-shadow: 0 0 9px 2px rgba(255, 77, 79, 0.7);
+}
+
+.plove-rail-item.lamp-flash-green .plove-rail-dot {
+  background: #4ade80;
+  box-shadow: 0 0 9px 2px rgba(74, 222, 128, 0.7);
 }
 
 .plove-identity-action:hover {

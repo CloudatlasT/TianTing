@@ -9,6 +9,8 @@
   const PAINTED_DURATION = 400; // 点亮渐显时长（落笔跟手）
   const PAINTED_HOLD_MIN = 0; // 抬笔后随机停留区间，到点各自开始渐隐
   const PAINTED_HOLD_MAX = 2400;
+  const PEN_HOLD = 650; // 程序化离散笔（LoginBackground.paintAt）：每星点亮后各自停留时长（1.3×）
+  const PEN_FADE = 2600; // 程序化离散笔的消散时长（1.3× ambient）；零散 ambient 灯不动
   const SCALE_STEPS = [1, 1.2, 2.5, 2.2, 1.5];
   const DAY_START = 7 * 60 + 30;
   const DAY_END = 18 * 60;
@@ -241,6 +243,7 @@
     let theme = 'night';
     let reducedMotion = false;
     let gridDirty = true;
+    let suppressZone = null; // 视口坐标 (vx,vy) → true = ambient 禁区（plove ∞ 图案净空）
 
     function chooseStars(now) {
       const total = gridPoints.length;
@@ -251,6 +254,11 @@
       const keys = new Set();
       for (const index of selected) {
         const { column, row, key } = gridPoints[index];
+        if (suppressZone) {
+          // 图案净空区不设新 ambient 灯（不然点完就灭，闪个不停）
+          const { x, y } = starPosition({ column, row }, clock * driftSpeed / 1000);
+          if (suppressZone(x - scene.leftMargin - padding, y - scene.margin - padding)) continue;
+        }
         keys.add(key);
         if (!stars.has(key)) {
           const delay = ((row * 18 + column) % 10 + 10) % 10 * 100;
@@ -296,6 +304,17 @@
         const bucket = paintBuckets.get(bucketKey);
         if (bucket) bucket.push(point);
         else paintBuckets.set(bucketKey, [point]);
+      }
+      // 净空巡检：漂进禁区的 ambient 灯就地熄灭（图案星/手画星豁免）
+      if (suppressZone) {
+        for (const point of gridPoints) {
+          const star = stars.get(point.key);
+          if (!star || star.ephemeral || star.paint || star.end !== null) continue;
+          const { x, y } = starPosition(point, drift);
+          if (suppressZone(x - scene.leftMargin - padding, y - scene.margin - padding)) {
+            star.end = clock;
+          }
+        }
       }
       gridDirty = true;
     }
@@ -352,11 +371,13 @@
       return { x: width / 2 + sx, y: height / 2 + sy };
     }
 
-    /// 涂抹点灯：视口坐标 → 画布坐标，半径内挑星点亮——
-    /// 核心区（主球）必亮，边缘按平方衰减概率亮起。
-    /// ambient 星只叠加涂抹光层、原生命周期原封不动；无主之星建 ephemeral 条目；
-    /// 消散计时不在落笔时开始，而是抬笔（endStroke）后统一计时
-    function paintLights(viewX, viewY) {
+    /// 涂抹点灯核心：视口坐标 → 画布坐标，半径内挑星点亮——
+    /// 核心区（主球）必亮，边缘按平方衰减概率亮起（外层随机层）。
+    /// 笔画模式（discrete=false，手指涂抹）：end=null 按住保持，抬笔统一消散；
+    /// 离散模式（discrete=true，程序化笔）：每星点亮即带各自熄灭时刻（PEN_HOLD），
+    /// 头部经过期间持续续期、头走灯衰——无笔画语义。ambient 星只叠加涂抹光层、
+    /// 原生命周期原封不动；无主之星建 ephemeral 条目
+    function lightStarsNear(viewX, viewY, discrete) {
       const cx = viewX + scene.leftMargin + padding;
       const cy = viewY + scene.margin + padding;
       const drift = clock * driftSpeed / 1000; // 与 draw() 同源的星格漂移量
@@ -372,7 +393,7 @@
           if (!bucket) continue;
           for (const point of bucket) {
             const existing = stars.get(point.key);
-            if (existing?.paint && existing.paint.end === null) continue; // 本笔已点亮
+            if (!discrete && existing?.paint && existing.paint.end === null) continue; // 本笔已点亮
             const { x, y } = starPosition(point, drift);
             const distance = Math.hypot(x - cx, y - cy);
             if (distance > PAINT_RADIUS) continue;
@@ -380,6 +401,21 @@
               ? 1
               : 1 - ((distance - coreRadius) / (PAINT_RADIUS - coreRadius)) ** 2;
             if (Math.random() > falloff) continue;
+            if (discrete) {
+              const paint = existing?.paint;
+              if (paint && paint.end !== null && clock < paint.end + paint.fadeDuration) {
+                paint.end = clock + PEN_HOLD; // 仍在生命周期：只续熄灭时刻，渐显进度不回卷（无闪烁）
+              } else if (!(paint && paint.end === null)) {
+                // 手画笔画正按住的星（end=null）不碰人家的时钟
+                const fresh = { start: clock, end: clock + PEN_HOLD, duration: PAINTED_DURATION, fadeDuration: PEN_FADE };
+                if (existing) existing.paint = fresh;
+                else stars.set(point.key, {
+                  column: point.column, row: point.row,
+                  delay: 0, start: clock, end: null, ephemeral: true, paint: fresh,
+                });
+              }
+              continue;
+            }
             if (existing) {
               existing.paint = { start: clock, end: null, duration: PAINTED_DURATION, fadeDuration: TRANSITION_DURATION };
             } else {
@@ -393,6 +429,10 @@
           }
         }
       }
+    }
+
+    function paintLights(viewX, viewY) {
+      lightStarsNear(viewX, viewY, false);
     }
 
     function draw() {
@@ -425,7 +465,7 @@
           }
           // 纯涂抹星：生命周期即涂抹层
           progress = Math.min(1, (clock - paint.start) / paint.duration);
-          fade = paint.end === null ? 1 : 1 - easeInOut((clock - paint.end) / paint.fadeDuration);
+          fade = paint.end === null ? 1 : 1 - easeInOut(Math.min(1, Math.max(0, (clock - paint.end) / paint.fadeDuration)));
           strength = easeInOut(progress) * fade;
         } else {
           // ambient 星：原逻辑原时序；被涂抹时叠加一层涂抹光（总量封顶 1），
@@ -440,7 +480,7 @@
           strength = easeInOut(progress) * fade;
           if (paintAlive) {
             const paintProgress = Math.min(1, (clock - paint.start) / paint.duration);
-            const paintFade = paint.end === null ? 1 : 1 - easeInOut((clock - paint.end) / paint.fadeDuration);
+            const paintFade = paint.end === null ? 1 : 1 - easeInOut(Math.min(1, Math.max(0, (clock - paint.end) / paint.fadeDuration)));
             strength = Math.min(1, strength + easeInOut(paintProgress) * paintFade);
             if (paintProgress > progress) {
               progress = paintProgress;
@@ -472,6 +512,10 @@
     syncGrid(0);
     return {
       paint: paintLights,
+      paintDiscrete: (viewX, viewY) => lightStarsNear(viewX, viewY, true),
+      setExclusion(fn) {
+        suppressZone = fn;
+      },
       beginStroke() {
         strokeStars = new Set();
       },
@@ -529,7 +573,17 @@
     const frameInterval = 1000 / (scene.light ? 30 : 60);
     let resizePending = false;
     let resizeUntil = 0;
+    let exclusionFn = null;
     renderer = createStarRenderer(container, scene);
+    // 程序化点灯入口（plove 待机笔等页面级编舞使用）：闭包引 renderer 变量，
+    // resize 重建后自动跟随当前实例
+    globalThis.LoginBackground = {
+      paintAt: (x, y) => renderer?.paintDiscrete(x, y),
+      setExclusion: (fn) => {
+        exclusionFn = fn;
+        renderer?.setExclusion(fn);
+      },
+    };
 
     function render() {
       if (resizePending) {
@@ -543,6 +597,7 @@
           container.style.height = `${scene.height}px`;
           document.documentElement.style.backgroundSize = `${scene.width}px ${scene.height}px`;
           renderer = createStarRenderer(container, scene);
+          if (exclusionFn) renderer.setExclusion(exclusionFn); // 重建后恢复图案净空
         }
       }
       if (pointer.active) renderer?.paint(pointer.x, pointer.y);

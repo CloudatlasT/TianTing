@@ -11,11 +11,12 @@
        bundle 接管，不补就永远不散）；不引 comet-card 壳——那会跑登录/卡页逻辑，
        本页只是带全套仪式的空白工作面 -->
   <link rel="stylesheet" href="/assets/login-background.css?v=20261010f">
-  <script src="/assets/login-background.js?v=20261005i"></script>
+  <script src="/assets/login-background.js?v=20261012b"></script>
   <link rel="stylesheet" href="/assets/loading-overlay.css" id="loading-overlay-style">
   <script src="/assets/loading-overlay.js" data-autoplay></script>
-  <link rel="stylesheet" href="/assets/plove.css?v=20261011m">
-  <script src="/assets/plove-blank.js?v=20261011k" defer></script>
+  <link rel="stylesheet" href="/assets/plove.css?v=20261012h">
+  <script src="/assets/plove-blank.js?v=20261012v" defer></script>
+  <script src="/assets/plove-idle.js?v=20261012g" defer></script>
   <script src="/assets/identity-badge.js?v=20261010a" defer></script>
 </head>
 
@@ -41,19 +42,20 @@
   <!-- 完整的全屏实底面板（毛玻璃 + 纸纹，通过遮罩物理抠出右侧窗口） -->
   <div class="plove-board" id="plove-board" aria-hidden="true"></div>
 
-  <!-- 抠出的大窗边缘（1px 细淡线，圆角与抠空严格同参） -->
+  <!-- 抠出的大窗边缘（1px 细淡线，圆角与抠空严格同参）。待机内容：星格灯组成的 ∞，
+       编舞在 plove-idle.js（零绘制，点亮全走布景的点灯系统） -->
   <main class="plove-window" id="plove-window" aria-label="工作舞台"></main>
 
   <!-- 左列系统列表：六条矮宽横条，几何与窗口同呼吸（上沿对齐窗口上边、
        左右贴列两边、缝 8px），灯圆球右置，暂无文字（aria-label 留语义位）。
        悬停弹簧（dock 式邻近放大+伸长入窗）在 plove-blank.js -->
   <aside class="plove-rail" aria-label="系统列表">
-    <button class="plove-rail-item" type="button" aria-label="系统一"><span class="plove-rail-dot" aria-hidden="true"></span></button>
-    <button class="plove-rail-item" type="button" aria-label="系统二"><span class="plove-rail-dot" aria-hidden="true"></span></button>
-    <button class="plove-rail-item" type="button" aria-label="系统三"><span class="plove-rail-dot" aria-hidden="true"></span></button>
-    <button class="plove-rail-item" type="button" aria-label="系统四"><span class="plove-rail-dot" aria-hidden="true"></span></button>
-    <button class="plove-rail-item" type="button" aria-label="系统五"><span class="plove-rail-dot" aria-hidden="true"></span></button>
-    <button class="plove-rail-item" type="button" aria-label="系统六"><span class="plove-rail-dot" aria-hidden="true"></span></button>
+    <button class="plove-rail-item" type="button" aria-label="系统一" data-state="none"><span class="plove-rail-dot" aria-hidden="true"></span></button>
+    <button class="plove-rail-item" type="button" aria-label="系统二" data-state="none"><span class="plove-rail-dot" aria-hidden="true"></span></button>
+    <button class="plove-rail-item" type="button" aria-label="系统三" data-state="none"><span class="plove-rail-dot" aria-hidden="true"></span></button>
+    <button class="plove-rail-item" type="button" aria-label="系统四" data-state="none"><span class="plove-rail-dot" aria-hidden="true"></span></button>
+    <button class="plove-rail-item" type="button" aria-label="系统五" data-state="none"><span class="plove-rail-dot" aria-hidden="true"></span></button>
+    <button class="plove-rail-item" type="button" aria-label="系统六" data-state="none"><span class="plove-rail-dot" aria-hidden="true"></span></button>
   </aside>
 
   <!-- 右上角：昼夜模式切换按钮 -->

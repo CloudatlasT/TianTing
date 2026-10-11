@@ -20,7 +20,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tower_http::catch_panic::CatchPanicLayer;
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net https://origin.picgo.net; connect-src 'self' https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net https://origin.picgo.net; connect-src 'self' http://127.0.0.1:8765 https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -230,6 +230,11 @@ asset_handler!(
     "text/javascript; charset=utf-8"
 );
 asset_handler!(
+    plove_idle_script,
+    "plove-idle.js",
+    "text/javascript; charset=utf-8"
+);
+asset_handler!(
     cm_core_script,
     "vendor/cm-core.js",
     "text/javascript; charset=utf-8"
@@ -364,6 +369,10 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/assets/plove-blank.js",
             get(plove_blank_script).fallback(method_not_allowed),
+        )
+        .route(
+            "/assets/plove-idle.js",
+            get(plove_idle_script).fallback(method_not_allowed),
         )
         .route(
             "/assets/vendor/cm-core.js",
