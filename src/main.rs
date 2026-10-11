@@ -142,6 +142,8 @@ async fn main() {
     }
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
+    // 托管域保鲜循环：只对浏览器活着的账号收割+验活（无浏览器的不 ping）
+    tianting::domains::hosting::scheduler::spawn(state.clone());
     let router = create_router(state);
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => listener,

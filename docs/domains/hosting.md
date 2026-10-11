@@ -66,7 +66,9 @@ SHA1(`"<ts> <cookie值> https://colab.research.google.com"`，纯本地推导）
 2. **`.google.com.sg` 寄生 cookie 副本**（同名不同值）：收割/解析只认 `.google.com`
    正主与 colab 本域，混入必 401。面板侧滤一道，`build_jar`/`jar_from_cookies` 再滤一道。
 3. **谷歌轮换很快**：罐子快照几十分钟就陈（浏览器开着轮换持续）。一切生死判断前先
-   续杯（daemon 活着收新鲜的）。**定期静默续杯循环还没做**（路线图 #H2）。
+   续杯（daemon 活着收新鲜的）。静默续杯循环在 `scheduler.rs`：每 20 分钟只对
+   **daemon 活着**的账号收割+验活——轮换源是常驻 Chrome，没跑的不 ping
+   （ping 不出新罐，还白造自动化流量）。
 4. **CDP 连接用完必须关**：Node 时代 connectOverCDP 不关则进程挂着；Rust 侧
    `cdp_call` 每次连-收-断，天然无此坑，但新增长连接时要记得。
 5. **真实输入 ≠ 合成事件**：合成 dispatchEvent 绕过命中测试，测不出 pointercancel、
@@ -78,5 +80,6 @@ SHA1(`"<ts> <cookie值> https://colab.research.google.com"`，纯本地推导）
 
 ## 下一步（见 路线图.md H 节）
 
-静默续杯循环、plove 启动时铺台账到左列（现在刷新即失忆）、ListAssignments 状态灯、
-会话列表/终止 UI、内核 WS 命令执行（纯协议，端点形状在 colab-probe/captures 有实录）。
+面板三色灯真刀验收（需人在场）、ListAssignments 状态灯、会话列表/终止 UI、
+内核 WS 命令执行（纯协议，端点形状在 colab-probe/captures 有实录）、
+机器分配（浏览器层）。

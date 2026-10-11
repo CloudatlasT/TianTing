@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261013a（public 分组 + 去 ?v=）');
+console.info('[plove] 资产版本 20261013b（台账铺列 + 删除接线）');
 
 (() => {
   'use strict';
@@ -229,9 +229,32 @@ console.info('[plove] 资产版本 20261013a（public 分组 + 去 ?v=）');
       actions[revealed].classList.remove('is-open');
       revealed = -1;
     };
-    const fireAction = (i) => {
-      const action = (items[i].dataset.state || 'none') === 'none' ? 'login' : 'delete';
-      console.info(`[plove] 栏目 ${i + 1} 动作：${action}`); // TODO: 接 colab-pilot API（删除=整套删除）
+    // 删除=整套删除（端点语义：先优雅关浏览器，再连根拔目录）。毁灭性操作，
+    // confirm 一道再办；办理中琥珀常亮，成了槽位归灰，败了红×2
+    const fireAction = async (i) => {
+      const el = items[i];
+      const name = el.dataset.name;
+      if (!name) return; // 无账号条目走的是登录钮，进不来删除
+      if (!confirm(`整套删除「${name}」？浏览器资料与 cookie 罐一并移除，不可恢复。`)) return;
+      el.classList.add('lamp-busy');
+      try {
+        const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        const out = await res.json().catch(() => ({}));
+        el.classList.remove('lamp-busy');
+        if (res.ok && out.ok) {
+          delete el.dataset.name;
+          el.dataset.state = 'none';
+          el.setAttribute('aria-label', `系统${CN[i]}`);
+          console.info(`[plove] ${name} 已整套删除（浏览器资料+罐+台账）`);
+        } else {
+          blinkLamp(i, 'red');
+          console.info(`[plove] 删除失败：${out.error?.message ?? `HTTP ${res.status}`}`);
+        }
+      } catch (err) {
+        el.classList.remove('lamp-busy');
+        blinkLamp(i, 'red');
+        console.info('[plove] hosting API 没通——删除没成', String(err).slice(0, 60));
+      }
     };
 
     // ---- cookie 搬家（用户钦定）：点登录钮，然后——
@@ -241,6 +264,49 @@ console.info('[plove] 资产版本 20261013a（public 分组 + 去 ?v=）');
     // 同邮箱合并只在后端默默做（不重复建档），灯永远绿在当前条目
     // 同源接线：控制器已并入天庭 hosting 域（/api/hosting/*，管理员会话门槛）
     const API = '/api/hosting';
+
+    // 台账铺列：启动即拉一次台账，把账号铺回左列——刷新不失忆。
+    // 绑定规则：账号名本来就是槽位名（槽位N），按名归位；对不上号的按序填空槽
+    const CN = ['一', '二', '三', '四', '五', '六'];
+    const applyAccount = (idx, acc) => {
+      const el = items[idx];
+      el.dataset.name = acc.name;
+      // 后端 unknown（有罐没验过）面板按灰待；running 未来由内容层驱动
+      el.dataset.state = acc.state === 'unknown' ? 'none' : acc.state;
+      el.setAttribute('aria-label', `系统${CN[idx]}${acc.email ? ` · ${acc.email}` : ''}`);
+    };
+    const loadRoster = async () => {
+      let roster = [];
+      try {
+        const res = await fetch(`${API}/accounts`);
+        if (res.ok) roster = (await res.json()).accounts ?? [];
+        else console.info(`[plove] 台账没拉到（HTTP ${res.status}——登录了吗？）`);
+      } catch {
+        console.info('[plove] 台账没拉到（hosting API 没通？）');
+        return;
+      }
+      const bound = new Set();
+      for (const acc of roster) {
+        const m = /^槽位([1-6])$/.exec(acc.name);
+        let idx = -1;
+        if (m) {
+          const want = Number(m[1]) - 1;
+          if (!bound.has(want) && !items[want].dataset.name) idx = want;
+        }
+        if (idx < 0) idx = items.findIndex((el, k) => !bound.has(k) && !el.dataset.name);
+        if (idx < 0) {
+          console.info(`[plove] 台账：${acc.name} 没有槽位可落（面板只六条），先不铺`);
+          continue;
+        }
+        bound.add(idx);
+        applyAccount(idx, acc);
+        console.info(
+          `[plove] 台账：${acc.name}${acc.email ? `（${acc.email}）` : ''} → 槽位${idx + 1}`
+          + `，状态=${acc.state}${acc.daemon_alive ? '，浏览器在跑' : ''}`
+        );
+      }
+    };
+    loadRoster();
 
     const blinkLamp = (i, kind, times = 2) => {
       const el = items[i];

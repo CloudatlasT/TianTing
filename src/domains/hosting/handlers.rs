@@ -95,8 +95,8 @@ async fn jar_alive(state: &HostingState, jar: &CookieJar) -> Result<bool, String
 
 /// 续杯（静默保鲜）：该账号的常驻浏览器若活着，收新鲜罐入库并验活；
 /// 浏览器没跑则退回罐子快照验活。谷歌轮换 cookie 很快，快照几分钟就陈——
-/// 一切生死判断前先走这一步。
-async fn refresh_and_validate(
+/// 一切生死判断前先走这一步。端点与保鲜调度共用。
+pub(crate) async fn refresh_and_validate(
     state: &HostingState,
     name: &str,
 ) -> Result<(bool, Option<String>, &'static str), ApiError> {
