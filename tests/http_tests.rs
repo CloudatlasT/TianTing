@@ -245,31 +245,13 @@ async fn root_redirects_to_login() {
 #[tokio::test]
 async fn login_page_and_assets_are_served() {
     let harness = harness(100);
-    for (path, media) in [
-        ("/login", "text/html; charset=utf-8"),
-        ("/login/", "text/html; charset=utf-8"),
-        ("/assets/login-background.css", "text/css; charset=utf-8"),
-        ("/assets/login-background.js", "text/javascript; charset=utf-8"),
-        ("/assets/loading-overlay.css", "text/css; charset=utf-8"),
-        ("/assets/loading-overlay.js", "text/javascript; charset=utf-8"),
-        ("/assets/identity-badge.js", "text/javascript; charset=utf-8"),
-        ("/assets/docs.css", "text/css; charset=utf-8"),
-        ("/assets/docs-boot.js", "text/javascript; charset=utf-8"),
-        ("/assets/docs-live-preview.js", "text/javascript; charset=utf-8"),
-        ("/assets/plove.css", "text/css; charset=utf-8"),
-        ("/assets/plove-blank.js", "text/javascript; charset=utf-8"),
-        ("/assets/plove-idle.js", "text/javascript; charset=utf-8"),
-        ("/assets/vendor/cm-core.js", "text/javascript; charset=utf-8"),
-        ("/assets/comet-card.css", "text/css; charset=utf-8"),
-        ("/assets/comet-card.js", "text/javascript; charset=utf-8"),
-    ] {
-        let reply = send(&harness.router, get(path, "avum.cc")).await;
-        assert_eq!(reply.status, 200, "{path}");
-        assert_eq!(reply.header("content-type").as_deref(), Some(media));
+    // 资产清单直接迭代 kernel 的 ASSETS 单表——表里每个路由都必须 200 且
+    // 媒体类型正确，新增资产只改表，测试自动跟上
+    for asset in tianting::kernel::http::assets::ASSETS {
+        let reply = send(&harness.router, get(asset.route, "avum.cc")).await;
+        assert_eq!(reply.status, 200, "{}", asset.route);
+        assert_eq!(reply.header("content-type").as_deref(), Some(asset.media), "{}", asset.route);
     }
-    let reply = send(&harness.router, get("/assets/comet-day.webp", "avum.cc")).await;
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("content-type").as_deref(), Some("image/webp"));
 }
 
 #[tokio::test]

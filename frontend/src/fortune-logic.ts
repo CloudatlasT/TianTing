@@ -211,7 +211,7 @@ export function loadCardDataFiles(): Promise<CardDataFiles> {
       };
       const load = async (name: string) => {
         try {
-          const response = await fetch(`/assets/card-data/${name}.json`, { signal: AbortSignal.timeout(15000) });
+          const response = await fetch(`/assets/card/card-data/${name}.json`, { signal: AbortSignal.timeout(15000) });
           return response.ok ? await response.json() : null;
         } catch {
           return null;

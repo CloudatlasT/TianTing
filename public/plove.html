@@ -10,14 +10,16 @@
        data-autoplay 在 head 期自演抢首帧，收场归 plove-blank.js（本页没有
        bundle 接管，不补就永远不散）；不引 comet-card 壳——那会跑登录/卡页逻辑，
        本页只是带全套仪式的空白工作面 -->
-  <link rel="stylesheet" href="/assets/login-background.css?v=20261010f">
-  <script src="/assets/login-background.js?v=20261012b"></script>
-  <link rel="stylesheet" href="/assets/loading-overlay.css" id="loading-overlay-style">
-  <script src="/assets/loading-overlay.js" data-autoplay></script>
-  <link rel="stylesheet" href="/assets/plove.css?v=20261012h">
-  <script src="/assets/plove-blank.js?v=20261012v" defer></script>
-  <script src="/assets/plove-idle.js?v=20261012g" defer></script>
-  <script src="/assets/identity-badge.js?v=20261010a" defer></script>
+  <link rel="stylesheet" href="/assets/shared/login-background.css">
+  <script src="/assets/shared/theme-toggle.js"></script>
+  <script src="/assets/shared/login-background.js"></script>
+  <link rel="stylesheet" href="/assets/shared/loading-overlay.css" id="loading-overlay-style">
+  <link rel="stylesheet" href="/assets/shared/identity-badge.css">
+  <script src="/assets/shared/loading-overlay.js" data-autoplay></script>
+  <link rel="stylesheet" href="/assets/plove/plove.css">
+  <script src="/assets/plove/plove-blank.js" defer></script>
+  <script src="/assets/plove/plove-idle.js" defer></script>
+  <script src="/assets/shared/identity-badge.js" defer></script>
 </head>
 
 <body>
@@ -59,57 +61,10 @@
   </aside>
 
   <!-- 右上角：昼夜模式切换按钮 -->
-  <button class="theme-toggle" id="theme-toggle" type="button" aria-label="夜间模式" aria-pressed="false">
-    <svg class="theme-icon theme-icon--odd" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"
-      focusable="false">
-      <defs>
-        <mask id="theme-moon-mask" x="0" y="0" width="32" height="32" maskUnits="userSpaceOnUse" mask-type="luminance">
-          <rect width="32" height="32" fill="white" />
-          <circle class="theme-cutout" cx="24" cy="12" r="10" fill="black" />
-        </mask>
-      </defs>
-      <g class="sun-rays" fill="currentColor">
-        <rect x="15" y="5" width="2" height="4" rx="1" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(45 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(90 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(135 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(180 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(225 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(270 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(315 16 16)" />
-      </g>
-      <g mask="url(#theme-moon-mask)">
-        <circle class="icon-sun-moon" cx="16" cy="16" r="10" fill="currentColor" />
-      </g>
-    </svg>
-    <svg class="theme-icon theme-icon--even" width="32" height="32" viewBox="0 0 20 20" fill="currentColor"
-      stroke="none" aria-hidden="true" focusable="false">
-      <defs>
-        <mask id="theme-even-moon-mask" x="0" y="0" width="20" height="20" maskUnits="userSpaceOnUse"
-          mask-type="luminance">
-          <rect width="20" height="20" fill="white" />
-          <circle class="theme-even-cutout" cx="11" cy="3" r="8" fill="black" />
-        </mask>
-      </defs>
-      <circle class="theme-even-core" cx="10" cy="10" r="8" mask="url(#theme-even-moon-mask)" />
-      <g>
-        <circle class="theme-even-ray" cx="18" cy="10" r="1.5" />
-        <circle class="theme-even-ray" cx="14" cy="16.928" r="1.5" />
-        <circle class="theme-even-ray" cx="6" cy="16.928" r="1.5" />
-        <circle class="theme-even-ray" cx="2" cy="10" r="1.5" />
-        <circle class="theme-even-ray" cx="6" cy="3.1718" r="1.5" />
-        <circle class="theme-even-ray" cx="14" cy="3.1718" r="1.5" />
-      </g>
-    </svg>
-  </button>
 
-  <!-- 左下角身份角标：与 docs 页同款同位。行为在 identity-badge.js（全站共享，
-       data-identity 挂钩）；样式在本页 plove.css -->
-  <div class="plove-identity" id="plove-identity" data-identity>
-    <span class="plove-identity-name" data-identity-name>过路人</span>
-    <span class="plove-identity-dot" aria-hidden="true">·</span>
-    <button class="plove-identity-action" data-identity-action type="button">登录</button>
-  </div>
+  <!-- 右下角身份角标：空壳一枚，结构与文案由 identity-badge.js 注入，
+       定位/配色挂钩在本页 plove.css（.identity-badge 变量覆写） -->
+  <div class="identity-badge" data-identity></div>
 </body>
 
 </html>

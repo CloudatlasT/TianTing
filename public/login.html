@@ -5,12 +5,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no, interactive-widget=overlays-content">
   <title></title>
-  <link rel="stylesheet" href="/assets/login-background.css?v=20261009h">
-  <script src="/assets/login-background.js?v=20261012b"></script>
-  <link rel="stylesheet" href="/assets/loading-overlay.css" id="loading-overlay-style">
-  <script src="/assets/loading-overlay.js" data-autoplay></script>
-  <link rel="stylesheet" href="/assets/comet-card.css?v=20261005j">
-  <script src="/assets/comet-card.js?v=20261005j" defer></script>
+  <link rel="stylesheet" href="/assets/shared/login-background.css">
+  <script src="/assets/shared/theme-toggle.js"></script>
+  <script src="/assets/shared/login-background.js"></script>
+  <link rel="stylesheet" href="/assets/shared/loading-overlay.css" id="loading-overlay-style">
+  <script src="/assets/shared/loading-overlay.js" data-autoplay></script>
+  <link rel="stylesheet" href="/assets/card/comet-card.css">
+  <script src="/assets/card/comet-card.js" defer></script>
 </head>
 
 <body>
@@ -18,49 +19,6 @@
   <main class="login-main" aria-label="登录">
     <div class="comet-host" id="login-card"></div>
   </main>
-  <button class="theme-toggle" id="theme-toggle" type="button" aria-label="夜间模式" aria-pressed="false">
-    <svg class="theme-icon theme-icon--odd" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"
-      focusable="false">
-      <defs>
-        <mask id="theme-moon-mask" x="0" y="0" width="32" height="32" maskUnits="userSpaceOnUse" mask-type="luminance">
-          <rect width="32" height="32" fill="white" />
-          <circle class="theme-cutout" cx="24" cy="12" r="10" fill="black" />
-        </mask>
-      </defs>
-      <g class="sun-rays" fill="currentColor">
-        <rect x="15" y="5" width="2" height="4" rx="1" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(45 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(90 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(135 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(180 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(225 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(270 16 16)" />
-        <rect x="15" y="5" width="2" height="4" rx="1" transform="rotate(315 16 16)" />
-      </g>
-      <g mask="url(#theme-moon-mask)">
-        <circle class="icon-sun-moon" cx="16" cy="16" r="10" fill="currentColor" />
-      </g>
-    </svg>
-    <svg class="theme-icon theme-icon--even" width="32" height="32" viewBox="0 0 20 20" fill="currentColor"
-      stroke="none" aria-hidden="true" focusable="false">
-      <defs>
-        <mask id="theme-even-moon-mask" x="0" y="0" width="20" height="20" maskUnits="userSpaceOnUse"
-          mask-type="luminance">
-          <rect width="20" height="20" fill="white" />
-          <circle class="theme-even-cutout" cx="11" cy="3" r="8" fill="black" />
-        </mask>
-      </defs>
-      <circle class="theme-even-core" cx="10" cy="10" r="8" mask="url(#theme-even-moon-mask)" />
-      <g>
-        <circle class="theme-even-ray" cx="18" cy="10" r="1.5" />
-        <circle class="theme-even-ray" cx="14" cy="16.928" r="1.5" />
-        <circle class="theme-even-ray" cx="6" cy="16.928" r="1.5" />
-        <circle class="theme-even-ray" cx="2" cy="10" r="1.5" />
-        <circle class="theme-even-ray" cx="6" cy="3.1718" r="1.5" />
-        <circle class="theme-even-ray" cx="14" cy="3.1718" r="1.5" />
-      </g>
-    </svg>
-  </button>
 </body>
 
 </html>

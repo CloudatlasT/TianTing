@@ -3,8 +3,8 @@ import { CometCard } from "@/components/ui/comet-card";
 import { AuthFields, AuthSubmit, useAuthForm } from "./auth-fields";
 import { TianTingWordmark } from "./tian-ting-wordmark";
 
-const dayImage = "/assets/comet-day.webp";
-const nightImage = "/assets/comet-night.webp";
+const dayImage = "/assets/card/comet-day.webp";
+const nightImage = "/assets/card/comet-night.webp";
 
 export default function CometCardDemo({ theme, onAuthenticated }: { theme: "day" | "night"; onAuthenticated?: () => void }) {
   const day = theme === "day";

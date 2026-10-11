@@ -1310,7 +1310,7 @@ export default function FortuneCardPage({
             <div className="card-content">
               <div className="header">
                 <div className="avatar-wrapper avatar-glow">
-                  <img className="avatar-img" src="/assets/card-avatar.png" alt="AVATAR" />
+                  <img className="avatar-img" src="/assets/card/card-avatar.png" alt="AVATAR" />
                 </div>
                 <div className="header-info-bar">
                   <span className="greeting">{greeting}, {displayName}</span>

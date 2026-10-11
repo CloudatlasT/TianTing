@@ -1,6 +1,6 @@
 // docs-live-preview.js — docs 编辑器的即时渲染内核（Obsidian 式 Live Preview）
-// 依赖：/assets/vendor/cm-core.js（手搓单文件 CM6 内核）
-console.info('[docs] 编辑器内核已加载 20261010e');
+// 依赖：/assets/docs/vendor/cm-core.js（手搓单文件 CM6 内核）
+console.info('[docs] 编辑器内核已加载 20261013a');
 //
 // 设计基准：
 // · 一切语法标记（#、**、*、`、~~、>、```、||）用 Decoration.replace 空替换隐藏，
@@ -29,7 +29,7 @@ import {
   historyKeymap,
   defaultKeymap,
   keymap
-} from '/assets/vendor/cm-core.js';
+} from '/assets/docs/vendor/cm-core.js';
 
 // —— 装饰与类名（样式全在 docs.css，CSP 禁内联）——
 const revealMark = Decoration.mark({ class: 'plv-token-reveal' });

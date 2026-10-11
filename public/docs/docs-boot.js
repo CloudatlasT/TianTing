@@ -3,7 +3,7 @@
 // 再驻留 900ms（与登录页开演节奏一致）即消散。diagnostic=static 时不演也不散
 // （与 loading-overlay 的跳过条件对齐，避免在静态对照模式自己开一场）
 // 版本号日志：F12 控制台核对这行，确认浏览器跑的不是旧缓存的会话
-console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
+console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
 
 (() => {
   if (new URLSearchParams(location.search).get('diagnostic') === 'static') return;
@@ -342,7 +342,7 @@ console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
       drawingPanBlock = null;
     }
   };
-  const PLOVE_SCROLL_ZONES = '.docs-pane, .docs-add-pane, .docs-sync-badge, .docs-identity, .theme-toggle';
+  const PLOVE_SCROLL_ZONES = '.docs-pane, .docs-add-pane, .docs-sync-badge, .identity-badge, .theme-toggle';
   document.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse') return;
     const target = e.target instanceof Element ? e.target : null;
@@ -384,7 +384,7 @@ console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
   document.addEventListener('mousedown', (e) => {
     const target = e.target instanceof Element ? e.target : null;
     if (!target || !target.closest('.docs-layout')) return;
-    if (target.closest('.docs-pane, .docs-add-pane, button, input, .docs-identity')) return;
+    if (target.closest('.docs-pane, .docs-add-pane, button, input, .identity-badge')) return;
     e.preventDefault();
   }, true);
 
@@ -1052,7 +1052,7 @@ console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
       try {
         if (on) {
           if (!editorModule) {
-            editorModule = await import('/assets/docs-live-preview.js?v=20261010f');
+            editorModule = await import('/assets/docs/docs-live-preview.js');
           }
           section.isEditing = true;
           section.els.pane.classList.add('is-editing');
@@ -1339,7 +1339,7 @@ console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
       if (!canEdit) return;
       try {
         if (!editorModule) {
-          editorModule = await import('/assets/docs-live-preview.js?v=20261010f');
+          editorModule = await import('/assets/docs/docs-live-preview.js');
         }
       } catch (err) {
         console.error('动态加载即时预览内核失败:', err);
@@ -1404,7 +1404,7 @@ console.info('[docs] 资产版本 20261010g（boot + 编辑器内核同版）');
       layout.append(addPane);
       // 预温编辑内核（模块缓存共享，activateEditors 拿到的是同一份）：
       // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载
-      import('/assets/docs-live-preview.js?v=20261010f')
+      import('/assets/docs/docs-live-preview.js')
         .then((mod) => { editorModule = mod; })
         .catch(() => {});
     }

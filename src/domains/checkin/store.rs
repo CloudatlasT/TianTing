@@ -28,10 +28,10 @@ pub struct CheckinStore {
 }
 
 impl CheckinStore {
-    /// 事件库与等级表直接读前端随包资产（public/card-data/*.json），
+    /// 事件库与等级表直接读前端随包资产（public/card/card-data/*.json），
     /// 单一数据源，不复制配置。
     pub fn new(db_path: &Path, public_dir: &Path) -> Result<Self, CheckinInitError> {
-        let events_raw = std::fs::read_to_string(public_dir.join("card-data/events.json"))
+        let events_raw = std::fs::read_to_string(public_dir.join("card/card-data/events.json"))
             .map_err(|e| CheckinInitError(format!("read events.json: {e}")))?;
         let events_value: serde_json::Value =
             serde_json::from_str(&events_raw).map_err(|e| CheckinInitError(format!("parse events.json: {e}")))?;
@@ -50,7 +50,7 @@ impl CheckinStore {
         if events.is_empty() {
             return Err(CheckinInitError("events.json 无有效事件".to_string()));
         }
-        let settings_raw = std::fs::read_to_string(public_dir.join("card-data/settings.json"))
+        let settings_raw = std::fs::read_to_string(public_dir.join("card/card-data/settings.json"))
             .map_err(|e| CheckinInitError(format!("read settings.json: {e}")))?;
         let settings: serde_json::Value =
             serde_json::from_str(&settings_raw).map_err(|e| CheckinInitError(format!("parse settings.json: {e}")))?;

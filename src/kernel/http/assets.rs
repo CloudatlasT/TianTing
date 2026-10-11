@@ -46,29 +46,31 @@ pub struct Asset {
 
 pub const ASSETS: &[Asset] = &[
     // 共享布景（三页同款）
-    Asset { route: "/assets/login-background.css", file: "login-background.css", media: "text/css; charset=utf-8" },
-    Asset { route: "/assets/login-background.js", file: "login-background.js", media: "text/javascript; charset=utf-8" },
-    Asset { route: "/assets/loading-overlay.css", file: "loading-overlay.css", media: "text/css; charset=utf-8" },
-    Asset { route: "/assets/loading-overlay.js", file: "loading-overlay.js", media: "text/javascript; charset=utf-8" },
-    Asset { route: "/assets/identity-badge.js", file: "identity-badge.js", media: "text/javascript; charset=utf-8" },
-    // 登录/卡页（frontend 构建产物）
-    Asset { route: "/assets/comet-card.css", file: "comet-card.css", media: "text/css; charset=utf-8" },
-    Asset { route: "/assets/comet-card.js", file: "comet-card.js", media: "text/javascript; charset=utf-8" },
-    Asset { route: "/assets/comet-day.webp", file: "comet-day.webp", media: "image/webp" },
-    Asset { route: "/assets/comet-night.webp", file: "comet-night.webp", media: "image/webp" },
-    Asset { route: "/assets/card-avatar.png", file: "card-avatar.png", media: "image/png" },
-    Asset { route: "/assets/card-data/corpus.json", file: "card-data/corpus.json", media: "application/json" },
-    Asset { route: "/assets/card-data/events.json", file: "card-data/events.json", media: "application/json" },
-    Asset { route: "/assets/card-data/settings.json", file: "card-data/settings.json", media: "application/json" },
+    Asset { route: "/assets/shared/login-background.css", file: "shared/login-background.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/shared/login-background.js", file: "shared/login-background.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/shared/loading-overlay.css", file: "shared/loading-overlay.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/shared/loading-overlay.js", file: "shared/loading-overlay.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/shared/identity-badge.js", file: "shared/identity-badge.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/shared/identity-badge.css", file: "shared/identity-badge.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/shared/theme-toggle.js", file: "shared/theme-toggle.js", media: "text/javascript; charset=utf-8" },
+    // 登录/卡页（frontend 构建产物 + 随包数据）
+    Asset { route: "/assets/card/comet-card.css", file: "card/comet-card.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/card/comet-card.js", file: "card/comet-card.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/card/comet-day.webp", file: "card/comet-day.webp", media: "image/webp" },
+    Asset { route: "/assets/card/comet-night.webp", file: "card/comet-night.webp", media: "image/webp" },
+    Asset { route: "/assets/card/card-avatar.png", file: "card/card-avatar.png", media: "image/png" },
+    Asset { route: "/assets/card/card-data/corpus.json", file: "card/card-data/corpus.json", media: "application/json" },
+    Asset { route: "/assets/card/card-data/events.json", file: "card/card-data/events.json", media: "application/json" },
+    Asset { route: "/assets/card/card-data/settings.json", file: "card/card-data/settings.json", media: "application/json" },
     // docs
-    Asset { route: "/assets/docs.css", file: "docs.css", media: "text/css; charset=utf-8" },
-    Asset { route: "/assets/docs-boot.js", file: "docs-boot.js", media: "text/javascript; charset=utf-8" },
-    Asset { route: "/assets/docs-live-preview.js", file: "docs-live-preview.js", media: "text/javascript; charset=utf-8" },
-    Asset { route: "/assets/vendor/cm-core.js", file: "vendor/cm-core.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/docs/docs.css", file: "docs/docs.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/docs/docs-boot.js", file: "docs/docs-boot.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/docs/docs-live-preview.js", file: "docs/docs-live-preview.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/docs/vendor/cm-core.js", file: "docs/vendor/cm-core.js", media: "text/javascript; charset=utf-8" },
     // plove
-    Asset { route: "/assets/plove.css", file: "plove.css", media: "text/css; charset=utf-8" },
-    Asset { route: "/assets/plove-blank.js", file: "plove-blank.js", media: "text/javascript; charset=utf-8" },
-    Asset { route: "/assets/plove-idle.js", file: "plove-idle.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/plove/plove.css", file: "plove/plove.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/plove/plove-blank.js", file: "plove/plove-blank.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/plove/plove-idle.js", file: "plove/plove-idle.js", media: "text/javascript; charset=utf-8" },
 ];
 
 pub async fn serve_public(

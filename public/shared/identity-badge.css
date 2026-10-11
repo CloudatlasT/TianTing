@@ -1,0 +1,33 @@
+/* 身份角标（全站共享）：名字与动作分离，动作（登录/退出登录）是唯一可点项。
+   DOM 结构由 identity-badge.js 注入，页面只放一个空壳：
+     <div class="identity-badge" data-identity></div>
+   定位（左下/右下）与配色变量归各页 CSS：
+     --identity-text / --identity-text-muted 接页面主题色变量。 */
+.identity-badge {
+  position: fixed;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none; /* 布局层禁选收窄后这里补上：角标拖不出选区 */
+  color: var(--identity-text-muted, rgba(255, 255, 255, 0.55));
+  font-size: 12px;
+  letter-spacing: 0.2em;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.identity-badge-action {
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 6px 2px;
+  margin: -6px 0;
+  font: inherit;
+  letter-spacing: inherit;
+  transition: color 0.25s ease;
+}
+
+.identity-badge-action:hover {
+  color: var(--identity-text, rgba(255, 255, 255, 0.9));
+}

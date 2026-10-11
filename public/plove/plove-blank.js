@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261012r（意图不判死）');
+console.info('[plove] 资产版本 20261013a（public 分组 + 去 ?v=）');
 
 (() => {
   'use strict';

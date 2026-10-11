@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const output = path.resolve(root, process.argv[2] || '../public');
+const output = path.resolve(root, process.argv[2] || '../public/card');
 const require = createRequire(import.meta.url);
 const cliPackage = require.resolve('@tailwindcss/cli/package.json');
 const cli = JSON.parse(readFileSync(cliPackage, 'utf8'));
