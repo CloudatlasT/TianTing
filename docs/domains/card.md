@@ -39,6 +39,11 @@ backdrop-filter 的采样在窗口级重组时以不同分数原点重栅格化�
 6. 全窗指针跟踪（卡外也跟随）是真设计：rest 只在窗 mouseleave 或 1s 空闲。
 7. **axum Body 是 Send 非 Sync**：页面 handler 里 `&Request` 跨 await 即 future 非
    Send（Handler 绑定不满足）——先抠 If-None-Match 传值（pages.rs 有示例）。
+8. **盖卡在场不捕获指针**：`cardWrap.setPointerCapture` 会把后续 pointerup/click
+   重定向到 wrap——磨砂盖层（签到/唤醒）是卡的子元素，它的点击永远收不到
+   （"点击无效遮盖不掀"的老毛病真凶，2026-10 实证修复：pointerdown 落在盖层、
+   click 派发到 wrap 的 trace 铁证）。非 active 模式一律不捕获；
+   合成 dispatchEvent 绕过命中测试测不出此 bug，验收必须真实输入。
 
 ## 数据接线
 

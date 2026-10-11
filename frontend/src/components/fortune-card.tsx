@@ -954,6 +954,11 @@ export default function FortuneCardPage({
     let activePointerId: number | null = null;
     const onCardPointerDown = (e: PointerEvent) => {
       activePointerId = e.pointerId;
+      // 磨砂盖卡在场（待机/休眠/开机）不捕获：盖层是卡的子元素，pointerdown 一
+      // 冒泡到这里就被捕获，后续 pointerup/click 全被重定向到 cardWrap——盖层的
+      // "轻触签到/唤醒"点击永远收不到（真实输入被偷，合成 dispatch 测不出）。
+      // veiled/dormant 本就冻结跟随，捕获只为拖拽服务，非 active 一律放行
+      if (modeRef.current !== 'active') return;
       try { cardWrap.setPointerCapture(e.pointerId); } catch { /* 指针已失效等场景忽略 */ }
     };
     const onWindowPointerUp = (e: PointerEvent) => {
