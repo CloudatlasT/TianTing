@@ -239,7 +239,8 @@ console.info('[plove] 资产版本 20261013a（public 分组 + 去 ?v=）');
     // 手机：点钮当下读一次剪贴板（权限在这次点击手势里申请，读一次就完）。
     // 结果三色：格式不对=红×2；不活/过期=白×2；成功=绿×2（状态转就绪）。
     // 同邮箱合并只在后端默默做（不重复建档），灯永远绿在当前条目
-    const API = 'http://127.0.0.1:8765';
+    // 同源接线：控制器已并入天庭 hosting 域（/api/hosting/*，管理员会话门槛）
+    const API = '/api/hosting';
 
     const blinkLamp = (i, kind, times = 2) => {
       const el = items[i];
@@ -335,7 +336,7 @@ console.info('[plove] 资产版本 20261013a（public 分组 + 去 ?v=）');
       } catch (err) {
         items[idx].classList.remove('lamp-busy');
         blinkLamp(idx, 'white');
-        console.info('[plove] 本地 API 没通——控制器侧先跑 serve？', String(err).slice(0, 60));
+        console.info('[plove] hosting API 没通——登录了吗？', String(err).slice(0, 60));
       }
     };
 

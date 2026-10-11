@@ -26,7 +26,7 @@ use crate::kernel::http::site::{self, Site};
 use crate::kernel::http::{method_not_allowed, not_found};
 use crate::kernel::limiter::AuthRateLimiter;
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net https://origin.picgo.net; connect-src 'self' http://127.0.0.1:8765 https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://images.unsplash.com https://api.yppp.net https://list.yppp.net https://origin.picgo.net; connect-src 'self' https://images.unsplash.com https://api.yppp.net https://list.yppp.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /// 全站依赖容器：域状态分组挂载，域间协作只经 trait 端口
 /// （`sessions` 即会话权威端口，由身份域实现）。
@@ -36,6 +36,9 @@ pub struct AppState {
     pub identity: Arc<IdentityState>,
     pub checkin: Arc<CheckinState>,
     pub docs: Arc<DocsState>,
+    /// 账号托管域：装配失败（代理配置坏等）时 None，端点一律 503。
+    /// 测试不需要托管，new() 缺省 None，main 里按需挂载。
+    pub hosting: Option<crate::domains::hosting::HostingState>,
     pub public_host: String,
     pub public_dir: PathBuf,
 }
@@ -58,6 +61,7 @@ impl AppState {
             identity: Arc::new(IdentityState::new(store, limiter, mailer)),
             checkin: Arc::new(CheckinState::new(checkin)),
             docs: Arc::new(DocsState::new(docs, picgo)),
+            hosting: None,
             public_host: public_host.to_lowercase(),
             public_dir,
         }
@@ -263,6 +267,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(crate::domains::identity::router())
         .merge(crate::domains::checkin::router())
         .merge(crate::domains::docs::router())
+        .merge(crate::domains::hosting::router())
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。
         .layer(CatchPanicLayer::custom(panic_to_response))

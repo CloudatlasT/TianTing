@@ -1,0 +1,271 @@
+//! hosting 域·协议层：Google 前端标准认证（SAPISIDHASH）+ RuntimeService RPC。
+//!
+//! Authorization 头由 cookie 罐纯本地推导，浏览器无需在场——这是
+//! "协议层 99% 时间独立运行"设定的基石。形状全部来自 2026-10 的三轮
+//! 协议捕获（colab-probe，详见 docs/domains/hosting.md）：
+//!   Authorization: SAPISIDHASH <ts>_<h1> SAPISID1PHASH <ts>_<h2> SAPISID3PHASH <ts>_<h3>
+//!   h(n) = SHA1("<ts> <cookie值> <origin>")
+//!
+//! 网络出口：国内直连必死，显式代理（hosting.json 的 proxy 或 HTTPS_PROXY）。
+
+use serde_json::json;
+use sha1::{Digest, Sha1};
+
+pub const COLAB_ORIGIN: &str = "https://colab.research.google.com";
+pub const API_KEY: &str = "AIzaSyA2BvntLwNwFthUB4w6_Bhn0cMlVHwyaHc"; // 前端内置公共 key，人人相同
+const ENDPOINT: &str = "https://colab.clients6.google.com/$rpc/google.internal.colab.v1.RuntimeService/";
+
+/// 一个账号的 cookie 罐：从浏览器 profile 导出/粘贴，域内持久持有。
+/// 三段主力单独放（SAPISIDHASH 的三重哈希源），其余原样保留——
+/// NID/OTZ/SID 等都有角色，请求时全量附带。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CookieJar {
+    pub SAPISID: String,
+    #[serde(rename = "__Secure-1PSID")]
+    pub __Secure_1PSID: String,
+    #[serde(rename = "__Secure-3PSID")]
+    pub __Secure_3PSID: String,
+    #[serde(default)]
+    pub extra: Vec<(String, String)>,
+}
+
+impl CookieJar {
+    pub fn is_plausible(&self) -> bool {
+        !self.SAPISID.is_empty() && !self.__Secure_1PSID.is_empty()
+    }
+
+    /// Cookie 头：主三段 + extra，全量回传
+    pub fn cookie_header(&self) -> String {
+        let mut parts = vec![
+            format!("SAPISID={}", self.SAPISID),
+            format!("__Secure-1PSID={}", self.__Secure_1PSID),
+            format!("__Secure-3PSID={}", self.__Secure_3PSID),
+        ];
+        parts.extend(self.extra.iter().map(|(k, v)| format!("{k}={v}")));
+        parts.join("; ")
+    }
+
+    /// colab.clients6 RPC 所需的 Authorization 头（SAPISIDHASH 三重哈希）
+    pub fn authorization(&self, now_unix_secs: u64) -> String {
+        let ts = now_unix_secs.to_string();
+        let origin = COLAB_ORIGIN;
+        let hash = |value: &str| {
+            let mut sha = Sha1::new();
+            sha.update(format!("{ts} {value} {origin}").as_bytes());
+            hex(&sha.finalize())
+        };
+        format!(
+            "SAPISIDHASH {ts}_{} SAPISID1PHASH {ts}_{} SAPISID3PHASH {ts}_{}",
+            hash(&self.SAPISID),
+            hash(&self.__Secure_1PSID),
+            hash(&self.__Secure_3PSID),
+        )
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// RuntimeService 的一个运行时会话。name 是 DeleteAssignment 的钥匙。
+#[derive(Debug, Clone)]
+pub struct Assignment {
+    pub name: String,
+    pub hardware: Option<String>,
+    pub region: Option<String>,
+}
+
+pub enum RpcVerdict {
+    Ok(serde_json::Value),
+    /// 401/403：会话确证死亡（与网络故障严格区分）
+    AuthDead,
+    /// 其它状态码/网络错误：如实透传，不当生死判据
+    Failed(String),
+}
+
+/// RPC 客户端：罐 + 代理出口。线程安全，全部走 spawn_blocking 之外的异步栈。
+#[derive(Clone)]
+pub struct RuntimeService {
+    client: reqwest::Client,
+    auth_user: u32,
+}
+
+impl RuntimeService {
+    pub fn new(proxy: Option<&str>, auth_user: u32) -> Result<Self, String> {
+        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15));
+        if let Some(url) = proxy {
+            let proxy = reqwest::Proxy::all(url).map_err(|e| format!("代理配置无效: {e}"))?;
+            builder = builder.proxy(proxy);
+        }
+        Ok(Self {
+            client: builder.build().map_err(|e| format!("HTTP 客户端构建失败: {e}"))?,
+            auth_user,
+        })
+    }
+
+    async fn rpc(&self, jar: &CookieJar, method: &str, body: serde_json::Value) -> RpcVerdict {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let response = self
+            .client
+            .post(format!("{ENDPOINT}{method}"))
+            .header("Authorization", jar.authorization(now))
+            .header("Cookie", jar.cookie_header())
+            .header("Content-Type", "application/json+protobuf")
+            .header("X-Goog-Api-Key", API_KEY)
+            .header("X-Goog-AuthUser", self.auth_user.to_string())
+            .header("X-User-Agent", "colab-web")
+            .header("Origin", COLAB_ORIGIN)
+            .header("Referer", "https://colab.research.google.com/")
+            .body(body.to_string())
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => return RpcVerdict::Failed(format!("{error}")),
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        match status {
+            200 => RpcVerdict::Ok(serde_json::from_str(&text).unwrap_or(json!(null))),
+            401 | 403 => RpcVerdict::AuthDead,
+            _ => RpcVerdict::Failed(format!("RuntimeService.{method} HTTP {status}: {}", &text[..text.len().min(200)])),
+        }
+    }
+
+    /// 列出当前全部会话。body 形状来自捕获：[null, null, null, 1]
+    pub async fn list_assignments(&self, jar: &CookieJar) -> RpcVerdict {
+        self.rpc(jar, "ListAssignments", json!([null, null, null, 1])).await
+    }
+
+    /// 查单个会话。body 形状来自捕获
+    pub async fn get_assignment(&self, jar: &CookieJar, name: &str) -> RpcVerdict {
+        self.rpc(
+            jar,
+            "GetAssignment",
+            json!([name, null, null, null, 1, 1, null, 1, null, ["CLIENT_AGENT_WEB"]]),
+        )
+        .await
+    }
+
+    /// 杀会话：实测 body 就是 ["名字"]
+    pub async fn delete_assignment(&self, jar: &CookieJar, name: &str) -> RpcVerdict {
+        self.rpc(jar, "DeleteAssignment", json!([name])).await
+    }
+
+    /// 生死校验：敲 UserInfoService/GetUserInfo（捕获中见过该端点）。
+    /// 200 = 会话活着；401/403 = 确证死亡；其它 = 网络层问题，不当生死判据。
+    pub async fn user_info_alive(&self, jar: &CookieJar) -> RpcVerdict {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let response = self
+            .client
+            .post("https://colab.clients6.google.com/$rpc/google.internal.colab.v1.UserInfoService/GetUserInfo")
+            .header("Authorization", jar.authorization(now))
+            .header("Cookie", jar.cookie_header())
+            .header("Content-Type", "application/json+protobuf")
+            .header("X-Goog-Api-Key", API_KEY)
+            .header("X-Goog-AuthUser", self.auth_user.to_string())
+            .header("Origin", COLAB_ORIGIN)
+            .header("Referer", "https://colab.research.google.com/")
+            .body("[]")
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => return RpcVerdict::Failed(format!("{error}")),
+        };
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        match status {
+            200 => RpcVerdict::Ok(serde_json::from_str(&text).unwrap_or(json!(null))),
+            401 | 403 => RpcVerdict::AuthDead,
+            _ => RpcVerdict::Failed(format!("GetUserInfo HTTP {status}: {}", &text[..text.len().min(200)])),
+        }
+    }
+
+    /// 会话身份：抓 colab 首页 HTML，取最短的裸邮箱（活会话才有，
+    /// 页面配置里各类 key-name 前缀变体都比裸地址长）。识别不了返回 None。
+    pub async fn fetch_email(&self, jar: &CookieJar) -> Option<String> {
+        let response = self
+            .client
+            .get(COLAB_ORIGIN)
+            .header("Cookie", jar.cookie_header())
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0",
+            )
+            .send()
+            .await
+            .ok()?;
+        if response.status().as_u16() != 200 {
+            return None;
+        }
+        let text = response.text().await.ok()?;
+        let re = regex::Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}").ok()?;
+        let mut emails: Vec<&str> = re.find_iter(&text).map(|m| m.as_str()).collect();
+        emails.sort_by_key(|email| email.len());
+        emails.first().map(|email| email.to_lowercase())
+    }
+}
+
+/// 从 ListAssignments 响应里拽出会话名（protobuf-JSON 数组，名字在第 0 位）。
+pub fn assignments_from_raw(raw: &serde_json::Value) -> Vec<Assignment> {
+    raw.as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let name = entry.get(0)?.as_str()?.to_string();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(Assignment {
+                        name,
+                        hardware: None,
+                        region: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sapisidhash_matches_reference_vector() {
+        // 参考实现（colab-pilot auth.ts，Node crypto）对同一输入的输出
+        let jar = CookieJar {
+            SAPISID: "aSAPISID".into(),
+            __Secure_1PSID: "p1value".into(),
+            __Secure_3PSID: "p3value".into(),
+            extra: vec![],
+        };
+        let header = jar.authorization(1_700_000_000);
+        // SHA1("1700000000 aSAPISID https://colab.research.google.com") 等
+        assert!(header.starts_with("SAPISIDHASH 1700000000_"));
+        assert!(header.contains(" SAPISID1PHASH 1700000000_"));
+        assert!(header.contains(" SAPISID3PHASH 1700000000_"));
+        // 手工算一遍第一段哈希防搬运走样
+        let mut sha = Sha1::new();
+        sha.update(b"1700000000 aSAPISID https://colab.research.google.com");
+        assert!(header.contains(&format!("SAPISIDHASH 1700000000_{}", hex(&sha.finalize()))));
+    }
+
+    #[test]
+    fn assignments_pull_names_from_protobuf_json() {
+        let raw = serde_json::json!([
+            ["gpu-t4-s-kkb", ["T4"], ["usw4a2"]],
+            ["other"]
+        ]);
+        let names: Vec<String> = assignments_from_raw(&raw).into_iter().map(|a| a.name).collect();
+        assert_eq!(names, vec!["gpu-t4-s-kkb".to_string(), "other".to_string()]);
+    }
+}

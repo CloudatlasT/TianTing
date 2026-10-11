@@ -83,3 +83,20 @@ pub async fn json_payload(
     }
     Ok(payload)
 }
+
+/// 原始请求体收集（非 JSON 端点用）：上限内流式累计，超限即拒。
+pub async fn raw_body(mut request: Request, max_bytes: usize) -> Result<Vec<u8>, ApiError> {
+    let mut buffered: Vec<u8> = Vec::new();
+    let mut body = std::mem::take(&mut request).into_body();
+    while let Some(frame) = body.frame().await {
+        let bytes = frame
+            .map_err(|_| ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error"))?
+            .into_data()
+            .map_err(|_| ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error"))?;
+        if buffered.len() + bytes.len() > max_bytes {
+            return Err(ApiError::new("请求内容过大", 413, "payload_too_large"));
+        }
+        buffered.extend_from_slice(&bytes);
+    }
+    Ok(buffered)
+}

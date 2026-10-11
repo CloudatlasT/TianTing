@@ -131,6 +131,15 @@ async fn main() {
             "图床配置未找到，图片上传接口将返回 503"
         ),
     }
+    // 账号托管域：hosting.json/浏览器探测失败不拦启动，端点侧 503 如实上抛
+    state.hosting = tianting::domains::hosting::HostingState::init(data_dir.join("hosting"));
+    match &state.hosting {
+        Some(hosting) => {
+            let accounts = hosting.accounts.list().len();
+            tracing::info!(accounts, "账号托管域就绪");
+        }
+        None => tracing::warn!("账号托管域装配失败，/api/hosting/* 将返回 503"),
+    }
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
     let router = create_router(state);

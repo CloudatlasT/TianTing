@@ -1,0 +1,175 @@
+//! hosting 域·浏览器守护层：每账号一个常驻 Chrome（独立进程，控制器死了
+//! 它也活着），控制器用最小 CDP 按需重连——断点续跑的基石。
+//!
+//! 只做三件事：拉起（detached）、收 cookie（Storage.getCookies，含 httpOnly）、
+//! 优雅关闭（Browser.close）。不驱动页面、不截图——那是"浏览器+人"层的活，
+//! 登录走 cookie 搬家，这里永远不需要 Playwright。
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(not(windows))]
+trait DetachFlags {
+    fn creation_flags(&mut self, _: u32) -> &mut Self { self }
+}
+#[cfg(not(windows))]
+impl DetachFlags for Command {}
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::Command;
+use tokio_tungstenite::tungstenite::Message;
+
+/// Chrome/Edge 的常见安装位（按序探测，hosting.json 的 browser 最优先）。
+pub fn detect_browser(configured: Option<&str>) -> Option<String> {
+    if let Some(path) = configured {
+        if Path::new(path).is_file() {
+            return Some(path.to_string());
+        }
+    }
+    let candidates = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ];
+    candidates
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .map(str::to_string)
+}
+
+/// 调试端口是否有浏览器在听（GET /json/version，直连不走代理）。
+pub async fn debug_alive(port: u16) -> bool {
+    let url = format!("http://127.0.0.1:{port}/json/version");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(800))
+        .build()
+        .expect("localhost client");
+    matches!(client.get(&url).send().await, Ok(response) if response.status().is_success())
+}
+
+/// 拉起常驻浏览器（detached：本进程退出它照活），等调试端口就绪。
+pub async fn spawn_daemon(
+    browser_exe: &str,
+    profile_dir: &Path,
+    port: u16,
+) -> Result<(), String> {
+    if debug_alive(port).await {
+        return Ok(());
+    }
+    std::fs::create_dir_all(profile_dir).map_err(|e| format!("profile 目录创建失败: {e}"))?;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let child = Command::new(browser_exe)
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--remote-debugging-port={port}"))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-session-crashed-bubble")
+        .arg("about:blank")
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|e| format!("浏览器拉起失败（{browser_exe}）: {e}"))?;
+    std::mem::forget(child); // 守护进程语义：控制器不管它的死活
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        if debug_alive(port).await {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Err(format!("浏览器守护进程启动超时（端口 {port}）"))
+}
+
+/// CDP 单发一收：连 browser 端 ws、发一条方法、收同 id 的首个结果。
+async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, String> {
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("localhost client: {e}"))?;
+    let version: Value = http
+        .get(format!("http://127.0.0.1:{port}/json/version"))
+        .send()
+        .await
+        .map_err(|e| format!("调试端口不可达: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("调试端点响应异常: {e}"))?;
+    let ws_url = version["webSocketDebuggerUrl"]
+        .as_str()
+        .ok_or_else(|| "调试端点缺少 webSocketDebuggerUrl".to_string())?
+        .to_string();
+
+    let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .map_err(|e| format!("CDP 连接失败: {e}"))?;
+    let request = json!({ "id": 1, "method": method, "params": params });
+    stream
+        .send(Message::text(request.to_string()))
+        .await
+        .map_err(|e| format!("CDP 发送失败: {e}"))?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let timeout = tokio::time::sleep_until(deadline);
+        tokio::select! {
+            _ = timeout => return Err("CDP 响应超时".to_string()),
+            message = stream.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: Value = serde_json::from_str(&text)
+                            .map_err(|e| format!("CDP 响应非 JSON: {e}"))?;
+                        if value["id"].as_i64() == Some(1) {
+                            if let Some(error) = value.get("error") {
+                                return Err(format!("CDP 错误: {error}"));
+                            }
+                            return Ok(value["result"].clone());
+                        }
+                        // 事件/其它 id 的消息：继续等
+                    }
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => return Err(format!("CDP 通道错误: {error}")),
+                    None => return Err("CDP 通道提前关闭".to_string()),
+                }
+            }
+        }
+    }
+    Err("CDP 响应超时".to_string())
+}
+
+/// 从常驻浏览器收割全部 cookie（含 httpOnly 的 SID/HSID/SSID）。
+pub async fn harvest_cookies(port: u16) -> Result<Vec<CdpCookie>, String> {
+    let result = cdp_call(port, "Storage.getCookies", json!({})).await?;
+    let cookies = result["cookies"]
+        .as_array()
+        .ok_or_else(|| "Storage.getCookies 响应缺 cookies".to_string())?;
+    Ok(cookies
+        .iter()
+        .filter_map(|cookie| {
+            Some(CdpCookie {
+                name: cookie["name"].as_str()?.to_string(),
+                value: cookie["value"].as_str()?.to_string(),
+                domain: cookie["domain"].as_str().unwrap_or_default().to_string(),
+            })
+        })
+        .collect())
+}
+
+/// 优雅关闭常驻浏览器（profile 数据照常落盘）。
+pub async fn close_daemon(port: u16) -> Result<(), String> {
+    cdp_call(port, "Browser.close", json!({})).await.map(|_| ())
+}
+
+/// CDP 收回来的一条 cookie（只留认账三要素）。
+#[derive(Debug, Clone)]
+pub struct CdpCookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+}
+
+/// 认账的 cookie 域：只要 .google.com 正主与 colab 本域。
+/// 谷歌会塞 .google.com.sg 之类的寄生副本（同名不同值），混进罐里必 401。
+pub fn good_domain(domain: &str) -> bool {
+    domain == ".google.com" || domain == "google.com" || domain.ends_with("colab.research.google.com")
+}
