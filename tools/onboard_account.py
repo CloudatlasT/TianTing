@@ -25,6 +25,9 @@ PACKAGES_DIR = os.path.join(REPO, "data", "hosting", "packages")
 CDP_PORT = 9222
 WIN_PROXY = "http://127.0.0.1:7897"  # 本机 clash（下载 Chrome 安装包用）
 CHROME_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
+DISTRO_NAME = "Ubuntu-Tianting"
+ROOTFS_URL = ("https://cloud-images.ubuntu.com/wsl/releases/24.04/current/"
+              "ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz")
 
 
 def run(cmd, timeout=60, **kw):
@@ -73,28 +76,55 @@ def wsl_bash(distro, script, root=False):
     return r.stdout.decode("utf-8", errors="ignore").strip(), r.returncode
 
 
+def download_with_progress(url, dest_win):
+    """走 clash 分块下载，打印百分比。"""
+    handler = urllib.request.ProxyHandler({"https": WIN_PROXY, "http": WIN_PROXY})
+    opener = urllib.request.build_opener(handler)
+    resp = opener.open(url, timeout=60)
+    total = int(resp.headers.get("Content-Length", "0")) or None
+    done = 0
+    with open(dest_win, "wb") as f:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if total:
+                print(f"    下载 {done / 1024 / 1024:.0f}/{total / 1024 / 1024:.0f} MB",
+                      end="\r", flush=True)
+    print()
+
+
 def ensure_wsl():
     distros = wsl_list_distros()
-    if not distros:
-        print("× 没有可用的 WSL 发行版（这是账号浏览器的家，必须装）。")
-        print("  我可以帮你装：会弹出一次管理员授权（UAC），装完 Ubuntu 首次启动")
-        print("  会让你设置一个用户名密码——设完再重新运行本工具即可。")
-        ans = input("现在自动安装 Ubuntu 吗？[Y/n]：").strip().lower()
-        if ans in ("", "y", "yes"):
-            subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "Start-Process -Verb RunAs wsl -ArgumentList '--install','-d','Ubuntu'"],
-                check=False,
-            )
-            print("已发起安装。等 Ubuntu 装完并完成首次初始化后，再运行本工具。")
-        else:
-            print("  自装：管理员 PowerShell 运行  wsl --install -d Ubuntu")
+    if distros:
+        print(f"✓ WSL 就绪（{distros[0]}）")
+        return distros[0], distros[0] == DISTRO_NAME
+    print("× 没有可用的 WSL 发行版（这是账号浏览器的家，必须装）。")
+    print("  推荐路线：走你的 clash 下载 Ubuntu 系统包（340MB）→ 导入为专属发行版")
+    print("  （不经微软下载器、无初始化向导、导入即用）。")
+    ans = input("现在自动安装吗？[Y/n]：").strip().lower()
+    if ans not in ("", "y", "yes"):
+        print("  自装：管理员 PowerShell 运行  wsl --install -d Ubuntu")
         sys.exit(1)
-    print(f"✓ WSL 就绪（{distros[0]}）")
-    return distros[0]
+    rootfs_win = os.path.join(os.environ.get("TEMP", "."), "ubuntu-rootfs.tar.gz")
+    print("→ 下载 Ubuntu 系统包（走 clash）")
+    download_with_progress(ROOTFS_URL, rootfs_win)
+    import_dir = os.path.join(REPO, "data", "wsl", DISTRO_NAME)
+    os.makedirs(import_dir, exist_ok=True)
+    print("→ 导入为 WSL 发行版（几十秒）")
+    run(["wsl", "--import", DISTRO_NAME, import_dir, rootfs_win], timeout=600)
+    if DISTRO_NAME not in wsl_list_distros():
+        print("× 导入失败，把上面的输出发给天庭。")
+        sys.exit(1)
+    os.remove(rootfs_win)
+    # 导入的发行版默认用户是 root：浏览器要配 --no-sandbox（脚本里已带）
+    print(f"✓ 专属发行版就绪（{DISTRO_NAME}）")
+    return DISTRO_NAME, True
 
 
-def ensure_chrome(distro):
+def ensure_chrome(distro, root_mode=False):
     out, _ = wsl_bash(
         distro,
         "which google-chrome || which google-chrome-stable || which chromium-browser || which chromium",
@@ -132,8 +162,8 @@ def ensure_chrome(distro):
     print("✓ Linux Chrome 安装完成")
 
 
-def wsl_home(distro):
-    out, _ = wsl_bash(distro, "echo $HOME")
+def wsl_home(distro, root_mode=False):
+    out, _ = wsl_bash(distro, "echo $HOME", root=root_mode)
     return out.strip() or "/root"
 
 
@@ -177,7 +207,7 @@ def wait_for_login(distro, profile_wsl):
     return asyncio.run(loop())
 
 
-def pack_profile(distro, profile_wsl, out_win):
+def pack_profile(distro, profile_wsl, out_win, root_mode=False):
     parent = os.path.dirname(profile_wsl)
     base = os.path.basename(profile_wsl)
     out_wsl = run(["wsl", "-d", distro, "-e", "wslpath", "-a", out_win]).stdout.decode(
@@ -189,7 +219,7 @@ def pack_profile(distro, profile_wsl, out_win):
         f"--exclude='profile/GrShaderCache' --exclude='profile/GraphiteDawnCache' "
         f"--exclude='profile/Crashpad' {base}"
     )
-    _, code = wsl_bash(distro, script)
+    _, code = wsl_bash(distro, script, root=root_mode)
     return code == 0
 
 
@@ -197,8 +227,8 @@ def main():
     print("═══ 天庭·账号开通工具 ═══")
     print("流程：自动装环境 → 弹出 Linux 浏览器 → 你登录一次 → 自动打包交付\n")
     os.makedirs(PACKAGES_DIR, exist_ok=True)
-    distro = ensure_wsl()
-    ensure_chrome(distro)
+    distro, root_mode = ensure_wsl()
+    ensure_chrome(distro, root_mode)
 
     name = ""
     while not name:
@@ -209,16 +239,17 @@ def main():
         print("× 名字不能为空")
         sys.exit(1)
 
-    home = wsl_home(distro)
+    home = wsl_home(distro, root_mode)
     profile_wsl = f"{home}/tianting-onboard/{name}/profile"
     wsl_bash(distro, f"mkdir -p '{profile_wsl}'")
 
     print(f"\n→ 弹出 Linux 浏览器（纯净 profile，账号：{name}）")
     print("  请在窗口里登录谷歌账号；登录完成后本工具会自动继续。")
+    sandbox = " --no-sandbox" if root_mode else ""
     launch = (
         f"google-chrome --user-data-dir='{profile_wsl}' --password-store=basic "
-        f"--remote-debugging-port={CDP_PORT} --no-first-run --no-default-browser-check "
-        f"https://accounts.google.com/signin"
+        f"--remote-debugging-port={CDP_PORT} --no-first-run --no-default-browser-check"
+        f"{sandbox} https://accounts.google.com/signin"
     )
     subprocess.Popen(["wsl", "-d", distro, "-e", "bash", "-lc", launch])
 
@@ -229,10 +260,10 @@ def main():
     print("\n✓ 检测到登录完成，打包 profile（排除缓存）…")
     time.sleep(3)  # 等最后的 Set-Cookie 落盘
     out_win = os.path.join(PACKAGES_DIR, f"{name}.tgz")
-    if not pack_profile(distro, profile_wsl, out_win):
+    if not pack_profile(distro, profile_wsl, out_win, root_mode):
         print("× 打包失败")
         sys.exit(1)
-    wsl_bash(distro, f"pkill -f 'user-data-dir={profile_wsl}'")  # 收工关浏览器
+    wsl_bash(distro, f"pkill -f 'user-data-dir={profile_wsl}'", root=root_mode)  # 收工关浏览器
 
     size_mb = os.path.getsize(out_win) / 1024 / 1024
     fingerprint = hashlib.sha1(name.encode()).hexdigest()[:16]
