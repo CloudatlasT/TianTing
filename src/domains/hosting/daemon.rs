@@ -84,7 +84,8 @@ pub async fn spawn_daemon(
         .spawn()
         .map_err(|e| format!("浏览器拉起失败（{browser_exe}）: {e}"))?;
     std::mem::forget(child); // 守护进程语义：控制器不管它的死活
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    // 冷启动（profile 首建/刚重建）在磁盘忙时可能拖过 15 秒——预算放宽到 40 秒
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
     while tokio::time::Instant::now() < deadline {
         if debug_alive(port).await {
             return Ok(());
