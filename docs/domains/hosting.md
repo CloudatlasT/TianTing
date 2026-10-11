@@ -27,9 +27,37 @@ SHA1(`"<ts> <cookie值> https://colab.research.google.com"`，纯本地推导）
 | 调用 | body |
 |---|---|
 | UserInfoService/GetUserInfo（验活） | `[]`；200 活 / 401,403 确证死 |
-| RuntimeService/ListAssignments | `[null, null, null, 1]`；会话名在响应数组各元素第 0 位 |
-| RuntimeService/DeleteAssignment（杀会话） | `["<会话名>"]` |
+| RuntimeService/ListAssignments | `[null, null, null, 1]`；空会话回 `[]` |
+| RuntimeService/GetAssignment | `[长名, null, null, null, 1, 0, null, 1, null, ["CLIENT_AGENT_WEB"]]`（第 5 位必须是 0，1 会 404） |
+| RuntimeService/DeleteAssignment（杀会话） | `["<短名>"]`——**第 0 位短名**，长名会 404 |
 | RuntimeService/CreateAssignment | 浏览器层专属（见上），本域不实现 |
+
+### 会话元素布局（2026-10-11 全生命周期实捕获，CreateAssignment/GetAssignment/ListAssignments 响应同构）
+
+```
+[0]  短名 "m-s-kkb-usw1c1-101j4vndp3km1"     ← DeleteAssignment 钥匙；
+                                                机型+区域编码在名字里（gpu-t4-s-kkb-euw4c0 = T4@eu-west4）
+[4]  [JWT, ["3600"], 运行时URL]               ← JWT 即内核 WS 的 colab-runtime-proxy-token，
+                                                内嵌端口 8080 与过期时间；TTL 3600 秒
+[7]  null / "UNSUBSCRIBED"                    ← 订阅状态
+[10] 长名 "evTed2E6...."                      ← GetAssignment 钥匙
+```
+
+运行时基地址（`https://8080-<短名>-c.<区域>.prod.colab.dev`）上住着 Jupyter 标准面：
+`/api/kernelspecs`、`POST /api/sessions`（拿 kernel id）→ 内核 WS
+`/api/kernels/<kernel-id>/channels?session_id=…&colab-runtime-proxy-token=…`。
+CreateAssignment 请求 `[预分配名, …, null, reCAPTCHA令牌]`——令牌在末位（第 9 位），
+预分配名的来源（页面加载早期 RPC）还没捕获到。
+
+### 尚未捕获/已知盲区
+
+- **资源面板 metrics 通道**：RAM/GPU/磁盘用量的数据源不在 GetAssignment 响应里，
+  面板元素藏在关闭的 shadow root，CDP 点不开——待下一轮（人在场开面板抓）。
+- **内核 WS 帧**：页面级钩子听得见通道打开、听不见帧（疑似 worker 内交换）；
+  `execute_request` 形状以 2026-10-10 旧捕获为准（`归档/colab-probe/captures`）。
+- **同账号多浏览器会互相踩轮换**：罐子快照的死不只来自时间，也来自你主浏览器
+  的每次刷新——种子灌进 profile 后想长活，得靠该 profile 自己的浏览器参与轮换
+  （即 daemon 常驻），或主浏览器停用该账号。
 
 邮箱不在 GetUserInfo 响应里——从 colab 首页 HTML 正则取**最短**的裸地址。
 
@@ -65,10 +93,12 @@ SHA1(`"<ts> <cookie值> https://colab.research.google.com"`，纯本地推导）
    （hosting.json 的 `proxy`，兜底 `HTTPS_PROXY`）。假证书警告页永远别点「继续访问」。
 2. **`.google.com.sg` 寄生 cookie 副本**（同名不同值）：收割/解析只认 `.google.com`
    正主与 colab 本域，混入必 401。面板侧滤一道，`build_jar`/`jar_from_cookies` 再滤一道。
-3. **谷歌轮换很快**：罐子快照几十分钟就陈（浏览器开着轮换持续）。一切生死判断前先
-   续杯（daemon 活着收新鲜的）。静默续杯循环在 `scheduler.rs`：每 20 分钟只对
-   **daemon 活着**的账号收割+验活——轮换源是常驻 Chrome，没跑的不 ping
-   （ping 不出新罐，还白造自动化流量）。
+3. **谷歌轮换很快**：罐子快照几十分钟就陈（浏览器开着轮换持续，**同账号主浏览器的
+   每次活动也在推进轮换**）。一切生死判断前先续杯（daemon 活着收新鲜的）。静默续杯
+   循环在 `scheduler.rs`：每 20 分钟只对**daemon 活着**的账号收割+验活——没跑的不
+   ping（ping 不出新罐，还白造自动化流量）。2026-10-11 实锤：无 daemon 的快照 50 分钟
+   全家死绝（SESSION_COOKIE_INVALID），而台账灯还亮着——"导入即注入"（`seed_browser`）
+   因此而生：粘贴的 cookie 是一次性种子，导入当下就灌进 profile 建立登录态本体。
 4. **CDP 连接用完必须关**：Node 时代 connectOverCDP 不关则进程挂着；Rust 侧
    `cdp_call` 每次连-收-断，天然无此坑，但新增长连接时要记得。
 5. **真实输入 ≠ 合成事件**：合成 dispatchEvent 绕过命中测试，测不出 pointercancel、
@@ -77,6 +107,11 @@ SHA1(`"<ts> <cookie值> https://colab.research.google.com"`，纯本地推导）
    写 `browser` 绝对路径。
 7. Rust 移植期新坑：`std::process::Child` 没有 `.forget()`——用 `std::mem::forget`；
    Windows detached 用 `creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)`。
+8. **注入工具链**（2026-10-11 建成，归档在 `归档/colab-probe/tools/`）：干净临时
+   profile + CDP `Storage.setCookies` 可直写 httpOnly（`__Host-` 前缀必须走 url 形态、
+   无 Domain）；网页里 `document.cookie` 覆盖不了已有的 httpOnly cookie（新设备挑战
+   页 401 的假凶之一）；纯协议判决脚本 `proto-probe.py` 不经浏览器即可验罐子死活。
+   新指纹浏览器灌新罐过 Colab 首屏**没有**触发人机挑战（陈罐才会被重定向到挑战页）。
 
 ## 下一步（见 路线图.md H 节）
 

@@ -20,6 +20,8 @@ use std::path::Path;
 use std::process::Command;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::protocol::{CookieJar, COLAB_ORIGIN};
+
 /// Chrome/Edge 的常见安装位（按序探测，hosting.json 的 browser 最优先）。
 pub fn detect_browser(configured: Option<&str>) -> Option<String> {
     if let Some(path) = configured {
@@ -153,6 +155,39 @@ pub async fn harvest_cookies(port: u16) -> Result<Vec<CdpCookie>, String> {
             })
         })
         .collect())
+}
+
+/// 把罐子灌进常驻浏览器（CDP Storage.setCookies，httpOnly 可直写——2026-10-11
+/// 实测通过）。这是"导入即登录"的落点：profile 从此持有登录态本体，粘贴的
+/// cookie 是一次性种子。SAPISID 保持 JS 可读（页面要靠它算 SAPISIDHASH）。
+pub async fn inject_cookies(port: u16, jar: &CookieJar) -> Result<(), String> {
+    fn push(cookies: &mut Vec<Value>, name: &str, value: &str, http_only: bool) {
+        if value.is_empty() {
+            return;
+        }
+        cookies.push(json!({
+            "name": name, "value": value, "domain": ".google.com",
+            "path": "/", "secure": true, "httpOnly": http_only,
+        }));
+    }
+    let mut cookies = Vec::new();
+    push(&mut cookies, "SAPISID", &jar.SAPISID, false);
+    push(&mut cookies, "__Secure-1PSID", &jar.__Secure_1PSID, true);
+    push(&mut cookies, "__Secure-3PSID", &jar.__Secure_3PSID, true);
+    for (name, value) in &jar.extra {
+        if name.starts_with("__Host-") {
+            // __Host- 前缀铁律：宿主域、无 Domain 属性、路径 /
+            cookies.push(json!({
+                "name": name, "value": value, "url": COLAB_ORIGIN,
+                "path": "/", "secure": true,
+            }));
+        } else {
+            push(&mut cookies, name, value, true);
+        }
+    }
+    cdp_call(port, "Storage.setCookies", json!({ "cookies": cookies }))
+        .await
+        .map(|_| ())
 }
 
 /// 优雅关闭常驻浏览器（profile 数据照常落盘）。

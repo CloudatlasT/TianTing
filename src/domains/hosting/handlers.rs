@@ -164,6 +164,31 @@ fn hosting<'s>(state: &'s AppState) -> Result<&'s HostingState, Response> {
         .ok_or_else(|| service_unavailable("账号托管未初始化（hosting.json/目录缺失？）").into_response())
 }
 
+/// 罐子灌入常驻浏览器再收工（"导入即登录"，用户钦定的形态）：粘贴的 cookie
+/// 视为一次性种子——开一下浏览器把罐灌进 profile，登录态本体就此"备着"，
+/// 不占内存。浏览器已在跑就复用且不关（用户可能正在用）。幂等 best-effort。
+async fn seed_browser(state: &HostingState, name: &str, jar: &CookieJar) -> Result<(), String> {
+    let Some(browser) = state.browser_exe.clone() else {
+        return Err("未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）".to_string());
+    };
+    let port = state.accounts.port_for(name);
+    let profile = state
+        .accounts
+        .profile_dir(name)
+        .ok_or_else(|| "账号名不合法".to_string())?;
+    let was_running = daemon::debug_alive(port).await;
+    if !was_running {
+        daemon::spawn_daemon(&browser, &profile, port).await?;
+    }
+    daemon::inject_cookies(port, jar).await?;
+    if !was_running {
+        // 缓一拍再优雅关：给 cookie 落盘留时间
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        daemon::close_daemon(port).await?;
+    }
+    Ok(())
+}
+
 /// 录入（cookie 搬家的落点）：粘贴的罐 → 验活 → 建档/刷新。
 /// 同邮箱合并（用户钦定）：库里已有活着的同邮箱账号 → 指认既有账号不新建；
 /// 已失效 → 新鲜 incoming 顶上刷新既有账号。灯永远绿在面板指定的条目或
@@ -217,9 +242,12 @@ pub async fn upload_jar(
                 }))
                 .into_response();
             }
-            // 既有账号已死：新鲜罐顶上刷新
+            // 既有账号已死：新鲜罐顶上刷新，顺手把种子灌进它的 profile
             if state.accounts.save_jar(&dupe.name, &jar).is_ok() {
                 touch_meta(state, &dupe.name, true, Some(email.clone()));
+                if let Err(detail) = seed_browser(state, &dupe.name, &jar).await {
+                    tracing::warn!(account = %dupe.name, %detail, "复活灌种失败");
+                }
                 return Json(serde_json::json!({
                     "ok": true, "alive": true, "duplicate": true,
                     "existing": dupe.name, "email": email, "refreshed": true,
@@ -241,7 +269,15 @@ pub async fn upload_jar(
         Ok(alive) => {
             touch_meta(state, &name, alive, email.clone());
             let mut payload = serde_json::json!({ "ok": true, "alive": alive });
-            if !alive {
+            if alive {
+                // 导入即登录（best-effort）：失败不拦录入，登录态本体下次拉起时再补
+                match seed_browser(state, &name, &jar).await {
+                    Ok(()) => payload["seeded"] = serde_json::json!(true),
+                    Err(detail) => {
+                        tracing::warn!(account = %name, %detail, "罐子灌入浏览器失败")
+                    }
+                }
+            } else {
                 payload["detail"] = serde_json::json!("会话已失效");
             }
             if let Some(email) = email {
@@ -349,7 +385,15 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
         return ApiError::new("账号名不合法", 400, "invalid_fields").into_response();
     };
     match daemon::spawn_daemon(&browser, &profile, port).await {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "port": port })).into_response(),
+        Ok(()) => {
+            // 拉起即登录：profile 若还空着（导入时灌种失败/老账号），把当前罐补灌进去
+            if let Some(jar) = state.accounts.load_jar(&name) {
+                if let Err(detail) = daemon::inject_cookies(port, &jar).await {
+                    tracing::warn!(account = %name, %detail, "拉起后补灌罐子失败");
+                }
+            }
+            Json(serde_json::json!({ "ok": true, "port": port })).into_response()
+        }
         Err(detail) => ApiError::new(&detail, 502, "daemon_error").into_response(),
     }
 }

@@ -67,12 +67,16 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// RuntimeService 的一个运行时会话。name 是 DeleteAssignment 的钥匙。
+/// RuntimeService 的一个运行时会话。两个名字各有分工（2026-10-11 全生命周期
+/// 实捕获校准）：`short_name` 是 **DeleteAssignment 的钥匙**（机型/区域编码在
+/// 名字里，如 gpu-t4-s-kkb-euw4c0 → T4 @ europe-west4）；`name`（长名，末位）
+/// 是 **GetAssignment 的钥匙**。`runtime_url` 是运行时基地址——kernelspecs/
+/// sessions/内核 WS 全住它家。
 #[derive(Debug, Clone)]
 pub struct Assignment {
     pub name: String,
-    pub hardware: Option<String>,
-    pub region: Option<String>,
+    pub short_name: String,
+    pub runtime_url: Option<String>,
 }
 
 pub enum RpcVerdict {
@@ -213,21 +217,37 @@ impl RuntimeService {
     }
 }
 
-/// 从 ListAssignments 响应里拽出会话名（protobuf-JSON 数组，名字在第 0 位）。
+/// 从 ListAssignments / GetAssignment / CreateAssignment 的响应里拽会话。
+/// 三者响应元素同构（实捕获）；ListAssignments 外层多套一层数组。
+/// 元素布局：[0]=短名, [4]=[JWT, [TTL秒], 运行时URL], 末位=长名（实捕获在第 10 位）。
 pub fn assignments_from_raw(raw: &serde_json::Value) -> Vec<Assignment> {
     raw.as_array()
         .map(|entries| {
             entries
                 .iter()
                 .filter_map(|entry| {
-                    let name = entry.get(0)?.as_str()?.to_string();
-                    if name.is_empty() {
+                    let short_name = entry.get(0)?.as_str()?.to_string();
+                    if short_name.is_empty() {
                         return None;
                     }
+                    let name = entry
+                        .get(10)
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            entry.as_array().and_then(|a| a.iter().rev().find_map(|v| v.as_str()))
+                        })
+                        .unwrap_or(&short_name)
+                        .to_string();
+                    let runtime_url = entry
+                        .get(4)
+                        .and_then(|v| v.get(2))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
                     Some(Assignment {
                         name,
-                        hardware: None,
-                        region: None,
+                        short_name,
+                        runtime_url,
                     })
                 })
                 .collect()
@@ -261,11 +281,21 @@ mod tests {
 
     #[test]
     fn assignments_pull_names_from_protobuf_json() {
-        let raw = serde_json::json!([
-            ["gpu-t4-s-kkb", ["T4"], ["usw4a2"]],
-            ["other"]
-        ]);
-        let names: Vec<String> = assignments_from_raw(&raw).into_iter().map(|a| a.name).collect();
-        assert_eq!(names, vec!["gpu-t4-s-kkb".to_string(), "other".to_string()]);
+        // 2026-10-11 实捕获（CreateAssignment/GetAssignment 200 同构，
+        // ListAssignments 外层多套一层数组）——两个名字的分工在此锁死
+        let raw = serde_json::json!([[
+            "m-s-kkb-usw1c1-101j4vndp3km1", 0, 1, "NONE",
+            ["eyJhbGciOiJFUzI1NiJ9.xxx", ["3600"],
+             "https://8080-m-s-kkb-usw1c1-101j4vndp3km1-c.us-west1-1.prod.colab.dev"],
+            ["3600"], 0, null, 1, "", "evTed2E6DnGmGrxUBgOYEnqipKTgpVXDKfMNbcs2RKc."
+        ]]);
+        let first = &assignments_from_raw(&raw)[0];
+        assert_eq!(first.short_name, "m-s-kkb-usw1c1-101j4vndp3km1", "短名=删除钥匙");
+        assert_eq!(first.name, "evTed2E6DnGmGrxUBgOYEnqipKTgpVXDKfMNbcs2RKc.", "长名=GetAssignment 钥匙");
+        assert_eq!(
+            first.runtime_url.as_deref(),
+            Some("https://8080-m-s-kkb-usw1c1-101j4vndp3km1-c.us-west1-1.prod.colab.dev"),
+        );
+        assert!(assignments_from_raw(&serde_json::json!([])).is_empty(), "空列表");
     }
 }
