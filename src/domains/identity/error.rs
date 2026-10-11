@@ -83,3 +83,16 @@ impl IdentityFailure {
 /// 数据库初始化失败（密钥损坏、版本不支持等），仅在进程启动时出现。
 #[derive(Debug)]
 pub struct IdentityInitError(pub String);
+
+// ---- HTTP 翻译：领域错误 → 对外 JSON（kernel::http::errors 的领域半边住这里）----
+
+impl From<IdentityFailure> for crate::kernel::http::errors::ApiError {
+    fn from(failure: IdentityFailure) -> Self {
+        crate::kernel::http::errors::ApiError {
+            message: failure.message().to_string(),
+            status_code: failure.status(),
+            code: failure.code(),
+            headers: failure.headers(),
+        }
+    }
+}

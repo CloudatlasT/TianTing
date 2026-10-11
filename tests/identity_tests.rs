@@ -1,6 +1,6 @@
 use serde_json::json;
 use std::path::PathBuf;
-use tianting::storage::IdentityStore;
+use tianting::domains::identity::IdentityStore;
 
 fn store() -> (IdentityStore, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("temp dir");

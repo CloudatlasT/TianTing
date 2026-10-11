@@ -22,22 +22,9 @@ impl PicgoConfig {
     }
 }
 
-/// picgo.json 路径：环境变量覆盖 → AppData secrets → HOME .config，
-/// 与 gmail.json 同一血统。格式 {"apiKey": "..."}
+/// picgo.json 路径：血统统一走 kernel::config。格式 {"apiKey": "..."}
 pub fn config_path() -> PathBuf {
-    if let Ok(override_path) = std::env::var("AVUM_PICGO_CONFIG") {
-        return PathBuf::from(override_path);
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local)
-            .join("TianTing")
-            .join("secrets")
-            .join("picgo.json");
-    }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-        .join(".config")
-        .join("tianting")
-        .join("picgo.json")
+    crate::kernel::config::config_path("picgo")
 }
 
 pub fn load_config() -> Option<PicgoConfig> {

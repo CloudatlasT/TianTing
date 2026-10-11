@@ -1,10 +1,15 @@
+//! 启动装配：参数解析、日志、各域初始化（顺序敏感）、路由组装、serve。
+//! 只做装配——领域规则住 domains/，横切基座住 kernel/。
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tianting::http::{create_router, AppState};
-use tianting::limiter::AuthRateLimiter;
-use tianting::mail::{config_path, configured_mailer};
-use tianting::storage::{FortuneStore, IdentityStore, DocsStore};
+use tianting::app::{create_router, AppState};
+use tianting::domains::checkin::CheckinStore;
+use tianting::domains::docs::DocsStore;
+use tianting::domains::identity::IdentityStore;
+use tianting::domains::mail::{config_path, configured_mailer};
+use tianting::kernel::limiter::AuthRateLimiter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 fn init_logging(log_dir: Option<PathBuf>) -> Option<tracing_appender::non_blocking::WorkerGuard> {
@@ -57,7 +62,7 @@ async fn main() {
             }
             "--log-dir" => {
                 if let Some(value) = arguments.next() {
-                    log_dir = Some(PathBuf::from(value));
+                    log_dir = Some(value.into());
                 }
             }
             other => {
@@ -67,6 +72,18 @@ async fn main() {
         }
     }
     let _log_guard = init_logging(log_dir);
+    let data_dir = db.parent().unwrap_or_else(|| std::path::Path::new("data")).to_path_buf();
+
+    // 初始化顺序敏感：签到域先于身份域——签到 v1 迁移要把老库里身份域
+    // 代建的签到四表搬进 checkin.db，身份域随后 v5 清场 DROP；若身份域先行
+    // 或签到失败，要么搬空要么丢数据。任何一步失败直接退出，不带病运行。
+    let checkin_store = match CheckinStore::new(&data_dir.join("checkin.db"), &public_dir) {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::error!(error = %error, "签到域初始化失败");
+            std::process::exit(1);
+        }
+    };
     let store = match IdentityStore::new(&db) {
         Ok(store) => store,
         Err(error) => {
@@ -74,7 +91,6 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let limiter = Arc::new(AuthRateLimiter::new(20, 60.0));
     let mailer = configured_mailer();
     if mailer.ready() {
         tracing::info!(config = %config_path().display(), "发信配置已加载");
@@ -84,75 +100,39 @@ async fn main() {
             "发信配置未找到，验证码接口将返回 503"
         );
     }
-    // 签到域：事件库/等级表读 public/card-data/*.json（前端同源，单一数据源）。
-    // 必须在 IdentityStore 之后构建——库表迁移由身份域的 v4 迁移负责。
-    let fortune_store = match FortuneStore::new(&db, &public_dir) {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::error!(db = %db.display(), error = %error, "签到域初始化失败");
-            std::process::exit(1);
-        }
-    };
-    let docs_db_path = db.parent().unwrap_or_else(|| std::path::Path::new("data")).join("docs.db");
+    let docs_db_path = data_dir.join("docs.db");
     let docs_store = match DocsStore::new(&docs_db_path) {
         Ok(store) => store,
         Err(error) => {
-            tracing::error!(db = %docs_db_path.display(), error = %error, "docs 独立存储初始化失败");
+            tracing::error!(db = %docs_db_path.display(), error = %error.0, "docs 独立存储初始化失败");
             std::process::exit(1);
         }
     };
     let state = AppState::new(
         Arc::new(store),
-        Arc::new(fortune_store),
-        Arc::new(docs_store),
-        limiter,
+        Arc::new(AuthRateLimiter::new(20, 60.0)),
         mailer,
+        Arc::new(checkin_store),
+        Arc::new(docs_store),
+        None,
         "avum.cc",
         public_dir,
     );
     // 图床转传配置：未配置时图片上传端点返回 503，其余功能照常
     let mut state = state;
-    state.picgo = tianting::http::picgo::load_config().map(Arc::new);
-    match &state.picgo {
-        Some(_) => tracing::info!(config = %tianting::http::picgo::config_path().display(), "图床配置已加载"),
+    state.docs = Arc::new(tianting::domains::docs::DocsState::new(
+        state.docs.store.clone(),
+        tianting::domains::docs::picgo::load_config().map(Arc::new),
+    ));
+    match &state.docs.picgo {
+        Some(_) => tracing::info!(config = %tianting::domains::docs::picgo::config_path().display(), "图床配置已加载"),
         None => tracing::warn!(
-            config = %tianting::http::picgo::config_path().display(),
+            config = %tianting::domains::docs::picgo::config_path().display(),
             "图床配置未找到，图片上传接口将返回 503"
         ),
     }
-    // 每日结算任务：北京时间 0 点跑市场日更新 + 全员计息（原身 Koishi 的
-    // 0 点 setTimeout 任务语义）；启动时先补跑错过的天（桌面部署会关机）。
-    {
-        let fortune = state.fortune.clone();
-        tokio::spawn(async move {
-            let today = tianting::domain::fortune::beijing_today();
-            let now = tianting::domain::fortune::beijing_now().to_rfc3339();
-            let catch_up_store = fortune.clone();
-            let catch_up = tokio::task::spawn_blocking(move || {
-                catch_up_store.catch_up_if_needed(&today, &now)
-            })
-            .await;
-            match catch_up {
-                Ok(Ok(true)) => tracing::info!("签到域：启动补偿结算完成"),
-                Ok(Ok(false)) => {}
-                Ok(Err(error)) => tracing::warn!(error = %error, "签到域：启动补偿结算失败"),
-                Err(_) => tracing::warn!("签到域：启动补偿结算任务崩溃"),
-            }
-            loop {
-                tokio::time::sleep(tianting::domain::fortune::duration_until_next_beijing_midnight())
-                    .await;
-                let fortune = fortune.clone();
-                let now = tianting::domain::fortune::beijing_now().to_rfc3339();
-                let settled =
-                    tokio::task::spawn_blocking(move || fortune.daily_settlement(&now)).await;
-                match settled {
-                    Ok(Ok(accounts)) => tracing::info!(accounts, "签到域：每日结算完成"),
-                    Ok(Err(error)) => tracing::warn!(error = %error, "签到域：每日结算失败"),
-                    Err(_) => tracing::warn!("签到域：每日结算任务崩溃"),
-                }
-            }
-        });
-    }
+    // 签到域每日结算：调度住域内，这里只点火
+    tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
     let router = create_router(state);
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => listener,

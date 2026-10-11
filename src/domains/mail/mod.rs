@@ -215,19 +215,8 @@ impl Mailer for UnavailableMailer {
 }
 
 pub fn config_path() -> PathBuf {
-    if let Ok(override_path) = std::env::var("AVUM_MAIL_CONFIG") {
-        return PathBuf::from(override_path);
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local)
-            .join("TianTing")
-            .join("secrets")
-            .join("gmail.json");
-    }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-        .join(".config")
-        .join("tianting")
-        .join("gmail.json")
+    // 路径血统统一走 kernel::config（env 覆盖 → LOCALAPPDATA secrets → HOME .config）
+    crate::kernel::config::config_path("gmail")
 }
 
 /// 从配置解析出应用密码：优先 `app_password_protected`（DPAPI 密文），

@@ -1,42 +1,43 @@
 //! 签到域存储：档案（钱包/银行/经验/连签）、签到流水、账本、市场。
-//! 表结构由 identity_store 的 v4 迁移负责，本层只做 SQL 与账务规则；
-//! 必须在 IdentityStore 初始化之后构建（迁移先行）。
+//! 一域一库（data/checkin.db）：建表权在本域，v1 迁移自带历史库搬迁——
+//! 签到四表曾由身份域 v4 代建在 avum.sqlite3，首次启动整体搬来本库并留快照。
 
-use crate::domain::fortune::{
+use crate::domains::checkin::rules::{
     draw_event, market_daily_step, previous_day, roll_rewards, streak_bonus, LevelTable,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use crate::kernel::sqlite;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
-pub struct FortuneInitError(pub String);
+pub struct CheckinInitError(pub String);
 
-impl std::fmt::Display for FortuneInitError {
+impl std::fmt::Display for CheckinInitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for FortuneInitError {}
+impl std::error::Error for CheckinInitError {}
 
-pub struct FortuneStore {
+pub struct CheckinStore {
     db_path: PathBuf,
     events: Vec<(String, String, String)>,
     levels: LevelTable,
 }
 
-impl FortuneStore {
+impl CheckinStore {
     /// 事件库与等级表直接读前端随包资产（public/card-data/*.json），
     /// 单一数据源，不复制配置。
-    pub fn new(db_path: &Path, public_dir: &Path) -> Result<Self, FortuneInitError> {
+    pub fn new(db_path: &Path, public_dir: &Path) -> Result<Self, CheckinInitError> {
         let events_raw = std::fs::read_to_string(public_dir.join("card-data/events.json"))
-            .map_err(|e| FortuneInitError(format!("read events.json: {e}")))?;
+            .map_err(|e| CheckinInitError(format!("read events.json: {e}")))?;
         let events_value: serde_json::Value =
-            serde_json::from_str(&events_raw).map_err(|e| FortuneInitError(format!("parse events.json: {e}")))?;
+            serde_json::from_str(&events_raw).map_err(|e| CheckinInitError(format!("parse events.json: {e}")))?;
         let events: Vec<(String, String, String)> = events_value
             .as_array()
-            .ok_or_else(|| FortuneInitError("events.json 应为数组".to_string()))?
+            .ok_or_else(|| CheckinInitError("events.json 应为数组".to_string()))?
             .iter()
             .filter_map(|item| {
                 Some((
@@ -47,25 +48,155 @@ impl FortuneStore {
             })
             .collect();
         if events.is_empty() {
-            return Err(FortuneInitError("events.json 无有效事件".to_string()));
+            return Err(CheckinInitError("events.json 无有效事件".to_string()));
         }
         let settings_raw = std::fs::read_to_string(public_dir.join("card-data/settings.json"))
-            .map_err(|e| FortuneInitError(format!("read settings.json: {e}")))?;
+            .map_err(|e| CheckinInitError(format!("read settings.json: {e}")))?;
         let settings: serde_json::Value =
-            serde_json::from_str(&settings_raw).map_err(|e| FortuneInitError(format!("parse settings.json: {e}")))?;
+            serde_json::from_str(&settings_raw).map_err(|e| CheckinInitError(format!("parse settings.json: {e}")))?;
         let levels = LevelTable::from_json(&settings)
-            .ok_or_else(|| FortuneInitError("settings.json 缺 defaultLevelInfo".to_string()))?;
-        Ok(Self { db_path: db_path.to_path_buf(), events, levels })
+            .ok_or_else(|| CheckinInitError("settings.json 缺 defaultLevelInfo".to_string()))?;
+        let store = Self { db_path: db_path.to_path_buf(), events, levels };
+        store.run_migrations()?;
+        Ok(store)
     }
 
     fn connect(&self) -> Result<Connection, rusqlite::Error> {
-        let connection = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
-        connection.busy_timeout(std::time::Duration::from_millis(5000))?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        Ok(connection)
+        sqlite::open(&self.db_path)
+    }
+
+    /// v1 建四表（无外键——跨库引不了 users，孤儿行无害且用户从不删除）。
+    /// 首启搬迁见 migrate_from_legacy。
+    fn run_migrations(&self) -> Result<(), CheckinInitError> {
+        let mut connection = self
+            .connect()
+            .map_err(|e| CheckinInitError(format!("connect checkin db: {e}")))?;
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| CheckinInitError(format!("journal_mode: {e}")))?;
+        let mut migrations = sqlite::Migrations::new(&mut connection, "checkin")
+            .map_err(|e| CheckinInitError(format!("migrations table: {e}")))?;
+        let fresh = migrations
+            .current()
+            .map_err(|e| CheckinInitError(format!("migrations read: {e}")))?
+            == 0;
+        migrations
+            .step(
+                1,
+                "CREATE TABLE IF NOT EXISTS profiles (
+                    user_id TEXT PRIMARY KEY,
+                    wallet INTEGER NOT NULL DEFAULT 0,
+                    bank_demand INTEGER NOT NULL DEFAULT 0,
+                    bank_fixed INTEGER NOT NULL DEFAULT 0,
+                    bank_fixed_rate REAL NOT NULL DEFAULT 0,
+                    interest_unseen_demand INTEGER NOT NULL DEFAULT 0,
+                    interest_unseen_fixed INTEGER NOT NULL DEFAULT 0,
+                    total_exp INTEGER NOT NULL DEFAULT 0,
+                    sign_count INTEGER NOT NULL DEFAULT 0,
+                    streak INTEGER NOT NULL DEFAULT 0,
+                    last_sign_day TEXT,
+                    title TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS checkins (
+                    user_id TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    signed_at TEXT NOT NULL,
+                    luck INTEGER NOT NULL,
+                    exp_gained INTEGER NOT NULL,
+                    coin_gained INTEGER NOT NULL,
+                    streak INTEGER NOT NULL,
+                    streak_bonus INTEGER NOT NULL DEFAULT 0,
+                    event_name TEXT NOT NULL,
+                    event_desc TEXT NOT NULL,
+                    PRIMARY KEY (user_id, day)
+                );
+                CREATE TABLE IF NOT EXISTS ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('exp', 'coin')),
+                    amount INTEGER NOT NULL,
+                    balance_after INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ledger_user_day ON ledger(user_id, kind, day);
+                CREATE TABLE IF NOT EXISTS market (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    trend TEXT NOT NULL DEFAULT 'flat',
+                    base_rate REAL NOT NULL DEFAULT 0.03,
+                    volatility REAL NOT NULL DEFAULT 0.05,
+                    last_update TEXT NOT NULL,
+                    history TEXT NOT NULL DEFAULT '[]'
+                );",
+            )
+            .map_err(|e| CheckinInitError(format!("migrate v1: {e}")))?;
+        if fresh {
+            self.migrate_from_legacy(&mut connection)?;
+        }
+        Ok(())
+    }
+
+    /// 历史搬迁：sibling 的 avum.sqlite3 若有签到四表（身份域代建遗迹），
+    /// 全量搬入本库；搬前对老库做一致性快照备份。空表/无老库 = 无事发生。
+    fn migrate_from_legacy(&self, connection: &mut Connection) -> Result<(), CheckinInitError> {
+        let parent = self.db_path.parent().unwrap_or_else(|| Path::new("."));
+        let legacy_path = parent.join("avum.sqlite3");
+        if !legacy_path.is_file() {
+            return Ok(());
+        }
+        let probe = Connection::open_with_flags(
+            &legacy_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| CheckinInitError(format!("probe legacy db: {e}")))?;
+        if !sqlite::has_table(&probe, "profiles")
+            .map_err(|e| CheckinInitError(format!("probe legacy tables: {e}")))?
+        {
+            return Ok(()); // 老库没有签到表（全新部署）：无事
+        }
+        let backup_path = parent.join("avum.sqlite3.bak-pre-split");
+        let legacy_uri = legacy_path.to_string_lossy().replace('\\', "/");
+        let sql_quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
+        // ATTACH/VACUUM 不能在事务内：快照与搬运严格分步（ATTACH → 快照 →
+        // 事务搬运 → DETACH）。事务只写本库，失败回滚不留半截，老库只读不动。
+        connection
+            .execute_batch(&format!(
+                "ATTACH DATABASE {} AS legacy;",
+                sql_quote(&legacy_uri)
+            ))
+            .map_err(|e| CheckinInitError(format!("attach legacy: {e}")))?;
+        connection
+            .execute_batch(&format!(
+                "VACUUM legacy INTO {};",
+                sql_quote(&backup_path.to_string_lossy())
+            ))
+            .map_err(|e| CheckinInitError(format!("backup legacy: {e}")))?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| CheckinInitError(format!("begin legacy copy: {e}")))?;
+        transaction
+            .execute_batch(
+                "INSERT OR IGNORE INTO profiles SELECT * FROM legacy.profiles;
+                 INSERT OR IGNORE INTO checkins SELECT * FROM legacy.checkins;
+                 INSERT OR IGNORE INTO ledger (user_id, kind, amount, balance_after, source, day, created_at)
+                     SELECT user_id, kind, amount, balance_after, source, day, created_at FROM legacy.ledger;
+                 INSERT OR IGNORE INTO market SELECT * FROM legacy.market;",
+            )
+            .map_err(|e| CheckinInitError(format!("copy legacy rows: {e}")))?;
+        transaction
+            .commit()
+            .map_err(|e| CheckinInitError(format!("commit legacy copy: {e}")))?;
+        connection
+            .execute_batch("DETACH DATABASE legacy;")
+            .map_err(|e| CheckinInitError(format!("detach legacy: {e}")))?;
+        tracing::info!(
+            legacy = %legacy_path.display(),
+            backup = %backup_path.display(),
+            "签到域：历史四表已从老库迁入 checkin.db"
+        );
+        Ok(())
     }
 
     /// 卡片快照：档案 + 今日签到 + 今日经验增量，字段名与前端 CardSnapshot 对齐。

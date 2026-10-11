@@ -7,11 +7,13 @@ use axum::extract::Request;
 use http_body_util::BodyExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tianting::http::picgo::PicgoConfig;
-use tianting::http::{create_router, AppState};
-use tianting::limiter::AuthRateLimiter;
-use tianting::mail::{MailDeliveryError, Mailer};
-use tianting::storage::{FortuneStore, IdentityStore, DocsStore};
+use tianting::app::{create_router, AppState};
+use tianting::domains::checkin::CheckinStore;
+use tianting::domains::docs::picgo::PicgoConfig;
+use tianting::domains::docs::DocsStore;
+use tianting::domains::identity::IdentityStore;
+use tianting::domains::mail::{MailDeliveryError, Mailer};
+use tianting::kernel::limiter::AuthRateLimiter;
 use tower::ServiceExt;
 
 pub struct RecordingMailer {
@@ -165,16 +167,19 @@ fn build_router(
     picgo: Option<PicgoConfig>,
     mailer: Arc<RecordingMailer>,
 ) -> axum::Router {
-    let mut state = AppState::new(
+    let checkin_db_path = db_path.with_extension("checkin.sqlite3");
+    let checkin_store =
+        CheckinStore::new(&checkin_db_path, Path::new("public")).expect("checkin store");
+    let state = AppState::new(
         Arc::new(IdentityStore::new(db_path).expect("store")),
-        Arc::new(FortuneStore::new(db_path, Path::new("public")).expect("fortune store")),
-        Arc::new(DocsStore::new(&db_path.with_extension("docs.sqlite3")).expect("docs")),
         Arc::new(AuthRateLimiter::new(100, 60.0)),
         mailer,
+        Arc::new(checkin_store),
+        Arc::new(DocsStore::new(&db_path.with_extension("docs.sqlite3")).expect("docs")),
+        picgo.map(Arc::new),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );
-    state.picgo = picgo.map(Arc::new);
     create_router(state)
 }
 

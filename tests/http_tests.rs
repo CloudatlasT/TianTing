@@ -4,10 +4,12 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tianting::storage::{FortuneStore, IdentityStore, DocsStore};
-use tianting::limiter::AuthRateLimiter;
-use tianting::mail::{MailDeliveryError, Mailer};
-use tianting::http::{create_router, AppState};
+use tianting::app::{create_router, AppState};
+use tianting::domains::checkin::CheckinStore;
+use tianting::domains::docs::DocsStore;
+use tianting::domains::identity::IdentityStore;
+use tianting::domains::mail::{MailDeliveryError, Mailer};
+use tianting::kernel::limiter::AuthRateLimiter;
 
 pub struct RecordingMailer {
     pub sent: Mutex<Vec<(String, String, String)>>,
@@ -52,15 +54,19 @@ pub fn harness(auth_limit: usize) -> TestHarness {
     let directory = tempfile::tempdir().expect("temp dir");
     let db_path = directory.path().join("test.sqlite3");
     let docs_db_path = directory.path().join("test_docs.sqlite3");
+    let checkin_db_path = directory.path().join("test_checkin.sqlite3");
     let store = IdentityStore::new(&db_path).expect("store");
     let docs_store = DocsStore::new(&docs_db_path).expect("docs store");
+    let checkin_store =
+        CheckinStore::new(&checkin_db_path, Path::new("public")).expect("checkin store");
     let mailer = RecordingMailer::new();
     let state = AppState::new(
         Arc::new(store),
-        Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
-        Arc::new(docs_store),
         Arc::new(AuthRateLimiter::new(auth_limit, 60.0)),
         mailer.clone(),
+        Arc::new(checkin_store),
+        Arc::new(docs_store),
+        None,
         "avum.cc",
         Path::new("public").to_path_buf(),
     );
@@ -485,12 +491,16 @@ async fn unconfigured_mailer_returns_email_unavailable() {
     let store = IdentityStore::new(&db_path).expect("store");
     let docs_db_path = directory.path().join("test_docs2.sqlite3");
     let docs_store = DocsStore::new(&docs_db_path).expect("docs store");
+    let checkin_db_path = directory.path().join("test_checkin2.sqlite3");
+    let checkin_store =
+        CheckinStore::new(&checkin_db_path, Path::new("public")).expect("checkin store");
     let state = AppState::new(
         Arc::new(store),
-        Arc::new(FortuneStore::new(&db_path, Path::new("public")).expect("fortune store")),
-        Arc::new(docs_store),
         Arc::new(AuthRateLimiter::new(100, 60.0)),
-        Arc::new(tianting::mail::UnavailableMailer),
+        Arc::new(tianting::domains::mail::UnavailableMailer),
+        Arc::new(checkin_store),
+        Arc::new(docs_store),
+        None,
         "avum.cc",
         Path::new("public").to_path_buf(),
     );

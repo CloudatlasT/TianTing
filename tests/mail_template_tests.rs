@@ -1,6 +1,6 @@
 use chrono::{Datelike, TimeZone};
 use serde_json::json;
-use tianting::mail::{MailTemplate, DEFAULT_BODY_TEMPLATE, DEFAULT_SUBJECT};
+use tianting::domains::mail::{MailTemplate, DEFAULT_BODY_TEMPLATE, DEFAULT_SUBJECT};
 
 #[test]
 fn no_template_fields_falls_back_to_defaults() {
@@ -106,16 +106,16 @@ fn daytime_rule_matches_login_page_window() {
         Utc.with_ymd_and_hms(2026, 10, 1, hour, min, sec).unwrap()
     };
     // 北京时间 = UTC+8；07:30–18:00 为白天
-    assert!(!tianting::mail::is_daytime_for(at(23, 29, 59)), "北京 07:29:59");
-    assert!(tianting::mail::is_daytime_for(at(23, 30, 0)), "北京 07:30:00 起为白天");
-    assert!(tianting::mail::is_daytime_for(at(9, 59, 59)), "北京 17:59:59 仍为白天");
-    assert!(!tianting::mail::is_daytime_for(at(10, 0, 0)), "北京 18:00:00 起为夜晚");
+    assert!(!tianting::domains::mail::is_daytime_for(at(23, 29, 59)), "北京 07:29:59");
+    assert!(tianting::domains::mail::is_daytime_for(at(23, 30, 0)), "北京 07:30:00 起为白天");
+    assert!(tianting::domains::mail::is_daytime_for(at(9, 59, 59)), "北京 17:59:59 仍为白天");
+    assert!(!tianting::domains::mail::is_daytime_for(at(10, 0, 0)), "北京 18:00:00 起为夜晚");
 }
 
 
 #[test]
 fn display_name_resolution_prefers_username_then_email_then_default() {
-    use tianting::mail::resolve_display_name;
+    use tianting::domains::mail::resolve_display_name;
     assert_eq!(resolve_display_name(Some("苏迁安"), "12345678@qq.com"), "苏迁安");
     assert_eq!(resolve_display_name(Some("  空格名  "), "12345678@qq.com"), "空格名");
     assert_eq!(resolve_display_name(Some("   "), "coolname@qq.com"), "coolname");
@@ -128,7 +128,7 @@ fn display_name_resolution_prefers_username_then_email_then_default() {
 
 #[test]
 fn long_or_control_names_are_sanitized() {
-    use tianting::mail::resolve_display_name;
+    use tianting::domains::mail::resolve_display_name;
     let long = "a".repeat(50);
     assert_eq!(resolve_display_name(Some(&long), "x@qq.com").chars().count(), 32);
     assert_eq!(resolve_display_name(Some("两
@@ -159,7 +159,7 @@ fn footer_carries_current_year() {
 
 #[test]
 fn preheader_replaces_hidden_placeholder_without_display_none() {
-    use tianting::mail::DEFAULT_PREHEADER;
+    use tianting::domains::mail::DEFAULT_PREHEADER;
     let template = MailTemplate::default();
     for daytime in [true, false] {
         let html = template

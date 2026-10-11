@@ -1,6 +1,6 @@
 //! JSON 请求体校验：来源、媒体类型、长度上限、超时、形状。
 
-use crate::http::errors::ApiError;
+use crate::kernel::http::errors::ApiError;
 use axum::extract::Request;
 use http_body_util::BodyExt;
 use std::time::Duration;

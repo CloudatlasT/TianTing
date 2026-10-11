@@ -2,7 +2,7 @@
 //! 端口选择依据：tls-probe 实测本机代理环境下 465 隐式 TLS 握手会被干扰，
 //! 587 STARTTLS 稳定；587 也是 RFC 8314 规定的标准邮件提交端口。
 
-use crate::mail::{MailTemplate, MailDeliveryError, Mailer, SMTP_HOST, SMTP_PORT};
+use crate::domains::mail::{MailTemplate, MailDeliveryError, Mailer, SMTP_HOST, SMTP_PORT};
 use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::{AsyncSmtpTransport, AsyncTransport};
 
@@ -38,7 +38,7 @@ impl GmailMailer {
         let (subject, plain) = self.template.render(code, display_name);
         let html = self
             .template
-            .render_html(code, display_name, crate::mail::is_daytime_now());
+            .render_html(code, display_name, crate::domains::mail::is_daytime_now());
         let builder = lettre::Message::builder()
             .from(from)
             .to(to)

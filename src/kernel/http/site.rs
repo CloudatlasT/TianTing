@@ -1,6 +1,6 @@
 //! 站点边界：Host 校验、Origin/Cookie/客户端地址的解析规则。
 
-use crate::http::errors::ApiError;
+use crate::kernel::http::errors::ApiError;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, HeaderValue};
 use std::net::SocketAddr;
@@ -87,7 +87,12 @@ pub fn client_address(request: &Request, site: &Site) -> String {
 }
 
 pub fn cookie_value(request: &Request, name: &str) -> Option<String> {
-    let raw = request.headers().get(header::COOKIE)?.to_str().ok()?;
+    cookie_value_in(request.headers(), name)
+}
+
+/// 头直取版：提取器（只有 Parts，没有完整 Request）也用同一套解析。
+pub fn cookie_value_in(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     for pair in raw.split(';') {
         let pair = pair.trim();
         if let Some(value) = pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')) {

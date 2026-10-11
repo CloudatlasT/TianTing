@@ -1,7 +1,7 @@
 //! 输入校验与 newtype：校验通过的值封装为类型，
 //! 未校验的原始字符串在类型上无法进入存储层。
 
-use crate::domain::error::IdentityFailure;
+use crate::domains::identity::error::IdentityFailure;
 use regex::Regex;
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;

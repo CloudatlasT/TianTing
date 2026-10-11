@@ -2,7 +2,7 @@
 //! 发信凭证配置写入：
 //!   tianting-setup --sender you@gmail.com --app-password "xxxxxxxxxxxxxxxx" [--plain] [--verify]
 
-use tianting::mail::{config_path, SMTP_HOST, SMTP_PORT};
+use tianting::domains::mail::{config_path, SMTP_HOST, SMTP_PORT};
 
 #[tokio::main]
 async fn main() {
@@ -38,7 +38,7 @@ async fn main() {
     if plain || !cfg!(windows) {
         record["app_password"] = serde_json::Value::String(password.clone());
     } else {
-        match tianting::mail::dpapi::protect(password.as_bytes()) {
+        match tianting::domains::mail::dpapi::protect(password.as_bytes()) {
             Ok(protected) => {
                 record["app_password_protected"] = serde_json::Value::String(protected);
             }

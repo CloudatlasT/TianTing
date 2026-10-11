@@ -21,3 +21,6 @@ node_modules/
 # Windows 目录元数据
 desktop.ini
 .pixdiff/
+
+# 暂存旧项目（colab-pilot/colab-probe/tavern_debug/生图），重构后再处置
+/归档/
