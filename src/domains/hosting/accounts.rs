@@ -24,6 +24,9 @@ pub struct AccountMeta {
     /// 会话身份（录入时从 colab 页面取，同邮箱去重用）
     #[serde(default)]
     pub email: Option<String>,
+    /// 名称牌：面板显示用的人类名字（默认=邮箱前缀），与目录名解耦
+    #[serde(default)]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub jar_saved_at: Option<u64>,
     #[serde(default)]
@@ -38,6 +41,8 @@ pub struct AccountSummary {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// lamp 语义：none（无罐）/ ready（验活活）/ cooldown（验活死）/ unknown（没验过）
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]

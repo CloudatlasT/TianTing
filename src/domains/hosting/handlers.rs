@@ -84,6 +84,57 @@ pub fn jar_from_cookies(cookies: Vec<CdpCookie>) -> CookieJar {
     jar
 }
 
+/// 名称牌校验：去首尾空白、禁空、限长——它是短标签，不是档案名。
+pub fn sanitize_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let len = trimmed.chars().count();
+    (!trimmed.is_empty() && len <= 32).then(|| trimmed.to_string())
+}
+
+/// 改名（名称牌）：PATCH {"display_name": "..."}。只动显示名，目录名不变
+/// （API 路径、同邮箱合并、罐子落盘全不受牵连）。
+pub async fn rename_account(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    let state = match hosting(&state) {
+        Ok(hosting) => hosting,
+        Err(response) => return response,
+    };
+    if !state.accounts.has(&name) {
+        return ApiError::new("账号不存在", 404, "not_found").into_response();
+    }
+    let body = match crate::kernel::http::extract::raw_body(request, 4096).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    let requested = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    let Some(display_name) = requested.as_deref().and_then(sanitize_display_name) else {
+        return ApiError::new("名称要 1~32 个字", 400, "invalid_fields").into_response();
+    };
+    let mut meta = state
+        .accounts
+        .load_meta(&name)
+        .unwrap_or_else(|| AccountMeta {
+            name: name.clone(),
+            ..Default::default()
+        });
+    meta.display_name = Some(display_name.clone());
+    if let Err(detail) = state.accounts.save_meta(&meta) {
+        return ApiError::new(&detail, 500, "internal_error").into_response();
+    }
+    Json(serde_json::json!({ "ok": true, "display_name": display_name })).into_response()
+}
+
 /// 验活：网络失败≠会话死亡，只认 AuthDead。
 async fn jar_alive(state: &HostingState, jar: &CookieJar) -> Result<bool, String> {
     match state.runtime.user_info_alive(jar).await {
@@ -255,7 +306,8 @@ pub async fn upload_jar(
             let _ = refreshed;
         }
     }
-    if !state.accounts.has(&name) {
+    let was_new = !state.accounts.has(&name);
+    if was_new {
         if let Err(detail) = state.accounts.create(&name) {
             return ApiError::new(&detail, 500, "internal_error").into_response();
         }
@@ -266,6 +318,22 @@ pub async fn upload_jar(
     match jar_alive(state, &jar).await {
         Ok(alive) => {
             touch_meta(state, &name, alive, email.clone());
+            if was_new {
+                // 首次导入：默认名 = 邮箱前缀（没认出邮箱就退回槽位名）
+                let mut meta = state.accounts.load_meta(&name).unwrap_or_else(|| AccountMeta {
+                    name: name.clone(),
+                    ..Default::default()
+                });
+                if meta.display_name.is_none() {
+                    meta.display_name = Some(
+                        email
+                            .as_ref()
+                            .map(|e| e.split('@').next().unwrap_or(&name).to_string())
+                            .unwrap_or_else(|| name.clone()),
+                    );
+                    let _ = state.accounts.save_meta(&meta);
+                }
+            }
             let mut payload = serde_json::json!({ "ok": true, "alive": alive });
             if alive {
                 // 导入即登录（best-effort）：失败不拦录入，登录态本体下次拉起时再补
@@ -312,6 +380,7 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
         summaries.push(AccountSummary {
             name: meta.name,
             email: meta.email,
+            display_name: meta.display_name,
             state: state_lamp,
             debug_port: meta.debug_port,
             jar_saved_at: meta.jar_saved_at,

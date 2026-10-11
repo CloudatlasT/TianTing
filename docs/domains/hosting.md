@@ -69,10 +69,13 @@ CreateAssignment 请求 `[预分配名, …, null, reCAPTCHA令牌]`——令牌
 | `GET /api/hosting/accounts` | 台账：六条槽位的状态灯数据（state: none/ready/cooldown/unknown） |
 | `POST /api/hosting/accounts/{名}/refresh` | 续杯：守护进程活着收新鲜罐，否则退回快照验活 |
 | `POST /api/hosting/accounts/{名}/daemon` | 拉起常驻浏览器（幂等，返回端口） |
+| `PATCH /api/hosting/accounts/{名}` | 改名（名称牌）：`{"display_name": "…"}`，1~32 字，只动显示名不动目录名 |
 | `DELETE /api/hosting/accounts/{名}` | 整套删除：先优雅关浏览器再连根拔目录 |
 
 同邮箱合并语义：库里已有**活着**的同邮箱账号 → 指认既有账号（响应带 `existing`），
 面板把绿灯闪在那个条目上；已失效 → 新鲜 incoming 顶上刷新（`refreshed: true`）。
+首次导入自动设**默认名**（`display_name`）= 邮箱前缀，没认出邮箱退回槽位名——
+面板大窗左上的名称牌显示它，双击可改（PATCH），改完左列同步。
 
 ## 存储
 

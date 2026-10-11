@@ -99,6 +99,8 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/hosting/accounts/{name}",
-            delete(handlers::delete_account).fallback(method_not_allowed),
+            delete(handlers::delete_account)
+                .patch(handlers::rename_account)
+                .fallback(method_not_allowed),
         )
 }

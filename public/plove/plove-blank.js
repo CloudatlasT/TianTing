@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261013b（台账铺列 + 删除接线）');
+console.info('[plove] 资产版本 20261013c（名称牌 + 左列名字）');
 
 (() => {
   'use strict';
@@ -198,6 +198,7 @@ console.info('[plove] 资产版本 20261013b（台账铺列 + 删除接线）');
         win.dataset.account = String(i + 1);
         win.setAttribute('aria-label', `工作舞台 · 系统 ${i + 1}`);
       }
+      refreshLabel();
       console.info(`[plove] 选中系统 ${i + 1}`); // TODO: 接真实账号动作（colab-pilot API）
     };
 
@@ -244,7 +245,9 @@ console.info('[plove] 资产版本 20261013b（台账铺列 + 删除接线）');
         if (res.ok && out.ok) {
           delete el.dataset.name;
           el.dataset.state = 'none';
+          el.querySelector('.plove-rail-name').textContent = '';
           el.setAttribute('aria-label', `系统${CN[i]}`);
+          if (selectedIndex === i) refreshLabel();
           console.info(`[plove] ${name} 已整套删除（浏览器资料+罐+台账）`);
         } else {
           blinkLamp(i, 'red');
@@ -265,6 +268,82 @@ console.info('[plove] 资产版本 20261013b（台账铺列 + 删除接线）');
     // 同源接线：控制器已并入天庭 hosting 域（/api/hosting/*，管理员会话门槛）
     const API = '/api/hosting';
 
+    // ---- 名称牌（大窗左上，与日月切换同水平）：显示选中账号的名字，
+    // 双击编辑（无边框无底，只有字），回车/失焦提交、Esc 取消；
+    // 改名走 PATCH 只动 display_name，成功后左列条目名字同步 ----
+    const nameEl = document.getElementById('plove-window-name');
+    let editing = false;
+    let originalName = '';
+    const railNameEl = (i) => items[i]?.querySelector('.plove-rail-name');
+    const displayNameOf = (i) => (railNameEl(i)?.textContent || '').trim();
+    const refreshLabel = () => {
+      nameEl.textContent = selectedIndex >= 0 ? displayNameOf(selectedIndex) : '';
+    };
+    const endEditing = (restore) => {
+      editing = false;
+      nameEl.contentEditable = 'false';
+      nameEl.classList.remove('is-editing');
+      if (restore) nameEl.textContent = originalName;
+    };
+    const commitRename = async () => {
+      if (!editing) return;
+      const idx = selectedIndex;
+      endEditing(false);
+      const text = (nameEl.textContent || '').trim();
+      const name = idx >= 0 ? items[idx].dataset.name : '';
+      if (!text || text === originalName || !name) {
+        nameEl.textContent = originalName; // 空名/没变/没账号：还原
+        return;
+      }
+      try {
+        const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: text }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (res.ok && out.ok) {
+          railNameEl(idx).textContent = text;
+          items[idx].setAttribute('aria-label', `系统${CN[idx]} · ${text}`);
+          console.info(`[plove] ${name} 改名「${text}」，左列已同步`);
+        } else {
+          nameEl.textContent = originalName;
+          blinkLamp(idx, 'red');
+          console.info(`[plove] 改名失败：${out.error?.message ?? `HTTP ${res.status}`}`);
+        }
+      } catch (err) {
+        nameEl.textContent = originalName;
+        blinkLamp(idx, 'red');
+        console.info('[plove] hosting API 没通——改名没成', String(err).slice(0, 60));
+      }
+    };
+    nameEl.addEventListener('dblclick', () => {
+      if (editing || selectedIndex < 0 || !items[selectedIndex].dataset.name) return;
+      editing = true;
+      originalName = displayNameOf(selectedIndex);
+      nameEl.textContent = originalName;
+      nameEl.contentEditable = 'plaintext-only';
+      nameEl.classList.add('is-editing');
+      nameEl.focus();
+      const range = document.createRange();
+      range.selectNodeContents(nameEl);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    nameEl.addEventListener('blur', commitRename);
+    nameEl.addEventListener('keydown', (e) => {
+      if (!editing) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        nameEl.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        endEditing(true);
+        nameEl.blur();
+      }
+    });
+
     // 台账铺列：启动即拉一次台账，把账号铺回左列——刷新不失忆。
     // 绑定规则：账号名本来就是槽位名（槽位N），按名归位；对不上号的按序填空槽
     const CN = ['一', '二', '三', '四', '五', '六'];
@@ -273,7 +352,10 @@ console.info('[plove] 资产版本 20261013b（台账铺列 + 删除接线）');
       el.dataset.name = acc.name;
       // 后端 unknown（有罐没验过）面板按灰待；running 未来由内容层驱动
       el.dataset.state = acc.state === 'unknown' ? 'none' : acc.state;
-      el.setAttribute('aria-label', `系统${CN[idx]}${acc.email ? ` · ${acc.email}` : ''}`);
+      const shown = acc.display_name ?? acc.email ?? acc.name;
+      el.querySelector('.plove-rail-name').textContent = shown ?? '';
+      el.setAttribute('aria-label', `系统${CN[idx]}${shown ? ` · ${shown}` : ''}`);
+      if (idx === selectedIndex) refreshLabel();
     };
     const loadRoster = async () => {
       let roster = [];

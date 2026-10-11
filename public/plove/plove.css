@@ -98,6 +98,37 @@ html[data-theme="day"] {
   --identity-text-muted: var(--plove-text-muted);
 }
 
+/* 名称牌：大窗左上，与日月切换同水平、贴窗最左。无边框无底，只有字；
+   双击进编辑态（contenteditable），回车/失焦提交、Esc 取消（plove-blank.js） */
+.plove-window-name {
+  position: absolute;
+  top: 18px;               /* 与 .theme-toggle 同水平 */
+  left: 18px;
+  max-width: 46%;
+  z-index: 3;
+  color: var(--plove-text);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  opacity: 0.88;
+  outline: none;           /* 编辑态也不画框 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+  user-select: none;
+}
+
+.plove-window-name:empty::before {
+  content: "—";
+  opacity: 0.35;           /* 没选中时留一缕淡痕，牌位可被发现 */
+}
+
+.plove-window-name.is-editing {
+  cursor: text;
+  user-select: text;
+  opacity: 1;
+}
+
 /* 左列系统列表：贴顶六条矮宽横条。几何与窗口同呼吸——上沿对齐窗口上边、
    左贴页面边、右贴窗口左边，缝统一 --plove-frame（8px）；灯圆球右置。
    悬停弹簧（dock 式邻近放大+伸长入窗）在 plove-blank.js，宽度由 JS 驱动 */
@@ -131,7 +162,21 @@ html[data-theme="day"] {
   border-radius: var(--plove-radius);
   background: var(--plove-item-bg);
   cursor: pointer;
+  overflow: hidden; /* 名字随弹簧伸缩露出/藏起，窄态截断不撑破 */
   transition: background-color 0.18s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 条目名字：贴左、圆点贴右；悬停弹簧拉长时自然露全名，窄态截断 */
+.plove-rail-name {
+  flex: 1;
+  min-width: 0;
+  margin-right: 6px;
+  padding-left: 8px;
+  font-size: 11px;
+  color: var(--plove-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .plove-rail-item.is-dragging {

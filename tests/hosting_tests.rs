@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
-use tianting::domains::hosting::handlers::{build_jar, jar_from_cookies};
+use tianting::domains::hosting::handlers::{build_jar, jar_from_cookies, sanitize_display_name};
 use tianting::domains::hosting::protocol::CookieJar;
 use tianting::domains::hosting::daemon::CdpCookie;
 use tianting::domains::identity::IdentityStore;
@@ -102,6 +102,19 @@ fn build_jar_accepts_paste_object_and_filters_editor_arrays() {
     // 三主力不全：None（面板白灯语义）
     assert!(build_jar(&serde_json::json!({"SAPISID": "only"})).is_none());
     assert!(build_jar(&serde_json::json!("not an object")).is_none());
+}
+
+#[test]
+fn display_name_sanitizes_like_a_label() {
+    // 名称牌是短标签：去首尾空白、禁空、限 32 字
+    assert_eq!(
+        sanitize_display_name("  苏迁安的主机  ").as_deref(),
+        Some("苏迁安的主机")
+    );
+    assert_eq!(sanitize_display_name("   "), None);
+    assert_eq!(sanitize_display_name(""), None);
+    assert_eq!(sanitize_display_name(&"长".repeat(33)), None);
+    assert!(sanitize_display_name(&"长".repeat(32)).is_some());
 }
 
 #[test]
