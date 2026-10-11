@@ -570,11 +570,17 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
     let profile = state.accounts.browser_profile_dir(&name);
     match daemon::spawn_daemon(&browser, &profile, port, false).await {
         Ok(()) => {
-            // 拉起即登录：profile 若还空着（导入时灌种失败/老账号），把当前罐补灌进去
-            if let Some(jar) = state.accounts.load_jar(&name) {
-                if let Err(detail) = daemon::inject_cookies(port, &jar).await {
-                    tracing::warn!(account = %name, %detail, "拉起后补灌罐子失败");
+            // 拉起即登录：profile 还空着（没登录过）才把当前罐补灌进去——
+            // profile 里若已有登录痕迹，那是真登录的活卡，拿死罐覆盖等于杀号
+            let cookie_store = profile.join("Default").join("Network").join("Cookies");
+            if !cookie_store.exists() {
+                if let Some(jar) = state.accounts.load_jar(&name) {
+                    if let Err(detail) = daemon::inject_cookies(port, &jar).await {
+                        tracing::warn!(account = %name, %detail, "拉起后补灌罐子失败");
+                    }
                 }
+            } else {
+                tracing::info!(account = %name, "profile 已有登录痕迹，跳过补灌（保真登录）");
             }
             Json(serde_json::json!({ "ok": true, "port": port })).into_response()
         }
