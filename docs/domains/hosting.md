@@ -104,12 +104,13 @@ debugPort/email/时间戳/最近验活）；**浏览器持久资料（登录态�
    （hosting.json 的 `proxy`，兜底 `HTTPS_PROXY`）。假证书警告页永远别点「继续访问」。
 2. **`.google.com.sg` 寄生 cookie 副本**（同名不同值）：收割/解析只认 `.google.com`
    正主与 colab 本域，混入必 401。面板侧滤一道，`build_jar`/`jar_from_cookies` 再滤一道。
-3. **谷歌轮换很快**：罐子快照几十分钟就陈（浏览器开着轮换持续，**同账号主浏览器的
-   每次活动也在推进轮换**）。一切生死判断前先续杯（daemon 活着收新鲜的）。静默续杯
-   循环在 `scheduler.rs`：每 20 分钟只对**daemon 活着**的账号收割+验活——没跑的不
-   ping（ping 不出新罐，还白造自动化流量）。2026-10-11 实锤：无 daemon 的快照 50 分钟
-   全家死绝（SESSION_COOKIE_INVALID），而台账灯还亮着——"导入即注入"（`seed_browser`）
-   因此而生：粘贴的 cookie 是一次性种子，导入当下就灌进 profile 建立登录态本体。
+3. **谷歌会话是活卡，复件是死卡**：谷歌每次交互的响应里都下发新令牌（TS），旧令牌
+   约半小时到一小时出宽限窗即作废；长期主卡（SID/1PSID）才长命——这就是用户浏览器
+   关机几天仍登着的原因。静态复件（贴下来的罐/灌进 profile 的种子）是死卡：没人替它
+   收新票，宽限一过必 401（SESSION_COOKIE_INVALID），与"登录"本身无关。解法 =
+   **续杯 2.0**：协议请求接住响应 Set-Cookie 回写罐子（`merge_set_cookies` + `jar_alive`
+   回写持久化），调度器每 20 分钟对每个有罐账号续命——罐子自参与轮换，主浏览器随便
+   用。收割（daemon 活着时拿浏览器热罐）降级为可选加速项。
 4. **CDP 连接用完必须关**：Node 时代 connectOverCDP 不关则进程挂着；Rust 侧
    `cdp_call` 每次连-收-断，天然无此坑，但新增长连接时要记得。
 5. **真实输入 ≠ 合成事件**：合成 dispatchEvent 绕过命中测试，测不出 pointercancel、
