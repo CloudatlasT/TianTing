@@ -8,7 +8,6 @@ pub mod accounts;
 pub mod daemon;
 pub mod handlers;
 pub mod protocol;
-pub mod scheduler;
 
 use std::path::PathBuf;
 

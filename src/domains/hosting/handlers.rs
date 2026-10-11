@@ -469,10 +469,6 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
         Err(response) => return response,
     };
     let mut summaries = Vec::new();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     for meta in state.accounts.list() {
         let daemon_alive = match meta.debug_port {
             Some(port) => daemon::debug_alive(port).await,
@@ -487,11 +483,6 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
                 None => "unknown",
             }
         };
-        // 自产自销：活罐 + 最近两个续杯周期内被续过命
-        let renewing = meta.last_alive == Some(true)
-            && meta
-                .last_validated_at
-                .is_some_and(|t| now.saturating_sub(t) < 45 * 60);
         summaries.push(AccountSummary {
             name: meta.name,
             email: meta.email,
@@ -500,7 +491,6 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
             debug_port: meta.debug_port,
             jar_saved_at: meta.jar_saved_at,
             daemon_alive,
-            renewing,
         });
     }
     Json(serde_json::json!({ "accounts": summaries })).into_response()

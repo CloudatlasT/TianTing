@@ -166,9 +166,7 @@ html[data-theme="day"] {
   transition: background-color 0.18s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 条目名字：贴左、圆点贴右；悬停弹簧拉长时自然露全名，窄态截断。
-   is-live = 守护浏览器在跑（登录态有人养、能自产自销续 cookie）→ 名字转绿；
-   快照态（一次性、没人养）保持白。只染条目名字，名称牌不跟 */
+/* 条目名字：贴左、圆点贴右；悬停弹簧拉长时自然露全名，窄态截断 */
 .plove-rail-name {
   flex: 1;
   min-width: 0;
@@ -181,9 +179,6 @@ html[data-theme="day"] {
   text-overflow: ellipsis;
 }
 
-.plove-rail-name.is-live {
-  color: var(--plove-lamp-green);
-}
 
 .plove-rail-item.is-dragging {
   /* 拖拽跟手：transform 不设过渡（松手弹回走上面的 0.3s） */

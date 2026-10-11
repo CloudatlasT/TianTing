@@ -50,8 +50,6 @@ pub struct AccountSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jar_saved_at: Option<u64>,
     pub daemon_alive: bool,
-    /// 自产自销（续杯 2.0）：罐子活着且 45 分钟内被续过命（调度器正常在养）
-    pub renewing: bool,
 }
 
 fn epoch_now() -> u64 {
