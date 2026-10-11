@@ -354,7 +354,7 @@ console.info('[plove] 资产版本 20261013e（光圈恢复 + 终态「成功」
       el.dataset.state = acc.state === 'unknown' ? 'none' : acc.state;
       const shown = acc.display_name ?? acc.email ?? acc.name;
       el.querySelector('.plove-rail-name').textContent = shown ?? '';
-      setNameLive(idx, acc.daemon_alive);
+      setNameLive(idx, acc.renewing);
       el.setAttribute('aria-label', `系统${CN[idx]}${shown ? ` · ${shown}` : ''}`);
       if (idx === selectedIndex) refreshLabel();
     };
@@ -455,7 +455,7 @@ console.info('[plove] 资产版本 20261013e（光圈恢复 + 终态「成功」
       const span = railNameEl(idx);
       if (span) span.textContent = text;
     };
-    // 名字绿白：守护浏览器在跑（登录态有人养）= 绿；快照态 = 白
+    // 名字绿白：罐子"自产自销"（调度器在养、45 分钟内续过命）= 绿；没人养的快照 = 白
     const setNameLive = (idx, live) => {
       railNameEl(idx)?.classList.toggle('is-live', !!live);
     };
@@ -512,14 +512,14 @@ console.info('[plove] 资产版本 20261013e（光圈恢复 + 终态「成功」
             // 当前条目不响应；库里没绑槽位时才由当前条目收养
             const bound = items.findIndex((el) => el.dataset.name === out.existing);
             if (bound >= 0) {
-              setNameLive(bound, out.daemon_alive);
+              setNameLive(bound, out.renewing);
               blinkLamp(bound, 'green');
               console.info(`[plove] 栏目 ${idx + 1}：粘贴的是「${out.existing}」的会话——对应栏目 ${bound + 1} 亮绿灯，本条目不变`);
             } else {
               items[idx].dataset.name = out.existing;
               items[idx].dataset.state = 'ready';
               itemStatus(idx, shown);
-              setNameLive(idx, out.daemon_alive);
+              setNameLive(idx, out.renewing);
               blinkLamp(idx, 'green');
               console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${out.existing}，收养至本条目），状态=就绪`);
             }
@@ -527,7 +527,7 @@ console.info('[plove] 资产版本 20261013e（光圈恢复 + 终态「成功」
             items[idx].dataset.name = name;
             items[idx].dataset.state = 'ready';
             itemStatus(idx, shown);
-            setNameLive(idx, out.daemon_alive);
+            setNameLive(idx, out.renewing);
             blinkLamp(idx, 'green');
             console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${name}${shown ? `，名「${shown}」` : ''}），状态=就绪`);
           }

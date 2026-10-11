@@ -135,13 +135,23 @@ pub async fn rename_account(
     Json(serde_json::json!({ "ok": true, "display_name": display_name })).into_response()
 }
 
-/// 验活：网络失败≠会话死亡，只认 AuthDead。
-async fn jar_alive(state: &HostingState, jar: &CookieJar) -> Result<bool, String> {
-    match state.runtime.user_info_alive(jar).await {
-        RpcVerdict::Ok(_) => Ok(true),
-        RpcVerdict::AuthDead => Ok(false),
-        RpcVerdict::Failed(detail) => Err(detail),
+/// 验活 + 续命（续杯 2.0）：请求本身就会收到谷歌下发的新票，接住回写罐子——
+/// 罐子从此自己参与轮换，死卡变活卡。网络失败≠会话死亡，只认 AuthDead。
+pub(crate) async fn jar_alive(
+    state: &HostingState,
+    name: &str,
+    jar: &CookieJar,
+) -> Result<(bool, CookieJar), String> {
+    let (verdict, updated) = state.runtime.user_info_alive(jar).await;
+    if updated != *jar {
+        let _ = state.accounts.save_jar(name, &updated);
     }
+    let alive = match verdict {
+        RpcVerdict::Ok(_) => true,
+        RpcVerdict::AuthDead => false,
+        RpcVerdict::Failed(detail) => return Err(detail),
+    };
+    Ok((alive, updated))
 }
 
 /// 续杯（静默保鲜）：该账号的常驻浏览器若活着，收新鲜罐入库并验活；
@@ -179,7 +189,7 @@ pub(crate) async fn refresh_and_validate(
             .load_jar(name)
             .ok_or_else(|| ApiError::new("该账号还没有罐子", 404, "not_found"))?
     };
-    let alive = jar_alive(state, &jar)
+    let (alive, jar) = jar_alive(state, name, &jar)
         .await
         .map_err(|detail| ApiError::new(&detail, 502, "upstream_error"))?;
     let email = state.runtime.fetch_email(&jar).await;
@@ -335,10 +345,9 @@ async fn run_import(
                 Err(_) => (false, false),
             };
             if dupe_alive {
-                let daemon_alive = daemon::debug_alive(state.accounts.port_for(&dupe.name)).await;
                 emit(&tx, "done", serde_json::json!({
                     "ok": true, "alive": true, "duplicate": true,
-                    "existing": dupe.name, "email": email, "daemon_alive": daemon_alive,
+                    "existing": dupe.name, "email": email, "renewing": true,
                 }));
                 return;
             }
@@ -371,14 +380,15 @@ async fn run_import(
         emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": detail }));
         return;
     }
-    match jar_alive(&state, &jar).await {
-        Ok(alive) => {
+    match jar_alive(&state, &name, &jar).await {
+        Ok((alive, fresh_jar)) => {
             touch_meta(&state, &name, alive, email.clone());
             let mut payload = serde_json::json!({ "ok": true, "alive": alive });
             if alive {
                 // 导入即登录（best-effort）：失败不拦录入，登录态本体下次拉起时再补。
-                // 顺路带回谷歌账号页上用户自己起的名字，给默认名用
-                match seed_browser(&state, &name, &jar, &tx).await {
+                // 顺路带回谷歌账号页上用户自己起的名字，给默认名用。
+                // 灌的是 jar_alive 回写新票后的罐（最新鲜）
+                match seed_browser(&state, &name, &fresh_jar, &tx).await {
                     Ok(profile_name) => {
                         payload["seeded"] = serde_json::json!(true);
                         if was_new {
@@ -407,10 +417,9 @@ async fn run_import(
             if let Some(email) = email {
                 payload["email"] = serde_json::json!(email);
             }
-            // 名字绿白的判据：守护浏览器在跑 = 登录态"有人养"（自产自销）；
-            // 快照态（灌完即关）= 白名
-            payload["daemon_alive"] =
-                serde_json::json!(daemon::debug_alive(state.accounts.port_for(&name)).await);
+            // 名字绿白的判据（用户钦定的"自产自销"）：罐子刚验活+续命成功 =
+            // 天庭在养它（调度器每 20 分钟回写新票），绿；死罐/没养上，白
+            payload["renewing"] = serde_json::json!(alive);
             emit(&tx, "done", payload);
         }
         // 网络问题不当生死判据：如实上抛，面板白灯由响应失败路径走
@@ -460,6 +469,10 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
         Err(response) => return response,
     };
     let mut summaries = Vec::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     for meta in state.accounts.list() {
         let daemon_alive = match meta.debug_port {
             Some(port) => daemon::debug_alive(port).await,
@@ -474,6 +487,11 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
                 None => "unknown",
             }
         };
+        // 自产自销：活罐 + 最近两个续杯周期内被续过命
+        let renewing = meta.last_alive == Some(true)
+            && meta
+                .last_validated_at
+                .is_some_and(|t| now.saturating_sub(t) < 45 * 60);
         summaries.push(AccountSummary {
             name: meta.name,
             email: meta.email,
@@ -482,6 +500,7 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
             debug_port: meta.debug_port,
             jar_saved_at: meta.jar_saved_at,
             daemon_alive,
+            renewing,
         });
     }
     Json(serde_json::json!({ "accounts": summaries })).into_response()

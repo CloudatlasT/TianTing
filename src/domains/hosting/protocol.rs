@@ -87,6 +87,31 @@ pub enum RpcVerdict {
     Failed(String),
 }
 
+/// 续杯 2.0 的核心：谷歌每次响应都顺手下发新令牌（活卡的"换卡"动作）。
+/// 把 Set-Cookie 接住并进罐子，罐子就自己参与轮换——死卡变活卡，主浏览器
+/// 再怎么用这个账号，我们的复件也跟得上。
+pub fn merge_set_cookies(jar: &mut CookieJar, response: &reqwest::Response) {
+    for cookie in response.headers().get_all(reqwest::header::SET_COOKIE) {
+        let Ok(raw) = cookie.to_str() else { continue };
+        let Some((name, rest)) = raw.split_once('=') else { continue };
+        let name = name.trim();
+        let value = rest.split(';').next().unwrap_or("").trim().to_string();
+        match (name, value.is_empty()) {
+            ("SAPISID", false) => jar.SAPISID = value,
+            ("__Secure-1PSID", false) => jar.__Secure_1PSID = value,
+            ("__Secure-3PSID", false) => jar.__Secure_3PSID = value,
+            (_, true) => jar.extra.retain(|(k, _)| k != name), // 空值 = 谷歌在销卡
+            _ => {
+                if let Some(slot) = jar.extra.iter_mut().find(|(k, _)| k == name) {
+                    slot.1 = value;
+                } else {
+                    jar.extra.push((name.to_string(), value));
+                }
+            }
+        }
+    }
+}
+
 /// RPC 客户端：罐 + 代理出口。线程安全，全部走 spawn_blocking 之外的异步栈。
 #[derive(Clone)]
 pub struct RuntimeService {
@@ -159,9 +184,11 @@ impl RuntimeService {
         self.rpc(jar, "DeleteAssignment", json!([name])).await
     }
 
-    /// 生死校验：敲 UserInfoService/GetUserInfo（捕获中见过该端点）。
+    /// 生死校验 + 续命：敲 UserInfoService/GetUserInfo（捕获中见过该端点）。
     /// 200 = 会话活着；401/403 = 确证死亡；其它 = 网络层问题，不当生死判据。
-    pub async fn user_info_alive(&self, jar: &CookieJar) -> RpcVerdict {
+    /// 返回验活后**接住新票的罐子**（调用方回写持久化，罐子即自续命）。
+    pub async fn user_info_alive(&self, jar: &CookieJar) -> (RpcVerdict, CookieJar) {
+        let mut updated = jar.clone();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -181,15 +208,17 @@ impl RuntimeService {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(error) => return RpcVerdict::Failed(format!("{error}")),
+            Err(error) => return (RpcVerdict::Failed(format!("{error}")), updated),
         };
+        merge_set_cookies(&mut updated, &response);
         let status = response.status().as_u16();
         let text = response.text().await.unwrap_or_default();
-        match status {
+        let verdict = match status {
             200 => RpcVerdict::Ok(serde_json::from_str(&text).unwrap_or(json!(null))),
             401 | 403 => RpcVerdict::AuthDead,
             _ => RpcVerdict::Failed(format!("GetUserInfo HTTP {status}: {}", &text[..text.len().min(200)])),
-        }
+        };
+        (verdict, updated)
     }
 
     /// 会话身份：抓 colab 首页 HTML 挑裸邮箱。识别不了返回 None。
