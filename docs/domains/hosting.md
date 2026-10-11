@@ -59,7 +59,10 @@ CreateAssignment 请求 `[预分配名, …, null, reCAPTCHA令牌]`——令牌
   的每次刷新——种子灌进 profile 后想长活，得靠该 profile 自己的浏览器参与轮换
   （即 daemon 常驻），或主浏览器停用该账号。
 
-邮箱不在 GetUserInfo 响应里——从 colab 首页 HTML 正则取**最短**的裸地址。
+邮箱不在 GetUserInfo 响应里——从 colab 首页 HTML 挑裸邮箱：取最短候选，且其余
+候选都必须包含它（同地址前缀变体的特征）。**多账号浏览器会把账号切换器里别人家
+的邮箱也嵌进页面**（2026-10-11 实锤：suqiann/sumuxue 等长平局认错人），此时返回
+None——显示名走名称牌，不依赖它。
 
 ## 端点（全部 Admin 门槛；罐子是他人 Google 会话本体，绝不裸奔）
 

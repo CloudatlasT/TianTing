@@ -192,8 +192,7 @@ impl RuntimeService {
         }
     }
 
-    /// 会话身份：抓 colab 首页 HTML，取最短的裸邮箱（活会话才有，
-    /// 页面配置里各类 key-name 前缀变体都比裸地址长）。识别不了返回 None。
+    /// 会话身份：抓 colab 首页 HTML 挑裸邮箱。识别不了返回 None。
     pub async fn fetch_email(&self, jar: &CookieJar) -> Option<String> {
         let response = self
             .client
@@ -210,10 +209,23 @@ impl RuntimeService {
             return None;
         }
         let text = response.text().await.ok()?;
-        let re = regex::Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}").ok()?;
-        let mut emails: Vec<&str> = re.find_iter(&text).map(|m| m.as_str()).collect();
-        emails.sort_by_key(|email| email.len());
-        emails.first().map(|email| email.to_lowercase())
+        pick_email(&text)
+    }
+}
+
+/// 从 HTML 里挑会话自己的裸邮箱：取最短候选，且其余候选都必须包含它——
+/// 同地址的前缀变体满足这条；多账号浏览器的首页会把账号切换器里**别人家**
+/// 的邮箱也嵌进来（2026-10-11 实锤：suqiann/sumuxue 等长平局认错人），此时
+/// 宁缺毋滥返回 None（显示名走名称牌，不依赖它）。
+fn pick_email(html: &str) -> Option<String> {
+    let re = regex::Regex::new(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}").ok()?;
+    let candidates: std::collections::BTreeSet<&str> =
+        re.find_iter(html).map(|m| m.as_str()).collect();
+    let shortest = candidates.iter().min_by_key(|email| email.len())?;
+    if candidates.iter().all(|email| email.contains(*shortest)) {
+        Some(shortest.to_lowercase())
+    } else {
+        None
     }
 }
 
@@ -277,6 +289,19 @@ mod tests {
         let mut sha = Sha1::new();
         sha.update(b"1700000000 aSAPISID https://colab.research.google.com");
         assert!(header.contains(&format!("SAPISIDHASH 1700000000_{}", hex(&sha.finalize()))));
+    }
+
+    #[test]
+    fn pick_email_prefers_unambiguous_bare_address() {
+        // 同地址的前缀变体：最短的裸地址被其余候选包含 → 可信
+        let html = r#""p-user@gmail.com" "user@gmail.com" "k-user@gmail.com""#;
+        assert_eq!(pick_email(html).as_deref(), Some("user@gmail.com"));
+        // 多账号浏览器的账号切换器：两个真不同的邮箱（2026-10-11 实锤，
+        // suqiann/sumuxue 等长平局认错人）→ 宁缺毋滥
+        let html = r#""mr.suqiann@gmail.com" "mr.sumuxue@gmail.com""#;
+        assert_eq!(pick_email(html), None);
+        // 一个邮箱都没有
+        assert_eq!(pick_email("<html>没有邮箱</html>"), None);
     }
 
     #[test]
