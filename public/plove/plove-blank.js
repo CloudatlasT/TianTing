@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261013c（名称牌 + 左列名字）');
+console.info('[plove] 资产版本 20261013d（导入流水日志 + 谷歌资料默认名）');
 
 (() => {
   'use strict';
@@ -354,6 +354,7 @@ console.info('[plove] 资产版本 20261013c（名称牌 + 左列名字）');
       el.dataset.state = acc.state === 'unknown' ? 'none' : acc.state;
       const shown = acc.display_name ?? acc.email ?? acc.name;
       el.querySelector('.plove-rail-name').textContent = shown ?? '';
+      setNameLive(idx, acc.daemon_alive);
       el.setAttribute('aria-label', `系统${CN[idx]}${shown ? ` · ${shown}` : ''}`);
       if (idx === selectedIndex) refreshLabel();
     };
@@ -440,6 +441,24 @@ console.info('[plove] 资产版本 20261013c（名称牌 + 左列名字）');
       }
     };
 
+    // 导入事件的条目展示文案（NDJSON step → 人话）
+    const STEP_TEXT = {
+      validating: '验活中…',
+      merged: '同邮箱：已有账号在管',
+      saving: '落盘中…',
+      'spawning-browser': '调起浏览器…',
+      injecting: '灌种中…',
+      'harvesting-identity': '认名中…',
+      'closing-browser': '收工，关浏览器',
+    };
+    const itemStatus = (idx, text) => {
+      const span = railNameEl(idx);
+      if (span) span.textContent = text;
+    };
+    // 名字绿白：守护浏览器在跑（登录态有人养）= 绿；快照态 = 白
+    const setNameLive = (idx, live) => {
+      railNameEl(idx)?.classList.toggle('is-live', !!live);
+    };
     const handleCookieText = async (idx, text) => {
       const jar = parseCookieJson(text);
       if (!jar) {
@@ -447,7 +466,8 @@ console.info('[plove] 资产版本 20261013c（名称牌 + 左列名字）');
         console.info(`[plove] 栏目 ${idx + 1}：剪贴板里不是 cookie`);
         return;
       }
-      items[idx].classList.add('lamp-busy'); // 往返中：琥珀常亮（验活+比对要几秒）
+      const prevName = displayNameOf(idx);
+      items[idx].classList.add('lamp-busy'); // 往返中：琥珀常亮，名字栏当流水日志
       try {
         const name = items[idx].dataset.name || `槽位${idx + 1}`;
         const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}/jar`, {
@@ -455,27 +475,61 @@ console.info('[plove] 资产版本 20261013c（名称牌 + 左列名字）');
           headers: { 'Content-Type': 'text/plain' },
           body: JSON.stringify(jar),
         });
-        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`); // 401/503 等门槛层错误
+        // NDJSON 事件流：逐行吃，事无巨细写上条目（用户钦定）
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let out = null;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (!line) continue;
+            let evt;
+            try { evt = JSON.parse(line); } catch { continue; }
+            if (evt.step === 'done') {
+              out = evt;
+            } else if (evt.step === 'error') {
+              itemStatus(idx, `出错：${evt.message ?? ''}`);
+              console.info(`[plove] 栏目 ${idx + 1}：${evt.message ?? '出错'}`);
+            } else if (STEP_TEXT[evt.step]) {
+              itemStatus(idx, STEP_TEXT[evt.step]);
+              console.info(`[plove] 栏目 ${idx + 1}：${STEP_TEXT[evt.step]}`);
+            }
+          }
+        }
         items[idx].classList.remove('lamp-busy');
-        if (res.ok && out.alive) {
+        if (!out) { blinkLamp(idx, 'white'); return; }
+        if (out.ok && out.alive) {
+          const shown = out.display_name ?? (prevName || out.email || name);
           if (out.duplicate && out.existing) {
             // 同邮箱已在库里存活（用户钦定）：绿灯闪在已托管它的那个条目上，
             // 当前条目不响应；库里没绑槽位时才由当前条目收养
             const bound = items.findIndex((el) => el.dataset.name === out.existing);
             if (bound >= 0) {
+              setNameLive(bound, out.daemon_alive);
               blinkLamp(bound, 'green');
               console.info(`[plove] 栏目 ${idx + 1}：粘贴的是「${out.existing}」的会话——对应栏目 ${bound + 1} 亮绿灯，本条目不变`);
             } else {
               items[idx].dataset.name = out.existing;
               items[idx].dataset.state = 'ready';
+              itemStatus(idx, shown);
+              setNameLive(idx, out.daemon_alive);
               blinkLamp(idx, 'green');
               console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${out.existing}，收养至本条目），状态=就绪`);
             }
           } else {
             items[idx].dataset.name = name;
             items[idx].dataset.state = 'ready';
+            itemStatus(idx, shown);
+            setNameLive(idx, out.daemon_alive);
             blinkLamp(idx, 'green');
-            console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${name}），状态=就绪`);
+            console.info(`[plove] 栏目 ${idx + 1}：录入成功（账号 ${name}${shown ? `，名「${shown}」` : ''}），状态=就绪`);
           }
         } else {
           blinkLamp(idx, 'white'); // 不活/过期：白×2

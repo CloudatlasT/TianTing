@@ -68,7 +68,7 @@ None——显示名走名称牌，不依赖它。
 
 | 端点 | 语义 |
 |---|---|
-| `POST /api/hosting/accounts/{名}/jar` | 录入：粘贴的罐 → 验活 → 建档/刷新。同邮箱合并（见下） |
+| `POST /api/hosting/accounts/{名}/jar` | 录入：粘贴的罐 → 验活 → 建档/刷新。响应是 **NDJSON 事件流**（每行一个 JSON：validating/saving/spawning-browser/injecting/harvesting-identity/...，终局 `done` 带完整契约含 `daemon_alive`），面板条目逐行吃进当实时日志。同邮箱合并（见下） |
 | `GET /api/hosting/accounts` | 台账：六条槽位的状态灯数据（state: none/ready/cooldown/unknown） |
 | `POST /api/hosting/accounts/{名}/refresh` | 续杯：守护进程活着收新鲜罐，否则退回快照验活 |
 | `POST /api/hosting/accounts/{名}/daemon` | 拉起常驻浏览器（幂等，返回端口） |
@@ -77,8 +77,12 @@ None——显示名走名称牌，不依赖它。
 
 同邮箱合并语义：库里已有**活着**的同邮箱账号 → 指认既有账号（响应带 `existing`），
 面板把绿灯闪在那个条目上；已失效 → 新鲜 incoming 顶上刷新（`refreshed: true`）。
-首次导入自动设**默认名**（`display_name`）= 邮箱前缀，没认出邮箱退回槽位名——
-面板大窗左上的名称牌显示它，双击可改（PATCH），改完左列同步。
+首次导入自动设**默认名**（`display_name`）= **谷歌账号上用户自己起的名字（去姓）**
+——灌种时趁 headless 浏览器还开着，顺路读 `accounts.google.com/SignOutOptions`
+的账号列表（真实浏览器才给真页，纯协议请求被反爬壳打发），「沐雪 苏」/「苏沐雪」
+都去姓成「沐雪」；读不到退回槽位名。面板大窗左上的名称牌显示它，双击可改
+（PATCH），改完左列同步。条目名字的绿/白 = `daemon_alive`（守护浏览器在跑 =
+登录态有人养；快照态白）。
 
 ## 存储
 

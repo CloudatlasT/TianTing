@@ -9,7 +9,8 @@ use std::sync::Arc;
 use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
-use tianting::domains::hosting::handlers::{build_jar, jar_from_cookies, sanitize_display_name};
+use tianting::domains::hosting::daemon::parse_account_pairs;
+use tianting::domains::hosting::handlers::{build_jar, given_name, jar_from_cookies, sanitize_display_name};
 use tianting::domains::hosting::protocol::CookieJar;
 use tianting::domains::hosting::daemon::CdpCookie;
 use tianting::domains::identity::IdentityStore;
@@ -102,6 +103,29 @@ fn build_jar_accepts_paste_object_and_filters_editor_arrays() {
     // 三主力不全：None（面板白灯语义）
     assert!(build_jar(&serde_json::json!({"SAPISID": "only"})).is_none());
     assert!(build_jar(&serde_json::json!("not an object")).is_none());
+}
+
+#[test]
+fn given_name_strips_surname_from_profile_name() {
+    // 谷歌资料名的两种排法：名+姓（zh-CN 弹窗「沐雪 苏」）与姓+名（苏沐雪）
+    assert_eq!(given_name("沐雪 苏"), "沐雪");
+    assert_eq!(given_name("苏沐雪"), "沐雪");
+    // 拿不准就原样返回——去错了比不去糟
+    assert_eq!(given_name("Muxue"), "Muxue");
+    assert_eq!(given_name("苏"), "苏");
+}
+
+#[test]
+fn account_pairs_pair_names_with_emails() {
+    let text = "Google 账号\n沐雪\nmr.sumuxue@gmail.com\n苏迁安\nmr.suqiann@gmail.com\n管理";
+    let pairs = parse_account_pairs(text);
+    assert_eq!(
+        pairs,
+        vec![
+            ("沐雪".to_string(), "mr.sumuxue@gmail.com".to_string()),
+            ("苏迁安".to_string(), "mr.suqiann@gmail.com".to_string()),
+        ]
+    );
 }
 
 #[test]

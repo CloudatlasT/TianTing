@@ -96,7 +96,13 @@ pub async fn spawn_daemon(
 }
 
 /// CDP 单发一收：连 browser 端 ws、发一条方法、收同 id 的首个结果。
-async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, String> {
+/// `session` 传 Some 时消息带上 sessionId（flatten 会话，页面级调用用）。
+async fn cdp_session_call(
+    port: u16,
+    session: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
@@ -117,7 +123,10 @@ async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, Strin
     let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
         .map_err(|e| format!("CDP 连接失败: {e}"))?;
-    let request = json!({ "id": 1, "method": method, "params": params });
+    let mut request = json!({ "id": 1, "method": method, "params": params });
+    if let Some(session) = session {
+        request["sessionId"] = json!(session);
+    }
     stream
         .send(Message::text(request.to_string()))
         .await
@@ -148,6 +157,48 @@ async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, Strin
         }
     }
     Err("CDP 响应超时".to_string())
+}
+
+async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, String> {
+    cdp_session_call(port, None, method, params).await
+}
+
+/// 读一页的 innerText：开新标签页 → 等渲染 → 收文本 → 关页。
+/// 用于谷歌账号页这类"真实浏览器才肯给真页"的身份来源（纯协议请求会被
+/// 反爬壳打发去登录页）。
+pub async fn page_inner_text(port: u16, url: &str) -> Result<String, String> {
+    let created = cdp_call(port, "Target.createTarget", json!({ "url": url })).await?;
+    let target_id = created["targetId"]
+        .as_str()
+        .ok_or_else(|| "createTarget 缺 targetId".to_string())?
+        .to_string();
+    let read = async {
+        tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+        let attached = cdp_call(
+            port,
+            "Target.attachToTarget",
+            json!({ "targetId": target_id, "flatten": true }),
+        )
+        .await?;
+        let session = attached["sessionId"]
+            .as_str()
+            .ok_or_else(|| "attachToTarget 缺 sessionId".to_string())?;
+        let value = cdp_session_call(
+            port,
+            Some(session),
+            "Runtime.evaluate",
+            json!({ "expression": "document.body ? document.body.innerText : ''",
+                    "returnByValue": true }),
+        )
+        .await?;
+        Ok(value["result"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string())
+    }
+    .await;
+    let _ = cdp_call(port, "Target.closeTarget", json!({ "targetId": target_id })).await;
+    read
 }
 
 /// 从常驻浏览器收割全部 cookie（含 httpOnly 的 SID/HSID/SSID）。
@@ -218,4 +269,24 @@ pub struct CdpCookie {
 /// 谷歌会塞 .google.com.sg 之类的寄生副本（同名不同值），混进罐里必 401。
 pub fn good_domain(domain: &str) -> bool {
     domain == ".google.com" || domain == "google.com" || domain.ends_with("colab.research.google.com")
+}
+
+/// 从谷歌账号页的 innerText 里提取（显示名, 邮箱）对：页面上每个邮箱行，
+/// 它上面第一条非空行就是显示名。纯文本启发式，对谷歌改版有韧性。
+pub fn parse_account_pairs(text: &str) -> Vec<(String, String)> {
+    let email_re = regex::Regex::new(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}$").ok();
+    let Some(email_re) = email_re else { return Vec::new() };
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut pairs = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if email_re.is_match(line) {
+            let name = if index > 0 && !email_re.is_match(lines[index - 1]) {
+                lines[index - 1].to_string()
+            } else {
+                String::new()
+            };
+            pairs.push((name, (*line).to_string()));
+        }
+    }
+    pairs
 }

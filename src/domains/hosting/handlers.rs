@@ -215,11 +215,54 @@ fn hosting<'s>(state: &'s AppState) -> Result<&'s HostingState, Response> {
         .ok_or_else(|| service_unavailable("账号托管未初始化（hosting.json/目录缺失？）").into_response())
 }
 
+/// 导入事件流的一行（NDJSON）。前端条目逐行吃进当"正在干什么"的日志。
+fn emit(tx: &tokio::sync::mpsc::UnboundedSender<String>, step: &str, extra: serde_json::Value) {
+    let mut value = serde_json::json!({ "step": step });
+    if let (Some(object), Some(rest)) = (value.as_object_mut(), extra.as_object()) {
+        for (key, val) in rest {
+            object.insert(key.clone(), val.clone());
+        }
+    }
+    let _ = tx.send(value.to_string());
+}
+
+/// 常见中文姓单字（默认名去姓用；两段名去尾/首单字姓，三字名去首字姓）
+const SURNAME_CHARS: &str = "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤温";
+
+/// 从谷歌资料名里取名（去姓）：「沐雪 苏」去尾字单姓、「苏沐雪」去首字单姓。
+/// 拿不准就原样返回——它本来就是用户自己起的名字，去错了比不去糟。
+pub fn given_name(profile_name: &str) -> String {
+    let tokens: Vec<&str> = profile_name.split_whitespace().collect();
+    if tokens.len() == 2 {
+        let (first, second) = (tokens[0], tokens[1]);
+        let last_char = |s: &str| s.chars().next();
+        if second.chars().count() == 1 && last_char(second).is_some_and(|c| SURNAME_CHARS.contains(c))
+        {
+            return first.to_string();
+        }
+        if first.chars().count() == 1 && last_char(first).is_some_and(|c| SURNAME_CHARS.contains(c))
+        {
+            return second.to_string();
+        }
+        return profile_name.to_string();
+    }
+    let chars: Vec<char> = profile_name.chars().collect();
+    if chars.len() == 3 && SURNAME_CHARS.contains(chars[0]) {
+        return chars[1..].iter().collect();
+    }
+    profile_name.to_string()
+}
+
 /// 罐子灌入常驻浏览器再收工（"导入即登录"，用户钦定的形态）：粘贴的 cookie
 /// 视为一次性种子——开一下**headless** 浏览器把罐灌进 profile，登录态本体
-/// 就此"备着"，零可见窗口、不占内存。浏览器已在跑就复用且不关（用户可能
-/// 正在用）。幂等 best-effort。
-async fn seed_browser(state: &HostingState, name: &str, jar: &CookieJar) -> Result<(), String> {
+/// 就此"备着"，零可见窗口、不占内存。顺路去谷歌账号页把用户自己起的名字
+/// 读回来（带姓），作为默认名的原料。浏览器已在跑就复用且不关。幂等 best-effort。
+async fn seed_browser(
+    state: &HostingState,
+    name: &str,
+    jar: &CookieJar,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<Option<String>, String> {
     let Some(browser) = state.browser_exe.clone() else {
         return Err("未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）".to_string());
     };
@@ -230,46 +273,52 @@ async fn seed_browser(state: &HostingState, name: &str, jar: &CookieJar) -> Resu
         daemon::spawn_daemon(&browser, &profile, port, true).await?;
     }
     daemon::inject_cookies(port, jar).await?;
+    // 谷歌账号页只对真实浏览器给真页（纯协议请求被反爬壳打发去登录页），
+    // 趁灌完新鲜罐的浏览器还在，把用户自己起的名字读回来
+    emit(tx, "harvesting-identity", serde_json::json!({}));
+    let pairs = match daemon::page_inner_text(
+        port,
+        "https://accounts.google.com/SignOutOptions?hl=zh",
+    )
+    .await
+    {
+        Ok(text) => daemon::parse_account_pairs(&text),
+        Err(_) => Vec::new(),
+    };
     if !was_running {
         // 缓一拍再优雅关：给 cookie 落盘留时间
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         daemon::close_daemon(port).await?;
     }
-    Ok(())
+    Ok(pairs.into_iter().next().map(|(display, _)| display).filter(|n| !n.is_empty()))
 }
 
-/// 录入（cookie 搬家的落点）：粘贴的罐 → 验活 → 建档/刷新。
-/// 同邮箱合并（用户钦定）：库里已有活着的同邮箱账号 → 指认既有账号不新建；
-/// 已失效 → 新鲜 incoming 顶上刷新既有账号。灯永远绿在面板指定的条目或
-/// 已托管它的条目（面板按 existing 找）。
-pub async fn upload_jar(
-    State(state): State<AppState>,
-    _admin: Admin,
-    Path(name): Path<String>,
-    request: Request,
-) -> Response {
-    let state = match hosting(&state) {
-        Ok(hosting) => hosting,
-        Err(response) => return response,
-    };
-    let body = match crate::kernel::http::extract::raw_body(request, 256 * 1024).await {
-        Ok(body) => body,
-        Err(error) => return error.into_response(),
-    };
+/// 录入流水线（cookie 搬家的落点）：粘贴的罐 → 验活 → 建档/刷新 → 灌种 →
+/// 认名。全程经 `tx` 吐 NDJSON 事件（每行一个 JSON），前端条目逐行吃进当
+/// "正在干什么"的日志；最终事件 step=done 携带完整契约字段（ok/alive/...）。
+/// 同邮箱合并：库里已有活着的同邮箱账号 → 指认既有账号不新建；已失效 →
+/// 新鲜 incoming 顶上刷新既有账号。
+async fn run_import(
+    state: HostingState,
+    name: String,
+    body: Vec<u8>,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) {
     let data: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(data) => data,
-        Err(_) => return ApiError::new("cookie 格式不对", 400, "invalid_fields").into_response(),
-    };
-    let jar = match build_jar(&data) {
-        Some(jar) => jar,
-        None => {
-            return Json(serde_json::json!({
-                "ok": false, "alive": false, "detail": "cookie 三主力不全（SAPISID/__Secure-1PSID）",
-            }))
-            .into_response()
+        Err(_) => {
+            emit(&tx, "error", serde_json::json!({ "message": "cookie 格式不对" }));
+            emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": "cookie 格式不对" }));
+            return;
         }
     };
+    let Some(jar) = build_jar(&data) else {
+        emit(&tx, "error", serde_json::json!({ "message": "cookie 三主力不全（SAPISID/__Secure-1PSID）" }));
+        emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": "cookie 三主力不全（SAPISID/__Secure-1PSID）" }));
+        return;
+    };
 
+    emit(&tx, "validating", serde_json::json!({}));
     // 身份：活着才取得到邮箱（网络失败 = None，不阻塞录入）
     let email = state.runtime.fetch_email(&jar).await;
     if let Some(email) = &email {
@@ -279,29 +328,31 @@ pub async fn upload_jar(
             .into_iter()
             .find(|meta| meta.email.as_deref() == Some(email) && meta.name != name);
         if let Some(dupe) = duplicate {
+            emit(&tx, "merged", serde_json::json!({ "existing": dupe.name }));
             // 既有账号的常驻浏览器若活着先续杯（快照几分钟就陈，不能拿旧罐判生死）
-            let (dupe_alive, refreshed) = match refresh_and_validate(state, &dupe.name).await {
+            let (dupe_alive, refreshed) = match refresh_and_validate(&state, &dupe.name).await {
                 Ok((alive, _, source)) => (alive, source == "daemon"),
                 Err(_) => (false, false),
             };
             if dupe_alive {
-                return Json(serde_json::json!({
+                let daemon_alive = daemon::debug_alive(state.accounts.port_for(&dupe.name)).await;
+                emit(&tx, "done", serde_json::json!({
                     "ok": true, "alive": true, "duplicate": true,
-                    "existing": dupe.name, "email": email,
-                }))
-                .into_response();
+                    "existing": dupe.name, "email": email, "daemon_alive": daemon_alive,
+                }));
+                return;
             }
             // 既有账号已死：新鲜罐顶上刷新，顺手把种子灌进它的 profile
             if state.accounts.save_jar(&dupe.name, &jar).is_ok() {
-                touch_meta(state, &dupe.name, true, Some(email.clone()));
-                if let Err(detail) = seed_browser(state, &dupe.name, &jar).await {
+                touch_meta(&state, &dupe.name, true, Some(email.clone()));
+                if let Err(detail) = seed_browser(&state, &dupe.name, &jar, &tx).await {
                     tracing::warn!(account = %dupe.name, %detail, "复活灌种失败");
                 }
-                return Json(serde_json::json!({
+                emit(&tx, "done", serde_json::json!({
                     "ok": true, "alive": true, "duplicate": true,
                     "existing": dupe.name, "email": email, "refreshed": true,
-                }))
-                .into_response();
+                }));
+                return;
             }
             let _ = refreshed;
         }
@@ -309,38 +360,45 @@ pub async fn upload_jar(
     let was_new = !state.accounts.has(&name);
     if was_new {
         if let Err(detail) = state.accounts.create(&name) {
-            return ApiError::new(&detail, 500, "internal_error").into_response();
+            emit(&tx, "error", serde_json::json!({ "message": detail }));
+            emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": detail }));
+            return;
         }
     }
+    emit(&tx, "saving", serde_json::json!({}));
     if let Err(detail) = state.accounts.save_jar(&name, &jar) {
-        return ApiError::new(&detail, 500, "internal_error").into_response();
+        emit(&tx, "error", serde_json::json!({ "message": detail }));
+        emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": detail }));
+        return;
     }
-    match jar_alive(state, &jar).await {
+    match jar_alive(&state, &jar).await {
         Ok(alive) => {
-            touch_meta(state, &name, alive, email.clone());
-            if was_new {
-                // 首次导入：默认名 = 邮箱前缀（没认出邮箱就退回槽位名）
-                let mut meta = state.accounts.load_meta(&name).unwrap_or_else(|| AccountMeta {
-                    name: name.clone(),
-                    ..Default::default()
-                });
-                if meta.display_name.is_none() {
-                    meta.display_name = Some(
-                        email
-                            .as_ref()
-                            .map(|e| e.split('@').next().unwrap_or(&name).to_string())
-                            .unwrap_or_else(|| name.clone()),
-                    );
-                    let _ = state.accounts.save_meta(&meta);
-                }
-            }
+            touch_meta(&state, &name, alive, email.clone());
             let mut payload = serde_json::json!({ "ok": true, "alive": alive });
             if alive {
-                // 导入即登录（best-effort）：失败不拦录入，登录态本体下次拉起时再补
-                match seed_browser(state, &name, &jar).await {
-                    Ok(()) => payload["seeded"] = serde_json::json!(true),
+                // 导入即登录（best-effort）：失败不拦录入，登录态本体下次拉起时再补。
+                // 顺路带回谷歌账号页上用户自己起的名字，给默认名用
+                match seed_browser(&state, &name, &jar, &tx).await {
+                    Ok(profile_name) => {
+                        payload["seeded"] = serde_json::json!(true);
+                        if was_new {
+                            let mut meta = state.accounts.load_meta(&name).unwrap_or_else(|| AccountMeta {
+                                name: name.clone(),
+                                ..Default::default()
+                            });
+                            if meta.display_name.is_none() {
+                                let derived = profile_name
+                                    .map(|full| given_name(&full))
+                                    .unwrap_or_else(|| name.clone());
+                                meta.display_name = Some(derived.clone());
+                                let _ = state.accounts.save_meta(&meta);
+                                payload["display_name"] = serde_json::json!(derived);
+                            }
+                        }
+                    }
                     Err(detail) => {
-                        tracing::warn!(account = %name, %detail, "罐子灌入浏览器失败")
+                        payload["seeded"] = serde_json::json!(false);
+                        tracing::warn!(account = %name, %detail, "罐子灌入浏览器失败");
                     }
                 }
             } else {
@@ -349,11 +407,50 @@ pub async fn upload_jar(
             if let Some(email) = email {
                 payload["email"] = serde_json::json!(email);
             }
-            Json(payload).into_response()
+            // 名字绿白的判据：守护浏览器在跑 = 登录态"有人养"（自产自销）；
+            // 快照态（灌完即关）= 白名
+            payload["daemon_alive"] =
+                serde_json::json!(daemon::debug_alive(state.accounts.port_for(&name)).await);
+            emit(&tx, "done", payload);
         }
-        // 网络问题不当生死判据：如实 502，面板白灯由响应失败路径走
-        Err(detail) => ApiError::new(&detail, 502, "upstream_error").into_response(),
+        // 网络问题不当生死判据：如实上抛，面板白灯由响应失败路径走
+        Err(detail) => {
+            emit(&tx, "error", serde_json::json!({ "message": detail }));
+            emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": detail }));
+        }
     }
+}
+
+/// 录入（cookie 搬家的落点）：NDJSON 事件流响应——每行一个 JSON 事件，
+/// 终局事件 step=done 带完整契约。管理员门槛照旧在提取器上。
+pub async fn upload_jar(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(name): Path<String>,
+    request: Request,
+) -> Response {
+    let hosting = match hosting(&state) {
+        Ok(hosting) => hosting.clone(),
+        Err(response) => return response,
+    };
+    let body = match crate::kernel::http::extract::raw_body(request, 256 * 1024).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(run_import(hosting, name, body, tx));
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|line| {
+            (
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(format!("{line}\n"))),
+                rx,
+            )
+        })
+    });
+    Response::builder()
+        .header("content-type", "application/x-ndjson")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
 }
 
 /// 台账：面板六条槽位的状态灯数据源。
