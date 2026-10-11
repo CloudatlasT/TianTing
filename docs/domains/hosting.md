@@ -54,9 +54,10 @@ SHA1(`"<ts> <cookie值> https://colab.research.google.com"`，纯本地推导）
 
 ## 面板接线（plove）
 
-`plove-blank.js` 同源调 `/api/hosting/*`；三色灯契约：格式不对红×2、不活/过期
-白×2、成功绿×2（状态转 ready）、验活往返琥珀常亮。电脑 Ctrl+V（paste 事件）、
-手机点钮即读剪贴板，按输入类型分流。
+面板全貌与使用视角的介绍见 [plove.md](plove.md)。`plove-blank.js` 同源调
+`/api/hosting/*`；三色灯契约：格式不对红×2、不活/过期白×2、成功绿×2
+（状态转 ready）、验活往返琥珀常亮。电脑 Ctrl+V（paste 事件）、手机点钮
+即读剪贴板，按输入类型分流。
 
 ## 踩坑清单（血泪，勿重蹈）
 
