@@ -517,6 +517,11 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
     };
 
     const handleCookieText = async (idx, text) => {
+      if (text.startsWith('TIANTING-ACCOUNT-V1:')) {
+        // 账号包（开通工具交付的整 profile）走导入通道——必须在 parse 之前判
+        await handleProfilePackage(idx, text.slice('TIANTING-ACCOUNT-V1:'.length).trim());
+        return;
+      }
       const jar = parseCookieJson(text);
       if (!jar) {
         blinkLamp(idx, 'red'); // 格式不对：红×2
@@ -525,11 +530,6 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
         return;
       }
       const prevName = displayNameOf(idx);
-      if (text.startsWith('TIANTING-ACCOUNT-V1:')) {
-        // 账号包（开通工具交付的整 profile）走导入通道
-        await handleProfilePackage(idx, text.slice('TIANTING-ACCOUNT-V1:'.length).trim());
-        return;
-      }
       items[idx].classList.add('lamp-busy'); // 往返中：琥珀常亮，名字栏当流水日志
       try {
         const name = items[idx].dataset.name || `槽位${idx + 1}`;
