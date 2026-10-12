@@ -619,13 +619,14 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
     // 双路线：Chrome 布局 profile（Linux 家族）走 WSL 的 Linux Chrome；
     // Edge 布局（贴 cookie 时代的 Windows 种子）走本机 Windows 浏览器
     if daemon::profile_is_chrome_layout(&profile) {
-        let distro = daemon::wsl_detect_distro()
-            .await
-            .map_err(|detail| ApiError::new(&detail, 503, "wsl_missing"))?;
+        let distro = match daemon::wsl_detect_distro().await {
+            Ok(d) => d,
+            Err(detail) => return ApiError::new(&detail, 503, "wsl_missing").into_response(),
+        };
         let profile_wsl = daemon::wsl_path(&profile);
-        daemon::wsl_spawn_chrome(&distro, &profile_wsl, port)
-            .await
-            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+        if let Err(detail) = daemon::wsl_spawn_chrome(&distro, &profile_wsl, port).await {
+            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        }
         tracing::info!(account = %name, port, "WSL 守护浏览器拉起");
         return Json(
             serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "wsl" }),
@@ -670,17 +671,18 @@ pub async fn stop_daemon(State(state): State<AppState>, _admin: Admin, Path(name
     let port = state.accounts.port_for(&name);
     let profile = state.accounts.browser_profile_dir(&name);
     if daemon::profile_is_chrome_layout(&profile) {
-        let distro = daemon::wsl_detect_distro()
-            .await
-            .map_err(|detail| ApiError::new(&detail, 503, "wsl_missing"))?;
+        let distro = match daemon::wsl_detect_distro().await {
+            Ok(d) => d,
+            Err(detail) => return ApiError::new(&detail, 503, "wsl_missing").into_response(),
+        };
         let profile_wsl = daemon::wsl_path(&profile);
-        daemon::wsl_stop_chrome(&distro, &profile_wsl, port)
-            .await
-            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+        if let Err(detail) = daemon::wsl_stop_chrome(&distro, &profile_wsl, port).await {
+            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        }
     } else if daemon::debug_alive(port).await {
-        daemon::close_daemon(port)
-            .await
-            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+        if let Err(detail) = daemon::close_daemon(port).await {
+            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        }
     }
     Json(serde_json::json!({ "ok": true })).into_response()
 }
