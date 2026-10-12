@@ -169,43 +169,22 @@ def wsl_home(distro, root_mode=False):
 
 
 def wait_for_login(distro, profile_wsl):
-    """轮询 CDP 等 SAPISID+SID 出现（登录完成的铁证）。"""
-    import websockets  # 复用仓库环境里已有的库
-
-    async def cookies_once():
-        try:
-            version = json.loads(
-                urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=2).read()
-            )
-        except Exception:
-            return None  # 调试端口还没就绪
-        async with websockets.connect(version["webSocketDebuggerUrl"], max_size=32 * 1024 * 1024) as ws:
-            await ws.send(json.dumps({"id": 1, "method": "Storage.getCookies", "params": {}}))
-            while True:
-                msg = json.loads(await ws.recv())
-                if msg.get("id") == 1:
-                    return {c["name"] for c in msg["result"]["cookies"]}
-
-    async def loop():
-        deadline = time.time() + 15 * 60
-        cdp_up = False
-        while time.time() < deadline:
-            names = await cookies_once()
-            if names is None:
-                if not cdp_up:
-                    print("… 等浏览器调试端口就绪", end="\r", flush=True)
-                await asyncio.sleep(2)
-                continue
-            if not cdp_up:
-                cdp_up = True
-                print("\n✓ 浏览器就绪，等你在窗口里完成登录（最多 15 分钟）")
-            if "SAPISID" in names and "SID" in names:
-                return True
-            print("… 等待登录完成", end="\r", flush=True)
-            await asyncio.sleep(3)
-        return False
-
-    return asyncio.run(loop())
+    """轮询 profile 的 cookie 库：登录票（SAPISID/1PSID）的名字是明文的，
+    值才是加密的——在 WSL 内部直接读文件，不跨系统、零依赖。"""
+    print("✓ 浏览器就绪，等你在窗口里完成登录（最多 15 分钟）")
+    deadline = time.time() + 15 * 60
+    while time.time() < deadline:
+        out, _ = wsl_bash(
+            distro,
+            f"cp '{profile_wsl}/Default/Network/Cookies' /tmp/c.db 2>/dev/null "
+            f"&& grep -aq SAPISID /tmp/c.db && grep -aq '__Secure-1PSID' /tmp/c.db "
+            f"&& echo YES || echo NO",
+        )
+        if out.endswith("YES"):
+            return True
+        print("… 等待登录完成", end="\r", flush=True)
+        time.sleep(3)
+    return False
 
 
 def pack_profile(distro, profile_wsl, out_win, root_mode=False):
@@ -249,7 +228,7 @@ def main():
     sandbox = " --no-sandbox" if root_mode else ""
     launch = (
         f"google-chrome --user-data-dir='{profile_wsl}' --password-store=basic "
-        f"--remote-debugging-port={CDP_PORT} --no-first-run --no-default-browser-check"
+        f"--no-first-run --no-default-browser-check"
         f"{sandbox} https://accounts.google.com/signin"
     )
     subprocess.Popen(["wsl", "-d", distro, "-e", "bash", "-lc", launch])
