@@ -262,7 +262,7 @@ def main():
         check=False,
     )
 
-    print(f"\n✓ 完成：{out_win}（{size_mb:.1f} MB → 剪贴板 {len(clip_text)/1024/1024:.1f} MB）")
+    print(f"\n✓ 完成：{out_win}（{size_mb:.1f} MB → 剪贴板 {len(encoded)/1024/1024:.1f} MB）")
     print("─" * 56)
     print("✓ 账号包已复制到剪贴板。接下来：")
     print("  打开天庭面板（本地或服务器的 /plove）→ 拖出条目 → 点登录钮 → Ctrl+V")
