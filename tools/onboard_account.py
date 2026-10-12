@@ -257,24 +257,30 @@ def main():
     size_mb = os.path.getsize(out_win) / 1024 / 1024
     fingerprint = hashlib.sha1(name.encode()).hexdigest()[:16]
 
-    # 账号包进剪贴板（面板粘贴上传的交付物）
-    import base64 as b64lib
-    encoded = b64lib.b64encode(open(out_win, "rb").read()).decode()
-    clip_file = os.path.join(os.environ.get("TEMP", "."), "tianting-account-clip.txt")
-    with open(clip_file, "w") as f:
-        f.write("TIANTING-ACCOUNT-V1:" + encoded)
-    subprocess.run(
-        ["powershell", "-NoProfile", "-Command",
-         "Set-Clipboard -Value ([IO.File]::ReadAllText('" + clip_file.replace("'", "''") + "'))"],
-        check=False,
+    # 账号落位：真文件直接写进天庭数据目录（面板刷新即见，零粘贴零搬运）。
+    # 实测 13MB 剪贴板粘贴会被浏览器吞成空文本——大文件走文件系统，不走剪贴板。
+    fingerprint = hashlib.sha1(name.encode()).hexdigest()[:16]
+    station_profile = os.path.join(REPO, "data", "hosting", ".browser", fingerprint, "profile")
+    station_account = os.path.join(REPO, "data", "hosting", name)
+    os.makedirs(station_profile, exist_ok=True)
+    os.makedirs(station_account, exist_ok=True)
+    unpack = subprocess.run(
+        ["tar", "-xzf", out_win, "-C", station_profile, "--strip-components=1"],
+        capture_output=True,
     )
+    if unpack.returncode != 0:
+        print("× 落位解包失败：" + unpack.stderr.decode("utf-8", errors="ignore")[:200])
+        sys.exit(1)
+    import json as jsonlib
+    meta = {"name": name, "created_at": int(time.time()), "display_name": name}
+    with open(os.path.join(station_account, "meta.json"), "w", encoding="utf-8") as f:
+        f.write(jsonlib.dumps(meta, ensure_ascii=False, indent=1))
 
-    print(f"\n✓ 完成：{out_win}（{size_mb:.1f} MB → 剪贴板 {len(encoded)/1024/1024:.1f} MB）")
+    print(f"\n✓ 完成：账号「{name}」已入驻天庭（profile {size_mb:.1f} MB 落位）")
     print("─" * 56)
-    print("✓ 账号包已复制到剪贴板。接下来：")
-    print("  打开天庭面板（本地或服务器的 /plove）→ 拖出条目 → 点登录钮 → Ctrl+V")
-    print("  条目会显示：上传中… → 解包中… → 成功。完成即活卡入驻。")
-    print(f"（包文件也在 {out_win}，剪贴板被覆盖就用它重新复制）")
+    print("✓ 刷新 plove 页面（F5）——左列会看到这个账号，名字已就位。")
+    print(f"  留档包：{out_win}")
+    print("  服务器部署：把留档包传上服务器解压到同一布局（面板将接入文件上传）。")
     print("─" * 56)
 
 
