@@ -235,6 +235,42 @@ async fn me_without_session_is_unauthenticated() {
 }
 
 #[tokio::test]
+async fn me_storage_failure_is_500_not_401() {
+    let harness = harness(100);
+    let token = register_and_login(&harness).await;
+    // 拆掉底层表——存储故障必须 500（SessionAuthority 契约：Err 与"没登录"严格区分），不能被吞成 401
+    let connection = rusqlite::Connection::open(&harness.db_path).expect("fixture db");
+    connection.execute("DROP TABLE sessions", []).expect("drop sessions table");
+    drop(connection);
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/auth/me")
+        .header("host", "avum.cc")
+        .header("cookie", format!("__Host-avum_session={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(&harness.router, request).await;
+    assert_eq!(reply.status, 500);
+    assert_eq!(reply.error_code(), "internal_error");
+}
+
+/// 注册并登录一次，返回会话 cookie 的 token。
+async fn register_and_login(harness: &TestHarness) -> String {
+    let code = issue_code(harness, "12345678@qq.com").await;
+    let request = json_post(
+        "/api/auth/register",
+        "avum.cc",
+        "https://avum.cc",
+        &format!(
+            r#"{{"username":"alice","password":"password123","email":"12345678@qq.com","code":"{code}"}}"#
+        ),
+    );
+    let reply = send(&harness.router, request).await;
+    assert_eq!(reply.status, 201, "{:?}", reply.body);
+    cookie_token(&reply, "__Host-avum_session").expect("session token")
+}
+
+#[tokio::test]
 async fn root_redirects_to_login() {
     let harness = harness(100);
     let reply = send(&harness.router, get("/", "avum.cc")).await;

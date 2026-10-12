@@ -49,16 +49,16 @@ pub async fn docs_page(State(state): State<AppState>, request: Request) -> Respo
 
 /// 卡片页：与会话绑定。未登录不伺服页面本体，直接 302 回登录页——
 /// 卡片页 HTML 不跨过会话门槛（登录后的视图切换由 SPA 完成，不走这里）。
+/// 存储故障 = 500（SessionAuthority 契约），与"没登录"严格区分。
 pub async fn card_page(State(state): State<AppState>, request: Request) -> Response {
     let Some(site) = request.extensions().get::<Site>().cloned() else {
         return internal_error().into_response();
     };
     let authorized = match site::cookie_value(&request, site.cookie) {
-        Some(token) => state
-            .sessions
-            .user_by_token(&token)
-            .map(|found| found.is_some())
-            .unwrap_or(false),
+        Some(token) => match state.sessions.user_by_token(&token) {
+            Ok(found) => found.is_some(),
+            Err(error) => return error.into_response(),
+        },
         None => false,
     };
     if !authorized {

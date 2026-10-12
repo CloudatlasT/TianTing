@@ -211,6 +211,36 @@ fn jar_from_cookies_honors_domain_gate() {
     assert!(!jar.extra.iter().any(|(k, _)| k == "SID"), "寄生域剔除");
 }
 
+#[test]
+fn runtime_failure_maps_to_api_contract_by_kind() {
+    use tianting::domains::hosting::RuntimeFailure;
+
+    // 四类失败按类别映射契约：类别丢失后 handlers 只能解析字符串猜
+    let protocol = RuntimeFailure::Protocol("代理配置无效".into());
+    let api = protocol.to_api();
+    assert_eq!(api.status_code, 503);
+    assert_eq!(api.code, "hosting_unavailable");
+
+    let wsl = RuntimeFailure::Wsl("WSL 里没有任何发行版".into());
+    let api = wsl.to_api();
+    assert_eq!(api.status_code, 503);
+    assert_eq!(api.code, "wsl_missing");
+
+    let daemon = RuntimeFailure::Daemon("CDP 响应超时".into());
+    let api = daemon.to_api();
+    assert_eq!(api.status_code, 502);
+    assert_eq!(api.code, "daemon_error");
+    assert_eq!(api.message, "CDP 响应超时", "细节原样透传");
+
+    let upstream = RuntimeFailure::Upstream("GetUserInfo HTTP 500".into());
+    let api = upstream.to_api();
+    assert_eq!(api.status_code, 502);
+    assert_eq!(api.code, "upstream_error");
+
+    // Display 保留人类可读细节（日志/NDJSON 用）
+    assert_eq!(daemon.to_string(), "CDP 响应超时");
+}
+
 #[tokio::test]
 async fn headless_spawn_survives_unicode_profile_path() {
     // 2026-10-11 事故回归：有头 × 中文 profile 路径会触发 Edge 单例转交

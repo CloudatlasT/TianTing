@@ -219,6 +219,21 @@ fn expired_sessions_are_not_usable() {
     assert!(store.get_user(&success.token).expect("get_user").is_none());
 }
 
+#[test]
+fn get_user_propagates_storage_failure() {
+    let (store, dir) = store();
+    let token = register_alice(&store, "12345678@qq.com");
+    // 拆掉底层表——查询必败，故障必须上抛 Err（SessionAuthority 契约：
+    // Err = 存储层故障，与"没登录"严格区分），而不是被吞成 Ok(None)
+    rusqlite_warp(&dir.path().join("test.sqlite3"))
+        .execute("DROP TABLE sessions", [])
+        .expect("drop sessions table");
+    let error = store
+        .get_user(&token)
+        .expect_err("storage failure must propagate");
+    assert!(matches!(error, tianting::domains::identity::StoreError::Storage(_)));
+}
+
 fn rusqlite_warp(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).expect("open db for fixture")
 }

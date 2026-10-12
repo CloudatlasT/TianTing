@@ -11,6 +11,8 @@
 use serde_json::json;
 use sha1::{Digest, Sha1};
 
+use super::error::RuntimeFailure;
+
 pub const COLAB_ORIGIN: &str = "https://colab.research.google.com";
 pub const API_KEY: &str = "AIzaSyA2BvntLwNwFthUB4w6_Bhn0cMlVHwyaHc"; // 前端内置公共 key，人人相同
 const ENDPOINT: &str = "https://colab.clients6.google.com/$rpc/google.internal.colab.v1.RuntimeService/";
@@ -120,14 +122,17 @@ pub struct RuntimeService {
 }
 
 impl RuntimeService {
-    pub fn new(proxy: Option<&str>, auth_user: u32) -> Result<Self, String> {
+    pub fn new(proxy: Option<&str>, auth_user: u32) -> Result<Self, RuntimeFailure> {
         let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15));
         if let Some(url) = proxy {
-            let proxy = reqwest::Proxy::all(url).map_err(|e| format!("代理配置无效: {e}"))?;
+            let proxy = reqwest::Proxy::all(url)
+                .map_err(|e| RuntimeFailure::Protocol(format!("代理配置无效: {e}")))?;
             builder = builder.proxy(proxy);
         }
         Ok(Self {
-            client: builder.build().map_err(|e| format!("HTTP 客户端构建失败: {e}"))?,
+            client: builder
+                .build()
+                .map_err(|e| RuntimeFailure::Protocol(format!("HTTP 客户端构建失败: {e}")))?,
             auth_user,
         })
     }

@@ -6,6 +6,7 @@
 
 use super::accounts::{AccountMeta, AccountSummary};
 use super::daemon::{self, CdpCookie};
+use super::error::RuntimeFailure;
 use super::protocol::{CookieJar, RpcVerdict};
 use crate::app::{Admin, AppState};
 use crate::kernel::http::errors::ApiError;
@@ -141,7 +142,7 @@ pub(crate) async fn jar_alive(
     state: &HostingState,
     name: &str,
     jar: &CookieJar,
-) -> Result<(bool, CookieJar), String> {
+) -> Result<(bool, CookieJar), RuntimeFailure> {
     let (verdict, updated) = state.runtime.user_info_alive(jar).await;
     if updated != *jar {
         let _ = state.accounts.save_jar(name, &updated);
@@ -149,7 +150,7 @@ pub(crate) async fn jar_alive(
     let alive = match verdict {
         RpcVerdict::Ok(_) => true,
         RpcVerdict::AuthDead => false,
-        RpcVerdict::Failed(detail) => return Err(detail),
+        RpcVerdict::Failed(detail) => return Err(RuntimeFailure::Upstream(detail)),
     };
     Ok((alive, updated))
 }
@@ -166,7 +167,7 @@ pub(crate) async fn refresh_and_validate(
     let jar = if daemon::debug_alive(port).await {
         let cookies = daemon::harvest_cookies(port)
             .await
-            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+            .map_err(|error| error.to_api())?;
         let jar = jar_from_cookies(cookies);
         if jar.is_plausible() {
             state
@@ -191,7 +192,7 @@ pub(crate) async fn refresh_and_validate(
     };
     let (alive, jar) = jar_alive(state, name, &jar)
         .await
-        .map_err(|detail| ApiError::new(&detail, 502, "upstream_error"))?;
+        .map_err(|error| error.to_api())?;
     let email = state.runtime.fetch_email(&jar).await;
     touch_meta(state, name, alive, email.clone());
     Ok((alive, email, source))
@@ -272,9 +273,11 @@ async fn seed_browser(
     name: &str,
     jar: &CookieJar,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, RuntimeFailure> {
     let Some(browser) = state.browser_exe.clone() else {
-        return Err("未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）".to_string());
+        return Err(RuntimeFailure::Daemon(
+            "未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）".to_string(),
+        ));
     };
     let port = state.accounts.port_for(name);
     let profile = state.accounts.browser_profile_dir(name);
@@ -354,8 +357,8 @@ async fn run_import(
             // 既有账号已死：新鲜罐顶上刷新，顺手把种子灌进它的 profile
             if state.accounts.save_jar(&dupe.name, &jar).is_ok() {
                 touch_meta(&state, &dupe.name, true, Some(email.clone()));
-                if let Err(detail) = seed_browser(&state, &dupe.name, &jar, &tx).await {
-                    tracing::warn!(account = %dupe.name, %detail, "复活灌种失败");
+                if let Err(error) = seed_browser(&state, &dupe.name, &jar, &tx).await {
+                    tracing::warn!(account = %dupe.name, error = %error, "复活灌种失败");
                 }
                 emit(&tx, "done", serde_json::json!({
                     "ok": true, "alive": true, "duplicate": true,
@@ -406,9 +409,9 @@ async fn run_import(
                             }
                         }
                     }
-                    Err(detail) => {
+                    Err(error) => {
                         payload["seeded"] = serde_json::json!(false);
-                        tracing::warn!(account = %name, %detail, "罐子灌入浏览器失败");
+                        tracing::warn!(account = %name, error = %error, "罐子灌入浏览器失败");
                     }
                 }
             } else {
@@ -423,7 +426,8 @@ async fn run_import(
             emit(&tx, "done", payload);
         }
         // 网络问题不当生死判据：如实上抛，面板白灯由响应失败路径走
-        Err(detail) => {
+        Err(error) => {
+            let detail = error.to_string();
             emit(&tx, "error", serde_json::json!({ "message": detail }));
             emit(&tx, "done", serde_json::json!({ "ok": false, "alive": false, "detail": detail }));
         }
@@ -588,8 +592,8 @@ pub async fn delete_account(State(state): State<AppState>, _admin: Admin, Path(n
     }
     let port = state.accounts.port_for(&name);
     if daemon::debug_alive(port).await {
-        if let Err(detail) = daemon::close_daemon(port).await {
-            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        if let Err(error) = daemon::close_daemon(port).await {
+            return error.to_api().into_response();
         }
         // 给进程一点收尾时间
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -621,11 +625,11 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
     if daemon::profile_is_chrome_layout(&profile) {
         let distro = match daemon::wsl_detect_distro().await {
             Ok(d) => d,
-            Err(detail) => return ApiError::new(&detail, 503, "wsl_missing").into_response(),
+            Err(error) => return error.to_api().into_response(),
         };
         let profile_wsl = daemon::wsl_path(&profile);
-        if let Err(detail) = daemon::wsl_spawn_chrome(&distro, &profile_wsl, port).await {
-            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        if let Err(error) = daemon::wsl_spawn_chrome(&distro, &profile_wsl, port).await {
+            return error.to_api().into_response();
         }
         tracing::info!(account = %name, port, "WSL 守护浏览器拉起");
         return Json(
@@ -644,8 +648,8 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
             // profile 里若已有登录痕迹，那是真登录的活卡，拿死罐覆盖等于杀号
             if needs_login {
                 if let Some(jar) = state.accounts.load_jar(&name) {
-                    if let Err(detail) = daemon::inject_cookies(port, &jar).await {
-                        tracing::warn!(account = %name, %detail, "拉起后补灌罐子失败");
+                    if let Err(error) = daemon::inject_cookies(port, &jar).await {
+                        tracing::warn!(account = %name, error = %error, "拉起后补灌罐子失败");
                     }
                 }
             } else {
@@ -655,7 +659,7 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
             // 持久化的正道是人在这个窗口里登录一次（私钥落在服务器上，活卡永生）
             Json(serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "windows" })).into_response()
         }
-        Err(detail) => ApiError::new(&detail, 502, "daemon_error").into_response(),
+        Err(error) => error.to_api().into_response(),
     }
 }
 
@@ -673,15 +677,15 @@ pub async fn stop_daemon(State(state): State<AppState>, _admin: Admin, Path(name
     if daemon::profile_is_chrome_layout(&profile) {
         let distro = match daemon::wsl_detect_distro().await {
             Ok(d) => d,
-            Err(detail) => return ApiError::new(&detail, 503, "wsl_missing").into_response(),
+            Err(error) => return error.to_api().into_response(),
         };
         let profile_wsl = daemon::wsl_path(&profile);
-        if let Err(detail) = daemon::wsl_stop_chrome(&distro, &profile_wsl, port).await {
-            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        if let Err(error) = daemon::wsl_stop_chrome(&distro, &profile_wsl, port).await {
+            return error.to_api().into_response();
         }
     } else if daemon::debug_alive(port).await {
-        if let Err(detail) = daemon::close_daemon(port).await {
-            return ApiError::new(&detail, 502, "daemon_error").into_response();
+        if let Err(error) = daemon::close_daemon(port).await {
+            return error.to_api().into_response();
         }
     }
     Json(serde_json::json!({ "ok": true })).into_response()

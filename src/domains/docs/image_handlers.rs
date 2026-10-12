@@ -271,8 +271,14 @@ pub async fn docs_image_redirect(
         }
     }
 
-    if !authenticated_masked(&state, &request) {
-        return ApiError::new("资源不存在", 404, "not_found").into_response();
+    let token = request
+        .extensions()
+        .get::<Site>()
+        .and_then(|site| cookie_value(&request, site.cookie));
+    match authenticated_masked(&state, token).await {
+        Ok(true) => {}
+        Ok(false) => return ApiError::new("资源不存在", 404, "not_found").into_response(),
+        Err(error) => return error.into_response(),
     }
 
     let docs = state.docs.store.clone();
@@ -304,8 +310,14 @@ pub async fn docs_image_meta(
     axum::extract::Path(name): axum::extract::Path<String>,
     request: Request,
 ) -> Response {
-    if !authenticated_masked(&state, &request) {
-        return ApiError::new("资源不存在", 404, "not_found").into_response();
+    let token = request
+        .extensions()
+        .get::<Site>()
+        .and_then(|site| cookie_value(&request, site.cookie));
+    match authenticated_masked(&state, token).await {
+        Ok(true) => {}
+        Ok(false) => return ApiError::new("资源不存在", 404, "not_found").into_response(),
+        Err(error) => return error.into_response(),
     }
     let docs = state.docs.store.clone();
     let record = match tokio::task::spawn_blocking(move || docs.lookup_image(&name)).await {
@@ -325,12 +337,14 @@ pub async fn docs_image_meta(
 }
 
 /// 404 掩蔽版登录判定：不向外区分"没登录"与"没有这张图"。
-fn authenticated_masked(state: &AppState, request: &Request) -> bool {
-    let Some(site) = request.extensions().get::<Site>() else {
-        return false;
-    };
-    match cookie_value(request, site.cookie) {
-        Some(token) => matches!(state.sessions.user_by_token(&token), Ok(Some(_))),
-        None => false,
+/// token 由调用方同步抠好传入（&Request 不得跨 await）；存储故障不掩蔽
+/// （那是另一类故障：500，SessionAuthority 契约）。
+async fn authenticated_masked(state: &AppState, token: Option<String>) -> Result<bool, ApiError> {
+    match token {
+        Some(token) => state
+            .sessions
+            .user_by_token(&token)
+            .map(|found| found.is_some()),
+        None => Ok(false),
     }
 }

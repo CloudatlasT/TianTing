@@ -6,6 +6,7 @@
 
 pub mod accounts;
 pub mod daemon;
+pub mod error;
 pub mod handlers;
 pub mod protocol;
 
@@ -17,6 +18,7 @@ use axum::Router;
 use crate::app::AppState;
 use crate::kernel::http::method_not_allowed;
 use accounts::AccountStore;
+pub use error::RuntimeFailure;
 use protocol::RuntimeService;
 
 /// hosting 域运行状态：台账 + 协议客户端（带代理出口）+ 浏览器可执行文件。

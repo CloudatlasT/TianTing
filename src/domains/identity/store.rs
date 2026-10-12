@@ -624,7 +624,8 @@ impl IdentityStore {
                     })
                 },
             )
-            .ok();
+            .optional()
+            .map_err(storage_failure)?;
         Ok(row)
     }
 

@@ -20,7 +20,16 @@ use std::path::Path;
 use std::process::Command;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::error::RuntimeFailure;
 use super::protocol::{CookieJar, COLAB_ORIGIN};
+
+fn daemon_failure(message: impl std::fmt::Display) -> RuntimeFailure {
+    RuntimeFailure::Daemon(message.to_string())
+}
+
+fn wsl_failure(message: impl std::fmt::Display) -> RuntimeFailure {
+    RuntimeFailure::Wsl(message.to_string())
+}
 
 /// Chrome/Edge 的常见安装位（按序探测，hosting.json 的 browser 最优先）。
 pub fn detect_browser(configured: Option<&str>) -> Option<String> {
@@ -61,11 +70,11 @@ pub async fn spawn_daemon(
     profile_dir: &Path,
     port: u16,
     headless: bool,
-) -> Result<(), String> {
+) -> Result<(), RuntimeFailure> {
     if debug_alive(port).await {
         return Ok(());
     }
-    std::fs::create_dir_all(profile_dir).map_err(|e| format!("profile 目录创建失败: {e}"))?;
+    std::fs::create_dir_all(profile_dir).map_err(|e| daemon_failure(format!("profile 目录创建失败: {e}")))?;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     let mut command = Command::new(browser_exe);
@@ -82,7 +91,7 @@ pub async fn spawn_daemon(
         .arg("about:blank")
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
-        .map_err(|e| format!("浏览器拉起失败（{browser_exe}）: {e}"))?;
+        .map_err(|e| daemon_failure(format!("浏览器拉起失败（{browser_exe}）: {e}")))?;
     std::mem::forget(child); // 守护进程语义：控制器不管它的死活
     // 冷启动（profile 首建/刚重建）在磁盘忙时可能拖过 15 秒——预算放宽到 40 秒
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
@@ -92,7 +101,7 @@ pub async fn spawn_daemon(
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    Err(format!("浏览器守护进程启动超时（端口 {port}）"))
+    Err(daemon_failure(format!("浏览器守护进程启动超时（端口 {port}）")))
 }
 
 /// CDP 单发一收：连 browser 端 ws、发一条方法、收同 id 的首个结果。
@@ -102,27 +111,27 @@ async fn cdp_session_call(
     session: Option<&str>,
     method: &str,
     params: Value,
-) -> Result<Value, String> {
+) -> Result<Value, RuntimeFailure> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
-        .map_err(|e| format!("localhost client: {e}"))?;
+        .map_err(|e| daemon_failure(format!("localhost client: {e}")))?;
     let version: Value = http
         .get(format!("http://127.0.0.1:{port}/json/version"))
         .send()
         .await
-        .map_err(|e| format!("调试端口不可达: {e}"))?
+        .map_err(|e| daemon_failure(format!("调试端口不可达: {e}")))?
         .json()
         .await
-        .map_err(|e| format!("调试端点响应异常: {e}"))?;
+        .map_err(|e| daemon_failure(format!("调试端点响应异常: {e}")))?;
     let ws_url = version["webSocketDebuggerUrl"]
         .as_str()
-        .ok_or_else(|| "调试端点缺少 webSocketDebuggerUrl".to_string())?
+        .ok_or_else(|| daemon_failure("调试端点缺少 webSocketDebuggerUrl"))?
         .to_string();
 
     let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
-        .map_err(|e| format!("CDP 连接失败: {e}"))?;
+        .map_err(|e| daemon_failure(format!("CDP 连接失败: {e}")))?;
     let mut request = json!({ "id": 1, "method": method, "params": params });
     if let Some(session) = session {
         request["sessionId"] = json!(session);
@@ -130,47 +139,47 @@ async fn cdp_session_call(
     stream
         .send(Message::text(request.to_string()))
         .await
-        .map_err(|e| format!("CDP 发送失败: {e}"))?;
+        .map_err(|e| daemon_failure(format!("CDP 发送失败: {e}")))?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while tokio::time::Instant::now() < deadline {
         let timeout = tokio::time::sleep_until(deadline);
         tokio::select! {
-            _ = timeout => return Err("CDP 响应超时".to_string()),
+            _ = timeout => return Err(daemon_failure("CDP 响应超时")),
             message = stream.next() => {
                 match message {
                     Some(Ok(Message::Text(text))) => {
                         let value: Value = serde_json::from_str(&text)
-                            .map_err(|e| format!("CDP 响应非 JSON: {e}"))?;
+                            .map_err(|e| daemon_failure(format!("CDP 响应非 JSON: {e}")))?;
                         if value["id"].as_i64() == Some(1) {
                             if let Some(error) = value.get("error") {
-                                return Err(format!("CDP 错误: {error}"));
+                                return Err(daemon_failure(format!("CDP 错误: {error}")));
                             }
                             return Ok(value["result"].clone());
                         }
                         // 事件/其它 id 的消息：继续等
                     }
                     Some(Ok(_)) => continue,
-                    Some(Err(error)) => return Err(format!("CDP 通道错误: {error}")),
-                    None => return Err("CDP 通道提前关闭".to_string()),
+                    Some(Err(error)) => return Err(daemon_failure(format!("CDP 通道错误: {error}"))),
+                    None => return Err(daemon_failure("CDP 通道提前关闭")),
                 }
             }
         }
     }
-    Err("CDP 响应超时".to_string())
+    Err(daemon_failure("CDP 响应超时"))
 }
 
-async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, String> {
+async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, RuntimeFailure> {
     cdp_session_call(port, None, method, params).await
 }
 
 /// 读一页的 innerText：开新标签页 → 等渲染 → 收文本 → 关页。
 /// 用于谷歌账号页这类"真实浏览器才肯给真页"的身份来源（纯协议请求会被
 /// 反爬壳打发去登录页）。
-pub async fn page_inner_text(port: u16, url: &str) -> Result<String, String> {
+pub async fn page_inner_text(port: u16, url: &str) -> Result<String, RuntimeFailure> {
     let created = cdp_call(port, "Target.createTarget", json!({ "url": url })).await?;
     let target_id = created["targetId"]
         .as_str()
-        .ok_or_else(|| "createTarget 缺 targetId".to_string())?
+        .ok_or_else(|| daemon_failure("createTarget 缺 targetId"))?
         .to_string();
     let read = async {
         tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
@@ -182,7 +191,7 @@ pub async fn page_inner_text(port: u16, url: &str) -> Result<String, String> {
         .await?;
         let session = attached["sessionId"]
             .as_str()
-            .ok_or_else(|| "attachToTarget 缺 sessionId".to_string())?;
+            .ok_or_else(|| daemon_failure("attachToTarget 缺 sessionId"))?;
         let value = cdp_session_call(
             port,
             Some(session),
@@ -202,11 +211,11 @@ pub async fn page_inner_text(port: u16, url: &str) -> Result<String, String> {
 }
 
 /// 从常驻浏览器收割全部 cookie（含 httpOnly 的 SID/HSID/SSID）。
-pub async fn harvest_cookies(port: u16) -> Result<Vec<CdpCookie>, String> {
+pub async fn harvest_cookies(port: u16) -> Result<Vec<CdpCookie>, RuntimeFailure> {
     let result = cdp_call(port, "Storage.getCookies", json!({})).await?;
     let cookies = result["cookies"]
         .as_array()
-        .ok_or_else(|| "Storage.getCookies 响应缺 cookies".to_string())?;
+        .ok_or_else(|| daemon_failure("Storage.getCookies 响应缺 cookies"))?;
     Ok(cookies
         .iter()
         .filter_map(|cookie| {
@@ -222,7 +231,7 @@ pub async fn harvest_cookies(port: u16) -> Result<Vec<CdpCookie>, String> {
 /// 把罐子灌进常驻浏览器（CDP Storage.setCookies，httpOnly 可直写——2026-10-11
 /// 实测通过）。这是"导入即登录"的落点：profile 从此持有登录态本体，粘贴的
 /// cookie 是一次性种子。SAPISID 保持 JS 可读（页面要靠它算 SAPISIDHASH）。
-pub async fn inject_cookies(port: u16, jar: &CookieJar) -> Result<(), String> {
+pub async fn inject_cookies(port: u16, jar: &CookieJar) -> Result<(), RuntimeFailure> {
     fn push(cookies: &mut Vec<Value>, name: &str, value: &str, http_only: bool) {
         if value.is_empty() {
             return;
@@ -253,7 +262,7 @@ pub async fn inject_cookies(port: u16, jar: &CookieJar) -> Result<(), String> {
 }
 
 /// 优雅关闭常驻浏览器（profile 数据照常落盘）。
-pub async fn close_daemon(port: u16) -> Result<(), String> {
+pub async fn close_daemon(port: u16) -> Result<(), RuntimeFailure> {
     cdp_call(port, "Browser.close", json!({})).await.map(|_| ())
 }
 
@@ -277,7 +286,7 @@ pub fn good_domain(domain: &str) -> bool {
 pub const WSL_DISTRO: &str = "Ubuntu-Tianting";
 
 /// 跑一段 WSL bash（tokio 异步，root 可选，带超时）。
-async fn wsl_run(distro: &str, script: &str, root: bool, timeout_secs: u64) -> Result<String, String> {
+async fn wsl_run(distro: &str, script: &str, root: bool, timeout_secs: u64) -> Result<String, RuntimeFailure> {
     use tokio::process::Command;
     let mut args = vec!["-d".to_string(), distro.to_string()];
     if root {
@@ -289,13 +298,13 @@ async fn wsl_run(distro: &str, script: &str, root: bool, timeout_secs: u64) -> R
         Command::new("wsl").args(&args).output(),
     )
     .await
-    .map_err(|_| format!("wsl 超时（{timeout_secs}s）"))?
-    .map_err(|e| format!("wsl 调用失败: {e}"))?;
+    .map_err(|_| wsl_failure(format!("wsl 超时（{timeout_secs}s）")))?
+    .map_err(|e| wsl_failure(format!("wsl 调用失败: {e}")))?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// 探测 WSL 发行版：优先天庭专属，退回第一个已装发行版。
-pub async fn wsl_detect_distro() -> Result<String, String> {
+pub async fn wsl_detect_distro() -> Result<String, RuntimeFailure> {
     use tokio::process::Command;
     let probe = Command::new("wsl")
         .args(["-d", WSL_DISTRO, "-e", "true"])
@@ -310,7 +319,7 @@ pub async fn wsl_detect_distro() -> Result<String, String> {
         .args(["-l", "-q"])
         .output()
         .await
-        .map_err(|e| format!("wsl 调用失败: {e}"))?;
+        .map_err(|e| wsl_failure(format!("wsl 调用失败: {e}")))?;
     let u16s: Vec<u16> = listing
         .stdout
         .chunks_exact(2)
@@ -320,7 +329,7 @@ pub async fn wsl_detect_distro() -> Result<String, String> {
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .ok_or_else(|| "WSL 里没有任何发行版（先运行开通工具）".to_string())?
+        .ok_or_else(|| wsl_failure("WSL 里没有任何发行版（先运行开通工具）"))?
         .to_string();
     Ok(first)
 }
@@ -344,7 +353,7 @@ pub fn profile_is_chrome_layout(profile: &Path) -> bool {
 /// WSL 侧拉起 Chrome + socat 转发：Chrome 只绑 WSL 回环，NAT 下 Windows 够
 /// 不着；socat 在 0.0.0.0 架桥，Windows 侧经 localhostForwarding 直达。
 /// setsid 脱离会话——wsl.exe 退出后浏览器与转发照活（真常驻）。
-pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), String> {
+pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), RuntimeFailure> {
     if debug_alive(port).await {
         return Ok(());
     }
@@ -367,7 +376,7 @@ pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Res
     let mut child = tokio::process::Command::new("wsl")
         .args(["-d", distro, "-u", "root", "-e", "bash", "-c", &script])
         .spawn()
-        .map_err(|e| format!("WSL 浏览器拉起失败: {e}"))?;
+        .map_err(|e| daemon_failure(format!("WSL 浏览器拉起失败: {e}")))?;
     std::mem::forget(child);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
     while tokio::time::Instant::now() < deadline {
@@ -376,11 +385,11 @@ pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Res
         }
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     }
-    Err("WSL 浏览器调试端口就绪超时（40s）".to_string())
+    Err(daemon_failure("WSL 浏览器调试端口就绪超时（40s）"))
 }
 
 /// WSL 侧优雅关停：CDP Browser.close（走转发）+ pkill 兜底（浏览器与转发都清）。
-pub async fn wsl_stop_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), String> {
+pub async fn wsl_stop_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), RuntimeFailure> {
     let _ = close_daemon(port).await;
     let _ = wsl_run(
         distro,
