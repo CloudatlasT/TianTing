@@ -50,6 +50,8 @@ pub struct AccountSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jar_saved_at: Option<u64>,
     pub daemon_alive: bool,
+    /// profile 里已有登录痕迹（真登录或种子落地）——持久化的第一块基石
+    pub profile_login: bool,
 }
 
 fn epoch_now() -> u64 {
@@ -131,6 +133,17 @@ impl AccountStore {
                 let _ = std::fs::rename(&legacy, &target);
             }
         }
+    }
+
+    /// 该账号的守护浏览器 profile 里是否已有登录痕迹（真登录或灌种落地的 cookie 库）。
+    pub fn profile_login(&self, name: &str) -> bool {
+        let dir = self.browser_profile_dir(name);
+        [
+            "Default/Network/Cookies", // Edge/Chromium 位置
+            "Default/Cookies",         // Google Chrome 位置
+        ]
+        .iter()
+        .any(|rel| dir.join(rel).is_file())
     }
 
     /// 解包账号 profile（开通工具交付的 tgz，包内条目根为 profile/）。

@@ -199,6 +199,7 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
         win.setAttribute('aria-label', `工作舞台 · 系统 ${i + 1}`);
       }
       refreshLabel();
+      renderStrip();
       console.info(`[plove] 选中系统 ${i + 1}`); // TODO: 接真实账号动作（colab-pilot API）
     };
 
@@ -347,6 +348,7 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
     // 台账铺列：启动即拉一次台账，把账号铺回左列——刷新不失忆。
     // 绑定规则：账号名本来就是槽位名（槽位N），按名归位；对不上号的按序填空槽
     const CN = ['一', '二', '三', '四', '五', '六'];
+    const rosterData = [];
     const applyAccount = (idx, acc) => {
       const el = items[idx];
       el.dataset.name = acc.name;
@@ -355,9 +357,12 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
       const shown = acc.display_name ?? acc.email ?? acc.name;
       el.querySelector('.plove-rail-name').textContent = shown ?? '';
       el.setAttribute('aria-label', `系统${CN[idx]}${shown ? ` · ${shown}` : ''}`);
-      if (idx === selectedIndex) refreshLabel();
+      rosterData[idx] = acc;
+      renderStrip();
+      refreshLabel();
     };
     const loadRoster = async () => {
+      if (items.some((el) => el.classList.contains('lamp-busy'))) return; // 导入往返中不打扰
       let roster = [];
       try {
         const res = await fetch(`${API}/accounts`);
@@ -388,7 +393,30 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
         );
       }
     };
+    // 信息栏：选中账号的状态一行（数据来自台账，60s 自刷新）
+    const statusStrip = document.getElementById('plove-status-strip');
+    const renderStrip = () => {
+      if (!statusStrip) return;
+      const acc = selectedIndex >= 0 ? rosterData[selectedIndex] : null;
+      if (!acc) {
+        statusStrip.textContent = '';
+        statusStrip.classList.remove('is-on');
+        return;
+      }
+      const stateText = {
+        ready: '就绪', cooldown: '冷却中', running: '运行中',
+        unknown: '待验活', none: '待开通',
+      }[acc.state] ?? '';
+      const bits = [];
+      if (acc.daemon_alive) bits.push('<span class="strip-live">浏览器在跑</span>');
+      if (!acc.profile_login) bits.push('<span style="color:var(--plove-lamp-red)">需要先真登录一次</span>');
+      if (stateText) bits.push(stateText);
+      statusStrip.innerHTML = bits.filter(Boolean).join(' · ');
+      statusStrip.classList.toggle('is-on', bits.length > 0);
+    };
+
     loadRoster();
+    setInterval(loadRoster, 60 * 1000); // 页面侧调度：台账每分钟自刷新，灯与信息栏随动
 
     const blinkLamp = (i, kind, times = 2) => {
       const el = items[i];

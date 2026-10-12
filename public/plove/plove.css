@@ -129,6 +129,32 @@ html[data-theme="day"] {
   opacity: 1;
 }
 
+/* 信息栏：名称牌右侧，选中账号的实时状态一行（状态/浏览器/登录痕迹）。
+   数据来自台账轮询（60s），VRM/GPU/ROM 等指标位等 metrics 通道捕获后追加 */
+.plove-status-strip {
+  position: absolute;
+  top: 22px;
+  right: 64px; /* 日月切换左侧 */
+  z-index: 3;
+  max-width: 40%;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: var(--plove-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.plove-status-strip.is-on {
+  opacity: 1;
+}
+
+.plove-status-strip .strip-live {
+  color: var(--plove-lamp-green);
+}
+
 /* 左列系统列表：贴顶六条矮宽横条。几何与窗口同呼吸——上沿对齐窗口上边、
    左贴页面边、右贴窗口左边，缝统一 --plove-frame（8px）；灯圆球右置。
    悬停弹簧（dock 式邻近放大+伸长入窗）在 plove-blank.js，宽度由 JS 驱动 */

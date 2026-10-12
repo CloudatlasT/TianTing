@@ -541,6 +541,7 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
                 None => "unknown",
             }
         };
+        let profile_login = state.accounts.profile_login(&meta.name);
         summaries.push(AccountSummary {
             name: meta.name,
             email: meta.email,
@@ -549,6 +550,7 @@ pub async fn list_accounts(State(state): State<AppState>, _admin: Admin) -> Resp
             debug_port: meta.debug_port,
             jar_saved_at: meta.jar_saved_at,
             daemon_alive,
+            profile_login,
         });
     }
     Json(serde_json::json!({ "accounts": summaries })).into_response()
