@@ -174,11 +174,13 @@ def wait_for_login(distro, profile_wsl):
     print("✓ 浏览器就绪，等你在窗口里完成登录（最多 15 分钟）")
     deadline = time.time() + 15 * 60
     while time.time() < deadline:
+        # Edge/Chromium 的库在 Default/Network/Cookies，Google Chrome 在 Default/Cookies
         out, _ = wsl_bash(
             distro,
-            f"cp '{profile_wsl}/Default/Network/Cookies' /tmp/c.db 2>/dev/null "
-            f"&& grep -aq SAPISID /tmp/c.db && grep -aq '__Secure-1PSID' /tmp/c.db "
-            f"&& echo YES || echo NO",
+            "found=NO; for f in '" + profile_wsl + "/Default/Network/Cookies' '"
+            + profile_wsl + "/Default/Cookies'; do "
+            "[ -f \"$f\" ] && grep -aq SAPISID \"$f\" && "
+            "grep -aq '__Secure-1PSID' \"$f\" && found=YES; done; echo $found",
         )
         if out.endswith("YES"):
             return True
@@ -237,13 +239,13 @@ def main():
         print("\n× 超时未检测到登录（15 分钟）。重跑本工具即可重来。")
         sys.exit(1)
 
-    print("\n✓ 检测到登录完成，打包 profile（排除缓存）…")
-    time.sleep(3)  # 等最后的 Set-Cookie 落盘
+    print("\n✓ 检测到登录完成，关浏览器（资料落盘）并打包…")
+    wsl_bash(distro, f"pkill -f 'user-data-dir={profile_wsl}'", root=root_mode)
+    time.sleep(2)  # 给 SQLite 收尾时间
     out_win = os.path.join(PACKAGES_DIR, f"{name}.tgz")
     if not pack_profile(distro, profile_wsl, out_win, root_mode):
         print("× 打包失败")
         sys.exit(1)
-    wsl_bash(distro, f"pkill -f 'user-data-dir={profile_wsl}'", root=root_mode)  # 收工关浏览器
 
     size_mb = os.path.getsize(out_win) / 1024 / 1024
     fingerprint = hashlib.sha1(name.encode()).hexdigest()[:16]
