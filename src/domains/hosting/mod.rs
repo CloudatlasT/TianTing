@@ -98,7 +98,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/hosting/accounts/{name}/daemon",
-            post(handlers::start_daemon).fallback(method_not_allowed),
+            post(handlers::start_daemon)
+                .delete(handlers::stop_daemon)
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/hosting/accounts/{name}",

@@ -89,6 +89,7 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
     const ACTION_ICONS = {
       login: '<svg data-icon="login" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6.5 2H12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2 8h7M6.5 5.5 9 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
       delete: '<svg data-icon="delete" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.7 9a1 1 0 0 0 1 1h3.6a1 1 0 0 0 1-1l.7-9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      browser: '<svg data-icon="browser" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M1.5 5.5h13M4 4.2h.01M6 4.2h.01" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
     };
     const actions = items.map((item) => {
       const btn = document.createElement('div');
@@ -97,10 +98,13 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
       btn.setAttribute('aria-hidden', 'true');
       btn.style.top = `${item.offsetTop}px`;
       btn.style.height = `${item.offsetHeight}px`;
-      btn.innerHTML = ACTION_ICONS.login + ACTION_ICONS.delete;
+      btn.innerHTML = ACTION_ICONS.login + ACTION_ICONS.browser + ACTION_ICONS.delete;
       rail.appendChild(btn);
-      new MutationObserver(() => { btn.dataset.state = item.dataset.state || 'none'; })
-        .observe(item, { attributes: true, attributeFilter: ['data-state'] });
+      new MutationObserver(() => {
+        const acc = rosterData[items.indexOf(item)];
+        // profile 账号（真登录）动作钮进 profile 形态：浏览器开关 + 删除
+        btn.dataset.state = (acc && acc.profile_login) ? 'profile' : (item.dataset.state || 'none');
+      }).observe(item, { attributes: true, attributeFilter: ['data-state'] });
       return btn;
     });
 
@@ -787,15 +791,44 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
 
     // 点锁存的操作钮：登录=武装剪贴板监听（再点一次取消）；删除=执行动作
     actions.forEach((btn, i) => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (revealed !== i) return;
-        const action = (items[i].dataset.state || 'none') === 'none' ? 'login' : 'delete';
+        const icon = e.target instanceof Element
+          ? e.target.closest('svg[data-icon]')?.dataset.icon : null;
+        const isProfile = !!(rosterData[i] && rosterData[i].profile_login);
+        const action = isProfile
+          ? (icon === 'delete' ? 'delete' : 'browser')
+          : ((items[i].dataset.state || 'none') === 'none' ? 'login' : 'delete');
         if (action === 'login') {
           if (lastPointerType === 'touch') readOnce(i); // 手指点的：当下读一次剪贴板
           else armPaste(i); // 鼠标点的：等 Ctrl+V（窗口多窄都是电脑行为）
+        } else if (action === 'browser') {
+          // 守护浏览器开关：没跑就拉起（活卡现身），跑着就优雅关停
+          const accName = items[i].dataset.name;
+          items[i].classList.add('lamp-busy');
+          itemStatus(i, rosterData[i]?.daemon_alive ? '关停浏览器…' : '调起浏览器…');
+          try {
+            const res = await fetch(
+              `${API}/accounts/${encodeURIComponent(accName)}/daemon`,
+              { method: rosterData[i]?.daemon_alive ? 'DELETE' : 'POST' },
+            );
+            const out = await res.json().catch(() => ({}));
+            if (out.ok) {
+              console.info(out.needs_login
+                ? '[plove] 浏览器已拉起——在里面真登录一次（登录=活卡永生）'
+                : '[plove] 守护浏览器已就位/已关停');
+            } else {
+              console.info(`[plove] 浏览器调度失败：${out.error?.message ?? res.status}`);
+            }
+          } catch (err) {
+            console.info('[plove] 浏览器调度没通', String(err).slice(0, 60));
+          }
+          items[i].classList.remove('lamp-busy');
+          itemStatus(i, displayNameOf(i));
+          setTimeout(loadRoster, 1500); // 灯与信息栏随动
         } else {
-          fireAction(i);
+          fireAction(i); // 删除整套
         }
         closeReveal();
       });

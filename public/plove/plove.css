@@ -236,6 +236,19 @@ html[data-theme="day"] {
 
 .plove-rail-action[data-state]:not([data-state="none"]) svg[data-icon="login"] { display: none; }
 .plove-rail-action[data-state="none"] svg[data-icon="delete"] { display: none; }
+.plove-rail-action svg[data-icon="browser"] { display: none; }
+
+/* profile 形态（真登录账号）：浏览器开关 + 删除并排，钮身随内容加宽 */
+.plove-rail-action[data-state="profile"] {
+  width: auto;
+  padding: 0 10px;
+  gap: 10px;
+  display: grid;
+  grid-auto-flow: column;
+  place-items: center;
+}
+.plove-rail-action[data-state="profile"] svg[data-icon="browser"],
+.plove-rail-action[data-state="profile"] svg[data-icon="delete"] { display: block; }
 
 /* 聚焦光晕：细环贴边 + 外圈柔光，三色低饱和极光调，慢速漂移。
    出现/消散的节奏完全由悬停弹簧驱动——JS 把弹簧值折算成 --plove-glow(0..1)：

@@ -612,18 +612,35 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
     if !state.accounts.has(&name) {
         return ApiError::new("账号不存在", 404, "not_found").into_response();
     }
+    let port = state.accounts.port_for(&name);
+    let profile = state.accounts.browser_profile_dir(&name);
+    let needs_login = !state.accounts.profile_login(&name);
+
+    // 双路线：Chrome 布局 profile（Linux 家族）走 WSL 的 Linux Chrome；
+    // Edge 布局（贴 cookie 时代的 Windows 种子）走本机 Windows 浏览器
+    if daemon::profile_is_chrome_layout(&profile) {
+        let distro = daemon::wsl_detect_distro()
+            .await
+            .map_err(|detail| ApiError::new(&detail, 503, "wsl_missing"))?;
+        let profile_wsl = daemon::wsl_path(&profile);
+        daemon::wsl_spawn_chrome(&distro, &profile_wsl, port)
+            .await
+            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+        tracing::info!(account = %name, port, "WSL 守护浏览器拉起");
+        return Json(
+            serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "wsl" }),
+        )
+        .into_response();
+    }
+
     let Some(browser) = state.browser_exe.clone() else {
         return ApiError::new("未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）", 503, "browser_missing")
             .into_response();
     };
-    let port = state.accounts.port_for(&name);
-    let profile = state.accounts.browser_profile_dir(&name);
     match daemon::spawn_daemon(&browser, &profile, port, false).await {
         Ok(()) => {
             // 拉起即登录：profile 还空着（没登录过）才把当前罐补灌进去——
             // profile 里若已有登录痕迹，那是真登录的活卡，拿死罐覆盖等于杀号
-            let cookie_store = profile.join("Default").join("Network").join("Cookies");
-            let needs_login = !cookie_store.exists();
             if needs_login {
                 if let Some(jar) = state.accounts.load_jar(&name) {
                     if let Err(detail) = daemon::inject_cookies(port, &jar).await {
@@ -635,8 +652,35 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
             }
             // needs_login=true = 该账号还没在"它自己的守护浏览器"里真登录过——
             // 持久化的正道是人在这个窗口里登录一次（私钥落在服务器上，活卡永生）
-            Json(serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login })).into_response()
+            Json(serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "windows" })).into_response()
         }
         Err(detail) => ApiError::new(&detail, 502, "daemon_error").into_response(),
     }
+}
+
+/// 关停常驻浏览器（不删账号）：优雅关 + 兜底清理，profile 照常落盘。
+pub async fn stop_daemon(State(state): State<AppState>, _admin: Admin, Path(name): Path<String>) -> Response {
+    let state = match hosting(&state) {
+        Ok(hosting) => hosting,
+        Err(response) => return response,
+    };
+    if !state.accounts.has(&name) {
+        return ApiError::new("账号不存在", 404, "not_found").into_response();
+    }
+    let port = state.accounts.port_for(&name);
+    let profile = state.accounts.browser_profile_dir(&name);
+    if daemon::profile_is_chrome_layout(&profile) {
+        let distro = daemon::wsl_detect_distro()
+            .await
+            .map_err(|detail| ApiError::new(&detail, 503, "wsl_missing"))?;
+        let profile_wsl = daemon::wsl_path(&profile);
+        daemon::wsl_stop_chrome(&distro, &profile_wsl, port)
+            .await
+            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+    } else if daemon::debug_alive(port).await {
+        daemon::close_daemon(port)
+            .await
+            .map_err(|detail| ApiError::new(&detail, 502, "daemon_error"))?;
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
 }

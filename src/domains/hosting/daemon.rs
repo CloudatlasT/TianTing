@@ -271,6 +271,131 @@ pub fn good_domain(domain: &str) -> bool {
     domain == ".google.com" || domain == "google.com" || domain.ends_with("colab.research.google.com")
 }
 
+// ── WSL 账号浏览器（Linux profile 账号的守护：真登录的活卡住在 WSL 的
+//    Linux Chrome 里；服务器部署后同构替换为原生 Linux Chrome） ──
+
+pub const WSL_DISTRO: &str = "Ubuntu-Tianting";
+
+/// 跑一段 WSL bash（tokio 异步，root 可选，带超时）。
+async fn wsl_run(distro: &str, script: &str, root: bool, timeout_secs: u64) -> Result<String, String> {
+    use tokio::process::Command;
+    let mut args = vec!["-d".to_string(), distro.to_string()];
+    if root {
+        args.extend(["-u".to_string(), "root".to_string()]);
+    }
+    args.extend(["-e".to_string(), "bash".to_string(), "-c".to_string(), script.to_string()]);
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        Command::new("wsl").args(&args).output(),
+    )
+    .await
+    .map_err(|_| format!("wsl 超时（{timeout_secs}s）"))?
+    .map_err(|e| format!("wsl 调用失败: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// 探测 WSL 发行版：优先天庭专属，退回第一个已装发行版。
+pub async fn wsl_detect_distro() -> Result<String, String> {
+    use tokio::process::Command;
+    let probe = Command::new("wsl")
+        .args(["-d", WSL_DISTRO, "-e", "true"])
+        .output()
+        .await;
+    if let Ok(out) = probe {
+        if out.status.success() {
+            return Ok(WSL_DISTRO.to_string());
+        }
+    }
+    let listing = Command::new("wsl")
+        .args(["-l", "-q"])
+        .output()
+        .await
+        .map_err(|e| format!("wsl 调用失败: {e}"))?;
+    let u16s: Vec<u16> = listing
+        .stdout
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let first = String::from_utf16_lossy(&u16s)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .ok_or_else(|| "WSL 里没有任何发行版（先运行开通工具）".to_string())?
+        .to_string();
+    Ok(first)
+}
+
+/// Windows 路径 → WSL 路径（C:\x\y → /mnt/c/x/y）。
+pub fn wsl_path(win: &Path) -> String {
+    let s = win.to_string_lossy().replace('\\', "/");
+    let bytes = s.as_bytes();
+    if s.len() >= 2 && bytes[1] == b':' {
+        format!("/mnt/{}{}", (bytes[0] as char).to_ascii_lowercase(), &s[2..])
+    } else {
+        s
+    }
+}
+
+/// profile 是 Chrome 布局（Linux 家族）→ 守护走 WSL。
+pub fn profile_is_chrome_layout(profile: &Path) -> bool {
+    profile.join("Default/Cookies").is_file()
+}
+
+/// WSL 侧拉起 Chrome + socat 转发：Chrome 只绑 WSL 回环，NAT 下 Windows 够
+/// 不着；socat 在 0.0.0.0 架桥，Windows 侧经 localhostForwarding 直达。
+/// setsid 脱离会话——wsl.exe 退出后浏览器与转发照活（真常驻）。
+pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), String> {
+    if debug_alive(port).await {
+        return Ok(());
+    }
+    let _ = wsl_run(
+        distro,
+        "which socat >/dev/null 2>&1 || apt-get install -y -qq socat",
+        true,
+        180,
+    )
+    .await;
+    let script = format!(
+        "setsid google-chrome --user-data-dir='{p}' --password-store=basic --no-first-run \
+         --no-default-browser-check --no-sandbox --remote-debugging-port={port} \
+         about:blank </dev/null >/dev/null 2>&1 & \
+         setsid socat TCP-LISTEN:{port},bind=0.0.0.0,fork,reuseaddr \
+         TCP:127.0.0.1:{port} </dev/null >/dev/null 2>&1 &",
+        p = profile_wsl,
+        port = port
+    );
+    let mut child = tokio::process::Command::new("wsl")
+        .args(["-d", distro, "-u", "root", "-e", "bash", "-c", &script])
+        .spawn()
+        .map_err(|e| format!("WSL 浏览器拉起失败: {e}"))?;
+    std::mem::forget(child);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
+    while tokio::time::Instant::now() < deadline {
+        if debug_alive(port).await {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    Err("WSL 浏览器调试端口就绪超时（40s）".to_string())
+}
+
+/// WSL 侧优雅关停：CDP Browser.close（走转发）+ pkill 兜底（浏览器与转发都清）。
+pub async fn wsl_stop_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), String> {
+    let _ = close_daemon(port).await;
+    let _ = wsl_run(
+        distro,
+        &format!(
+            "pkill -f 'user-data-dir={p}' ; pkill -f 'TCP-LISTEN:{port}'",
+            p = profile_wsl,
+            port = port
+        ),
+        true,
+        15,
+    )
+    .await;
+    Ok(())
+}
+
 /// 从谷歌账号页的 innerText 里提取（显示名, 邮箱）对：页面上每个邮箱行，
 /// 它上面第一条非空行就是显示名。纯文本启发式，对谷歌改版有韧性。
 pub fn parse_account_pairs(text: &str) -> Vec<(String, String)> {
