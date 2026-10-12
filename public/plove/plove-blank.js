@@ -520,7 +520,8 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
       const jar = parseCookieJson(text);
       if (!jar) {
         blinkLamp(idx, 'red'); // 格式不对：红×2
-        console.info(`[plove] 栏目 ${idx + 1}：剪贴板里不是 cookie`);
+        console.info(`[plove] 栏目 ${idx + 1}：剪贴板里不是 cookie`
+          + `（前缀 ${text.slice(0, 24) || '空'}…，长度 ${text.length}）`);
         return;
       }
       const prevName = displayNameOf(idx);
