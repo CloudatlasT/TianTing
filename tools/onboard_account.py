@@ -13,6 +13,7 @@
 为什么是 Linux 浏览器：要托管的服务器是 Linux。cookie 加密跟操作系统走，
 Windows 生的 profile 服务器解不开；Linux 生 → Linux 用，同族通吃。
 """
+import asyncio
 import hashlib
 import os
 import subprocess
