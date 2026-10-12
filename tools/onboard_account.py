@@ -195,11 +195,18 @@ def pack_profile(distro, profile_wsl, out_win, root_mode=False):
     out_wsl = run(["wsl", "-d", distro, "-e", "wslpath", "-a", out_win]).stdout.decode(
         "utf-8", errors="ignore"
     ).strip()
+    excludes = " ".join(
+        "--exclude='profile/" + name + "'"
+        for name in [
+            "Cache", "Code Cache", "GrShaderCache", "GraphiteDawnCache",
+            "Crashpad", "optimization_guide_model_store", "component_crx_cache",
+            "WasmTtsEngine", "Safe Browsing", "OnDeviceHeadSuggestModel",
+            "BrowserMetrics-spare.pma", "ActorSafetyLists", "hyphen-data",
+            "ZxcvbnData", "EdgeCoupons", "SegmentationPlatform",
+        ]
+    )
     script = (
-        f"cd '{parent}' && tar -czf '{out_wsl}' "
-        f"--exclude='profile/Cache' --exclude='profile/Code Cache' "
-        f"--exclude='profile/GrShaderCache' --exclude='profile/GraphiteDawnCache' "
-        f"--exclude='profile/Crashpad' {base}"
+        f"cd '{parent}' && tar -czf '{out_wsl}' {excludes} {base}"
     )
     _, code = wsl_bash(distro, script, root=root_mode)
     return code == 0
