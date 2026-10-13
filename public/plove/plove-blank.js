@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
+console.info('[plove] 资产版本 20261014a（台账对账式铺列）');
 
 (() => {
   'use strict';
@@ -376,15 +376,20 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
         console.info('[plove] 台账没拉到（hosting API 没通？）');
         return;
       }
+      // 对账式铺列（幂等）：台账每 60s 自刷新反复跑，同一名字必须落回同一槽——
+      // 曾经"见空槽就填"，一分钟就把同一账号克隆进下一个空槽（实测 4 分钟四条）。
+      // 规则：槽位N 按名归位；其余名字先找同名占槽就地刷新，再按序填空槽
       const bound = new Set();
       for (const acc of roster) {
         const m = /^槽位([1-6])$/.exec(acc.name);
         let idx = -1;
         if (m) {
-          const want = Number(m[1]) - 1;
-          if (!bound.has(want) && !items[want].dataset.name) idx = want;
+          idx = Number(m[1]) - 1;
+          if (bound.has(idx)) idx = -1;
+        } else {
+          idx = items.findIndex((el, k) => !bound.has(k) && el.dataset.name === acc.name);
+          if (idx < 0) idx = items.findIndex((el, k) => !bound.has(k) && !el.dataset.name);
         }
-        if (idx < 0) idx = items.findIndex((el, k) => !bound.has(k) && !el.dataset.name);
         if (idx < 0) {
           console.info(`[plove] 台账：${acc.name} 没有槽位可落（面板只六条），先不铺`);
           continue;
@@ -396,6 +401,17 @@ console.info('[plove] 资产版本 20261013g（账号包粘贴导入）');
           + `，状态=${acc.state}${acc.daemon_alive ? '，浏览器在跑' : ''}`
         );
       }
+      // 台账里消失的名字松绑（别处删的号 → 槽位空出；清法与删除成功路径一致）
+      items.forEach((el, k) => {
+        if (!el.dataset.name || bound.has(k)) return;
+        console.info(`[plove] 台账：${el.dataset.name} 不在册，槽位${k + 1} 释放`);
+        delete el.dataset.name;
+        el.dataset.state = 'none';
+        el.querySelector('.plove-rail-name').textContent = '';
+        el.setAttribute('aria-label', `系统${CN[k]}`);
+        rosterData[k] = null;
+        if (selectedIndex === k) refreshLabel();
+      });
     };
     // 信息栏：选中账号的状态一行（数据来自台账，60s 自刷新）
     const statusStrip = document.getElementById('plove-status-strip');
