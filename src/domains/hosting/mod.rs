@@ -9,6 +9,7 @@ pub mod daemon;
 pub mod error;
 pub mod handlers;
 pub mod protocol;
+pub mod scheduler;
 
 use std::path::PathBuf;
 

@@ -182,6 +182,19 @@ async fn cdp_call(port: u16, method: &str, params: Value) -> Result<Value, Runti
     cdp_session_call(port, None, method, params).await
 }
 
+/// 访问一页并停留：开新标签 → 停留 dwell_ms（给页面交互/DBSC 轮换留时间）→
+/// 关页。管家呼吸用——活卡保鲜的物理动作（谷歌在页面交互中下发新票）。
+pub async fn page_visit(port: u16, url: &str, dwell_ms: u64) -> Result<(), RuntimeFailure> {
+    let created = cdp_call(port, "Target.createTarget", json!({ "url": url })).await?;
+    let target_id = created["targetId"]
+        .as_str()
+        .ok_or_else(|| daemon_failure("createTarget 缺 targetId"))?
+        .to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(dwell_ms)).await;
+    let _ = cdp_call(port, "Target.closeTarget", json!({ "targetId": target_id })).await;
+    Ok(())
+}
+
 /// 读一页的 innerText：开新标签页 → 等渲染 → 收文本 → 关页。
 /// 用于谷歌账号页这类"真实浏览器才肯给真页"的身份来源（纯协议请求会被
 /// 反爬壳打发去登录页）。

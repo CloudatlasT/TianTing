@@ -35,6 +35,9 @@ fn init_logging(log_dir: Option<PathBuf>) -> Option<tracing_appender::non_blocki
     guard
 }
 
+/// 管家停机令：axum serve 退出前触发呼吸窗口全部收班（静态槽，装配期写入）。
+static SHUTDOWN_HOSTING: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> = std::sync::OnceLock::new();
+
 #[tokio::main]
 async fn main() {
     let mut port: u16 = 8189;
@@ -137,6 +140,14 @@ async fn main() {
         Some(hosting) => {
             let accounts = hosting.accounts.list().len();
             tracing::info!(accounts, "账号托管域就绪");
+            // 管家上岗（第二层心脏）：呼吸窗口保鲜一切真登录账号。停机令由
+            // ctrl_c 令牌触发，随 axum serve 退出一起收班
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            tokio::spawn(tianting::domains::hosting::scheduler::run(
+                std::sync::Arc::new(hosting.clone()),
+                shutdown_rx,
+            ));
+            SHUTDOWN_HOSTING.set(shutdown_tx);
         }
         None => tracing::warn!("账号托管域装配失败，/api/hosting/* 将返回 503"),
     }
@@ -159,5 +170,10 @@ async fn main() {
     {
         tracing::error!(error = %error, "服务退出");
         std::process::exit(1);
+    }
+    // 服务退出：通知管家收班（呼吸窗口停排；守护浏览器留给 systemd/下次启动接管）
+    if let Some(shutdown) = SHUTDOWN_HOSTING.get() {
+        let _ = shutdown.send(true);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
 }
