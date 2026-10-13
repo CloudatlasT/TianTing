@@ -22,16 +22,19 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use super::daemon;
 use super::error::RuntimeFailure;
 use super::handlers::hosting;
-use crate::app::AppState;
+use crate::app::{Admin, AppState};
 
 const LOGIN_URL: &str = "https://accounts.google.com/SignInOptions?continue=https%3A%2F%2Fcolab.research.google.com%2F";
 
 /// CDP 长连的流类型（browser 级，TCP 直连调试口）。
 type CdpStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// 升级入口：GET /api/hosting/accounts/{name}/screen（Admin 门槛在路由层）。
+/// 升级入口：GET /api/hosting/accounts/{name}/screen。
+/// 门槛在本签名上（Admin 提取器随 WS 握手跑 FromRequestParts，cookie 会带上来）：
+/// 这扇窗=远程接管登录中的浏览器，比 cookie 罐敏感得多，绝不能裸奔。
 pub async fn screen_socket(
     State(state): State<AppState>,
+    _admin: Admin,
     Path(name): Path<String>,
     upgrade: WebSocketUpgrade,
 ) -> axum::response::Response {
@@ -198,6 +201,8 @@ async fn session(state: AppState, name: String, mut socket: WebSocket) {
 }
 
 /// CDP 长连上的单发一收（带 sessionId 路由；与 cdp_call 不同：连接不关）。
+/// 等回包途中撞见 screencast 帧必须就地 ack——帧不 ack，Chrome 就停推下一帧，
+/// 大窗画面冻结（帧从这条 stream 被"偷"走后主循环永远见不到，实测的坑）。
 fn rpc<'a>(
     sink: &'a mut futures_util::stream::SplitSink<CdpStream, WsMessage>,
     stream: &'a mut futures_util::stream::SplitStream<CdpStream>,
@@ -223,10 +228,21 @@ fn rpc<'a>(
                         Ok(value) => value,
                         Err(_) => continue,
                     };
-                    // 只认响应（有 id 的）；事件（screencast 帧等）跳过——它们由
-                    // 主循环消费，这里等的是请求的回包
+                    // 只认响应（有 id 的）；screencast 帧顺手 ack 后跳过——
+                    // 它们由主循环消费，这里等的是请求的回包
                     if frame.get("id").is_some_and(|id| id.is_i64()) {
                         return frame;
+                    }
+                    if frame["method"].as_str() == Some("Page.screencastFrame") {
+                        let ack = json!({
+                            "sessionId": frame["params"]["sessionId"].as_i64().unwrap_or(0)
+                        });
+                        let _ = sink
+                            .send(WsMessage::text(
+                                json!({ "id": next_id(), "method": "Page.screencastFrameAck", "params": ack })
+                                    .to_string(),
+                            ))
+                            .await;
                     }
                 }
                 Ok(Some(Ok(_))) => continue,
@@ -244,11 +260,9 @@ fn next_id() -> i64 {
 
 /// browser 级调试口的 ws 地址（与 cdp_session_call 同源，直连不走代理）。
 async fn browser_ws_url(port: u16) -> Result<String, RuntimeFailure> {
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-        .map_err(|e| RuntimeFailure::Daemon(format!("localhost client: {e}")))?;
-    let version: Value = http
+    use super::daemon::local_client;
+    let client = local_client().ok_or_else(|| RuntimeFailure::Daemon("本机 HTTP 客户端构建失败".into()))?;
+    let version: Value = client
         .get(format!("http://127.0.0.1:{port}/json/version"))
         .send()
         .await

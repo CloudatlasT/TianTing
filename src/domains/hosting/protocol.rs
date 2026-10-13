@@ -121,6 +121,8 @@ pub fn merge_set_cookies(jar: &mut CookieJar, response: &reqwest::Response) {
 #[derive(Clone)]
 pub struct RuntimeService {
     client: reqwest::Client,
+    /// 本机直连客户端（127.0.0.1 调试口——绝不能走代理，代理转不回本机）。
+    local: reqwest::Client,
     auth_user: u32,
 }
 
@@ -136,8 +138,17 @@ impl RuntimeService {
             client: builder
                 .build()
                 .map_err(|e| RuntimeFailure::Protocol(format!("HTTP 客户端构建失败: {e}")))?,
+            local: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .map_err(|e| RuntimeFailure::Protocol(format!("本机客户端构建失败: {e}")))?,
             auth_user,
         })
+    }
+
+    /// 本机直连客户端（CDP 调试口用；全站共享一个，不再每调用现建）。
+    pub fn local_client(&self) -> &reqwest::Client {
+        &self.local
     }
 
     async fn rpc(&self, jar: &CookieJar, method: &str, body: serde_json::Value) -> RpcVerdict {

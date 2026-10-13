@@ -324,4 +324,22 @@ async fn hosting_endpoints_require_admin_session() {
     )
     .await;
     assert_eq!(status, 401, "粘贴录入同样过管理员门槛");
+
+    // 屏窗 WS（screen）是登录窗本体——看得见画面、能打键鼠，比 cookie 罐敏感。
+    // 它的门槛在签名上（Admin 提取器），错过就成全站唯一裸端点（实测漏过）。
+    let (status, _) = send(
+        &router,
+        Request::builder()
+            .method("GET")
+            .uri("/api/hosting/accounts/槽位1/screen")
+            .header("host", "avum.cc")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 401, "登录窗 WS 同样过管理员门槛，绝不裸奔");
 }

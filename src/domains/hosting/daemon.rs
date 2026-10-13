@@ -31,6 +31,20 @@ fn wsl_failure(message: impl std::fmt::Display) -> RuntimeFailure {
     RuntimeFailure::Wsl(message.to_string())
 }
 
+/// 本机直连客户端（CDP 调试口）：全站共享一个，不再每调用现建。
+/// 构建失败返回 None——调用点按"调试口不可达"处理，不 panic。
+pub(crate) fn local_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 /// 浏览器定位：hosting.json 的 browser 最优先——服务器写本机 chrome 路径
 /// （或不写，走缺省探测），开发机写 "wsl:<发行版>"（见 spawn_daemon）。
 pub fn detect_browser(configured: Option<&str>) -> Option<String> {
@@ -53,11 +67,10 @@ pub fn detect_browser(configured: Option<&str>) -> Option<String> {
 
 /// 调试端口是否有浏览器在听（GET /json/version，直连不走代理）。
 pub async fn debug_alive(port: u16) -> bool {
+    let Some(client) = local_client() else {
+        return false;
+    };
     let url = format!("http://127.0.0.1:{port}/json/version");
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(800))
-        .build()
-        .expect("localhost client");
     matches!(client.get(&url).send().await, Ok(response) if response.status().is_success())
 }
 
@@ -122,11 +135,8 @@ async fn cdp_session_call(
     method: &str,
     params: Value,
 ) -> Result<Value, RuntimeFailure> {
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-        .map_err(|e| daemon_failure(format!("localhost client: {e}")))?;
-    let version: Value = http
+    let client = local_client().ok_or_else(|| daemon_failure("本机 HTTP 客户端构建失败"))?;
+    let version: Value = client
         .get(format!("http://127.0.0.1:{port}/json/version"))
         .send()
         .await

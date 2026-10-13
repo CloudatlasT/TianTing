@@ -3,7 +3,7 @@
 // 纯观感版（用户钦定）：后端接线全部移除——没有轮询、没有灯状态机、没有
 // 操作钮动作、没有登录窗。留下的只有特效：∞ 待机、悬停弹簧、聚焦光圈、
 // 拖出弹出的动作钮形态（纯视觉，不接任何行为）。
-console.info('[plove] 资产版本 20261014e（拖回收钮修复）');
+console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
 
 (() => {
   'use strict';
@@ -96,9 +96,6 @@ console.info('[plove] 资产版本 20261014e（拖回收钮修复）');
 
     const select = (i) => {
       if (i === selectedIndex) return;
-      if (pasteArmed >= 0) {
-        pasteArmed = -1; // 换选：粘贴等待随之取消
-      }
       items.forEach((el, k) => el.classList.toggle('is-selected', k === i));
       // 内容区归属切换：窗口挂账号标记。内容区具体渲染由后续版本定义
       const win = document.getElementById('plove-window');
@@ -109,7 +106,6 @@ console.info('[plove] 资产版本 20261014e（拖回收钮修复）');
       selectedIndex = i;
       console.info(`[plove] 选中系统 ${i + 1}`);
     };
-    let pasteArmed = -1;
 
     // 状态灯=按压反馈（用户钦定）：按住常亮、抬手瞬灭，单击就是一记麻利的闪。
     // 灯的本职是状态位（running绿/cooldown红/ready青/none灰），白只是按压瞬时态
@@ -150,12 +146,19 @@ console.info('[plove] 资产版本 20261014e（拖回收钮修复）');
       btn.className = 'plove-rail-action';
       btn.dataset.state = 'none';
       btn.setAttribute('aria-hidden', 'true');
-      btn.style.top = `${item.offsetTop}px`;
-      btn.style.height = `${item.offsetHeight}px`;
       btn.innerHTML = ACTION_ICONS.login;
       rail.appendChild(btn);
       return btn;
     });
+    // 动作钮贴条目几何：初次定位 + resize 时重算（条目高度随媒体查询变化）
+    const placeActions = () => {
+      items.forEach((item, i) => {
+        actions[i].style.top = `${item.offsetTop}px`;
+        actions[i].style.height = `${item.offsetHeight}px`;
+      });
+    };
+    placeActions();
+    window.addEventListener('resize', placeActions, { passive: true });
 
     // ---- 悬停弹簧主循环（临界阻尼+微过冲，见常数表） ----
     const tick = (now) => {

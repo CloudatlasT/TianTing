@@ -138,17 +138,20 @@ pub async fn rename_account(
 
 /// 验活 + 续命（续杯 2.0）：请求本身就会收到谷歌下发的新票，接住回写罐子——
 /// 罐子从此自己参与轮换，死卡变活卡。网络失败≠会话死亡，只认 AuthDead。
+/// 判死不回写：覆盖掉快照等于销毁"最后已知好票"，排障少一条线索。
 pub(crate) async fn jar_alive(
     state: &HostingState,
     name: &str,
     jar: &CookieJar,
 ) -> Result<(bool, CookieJar), RuntimeFailure> {
     let (verdict, updated) = state.runtime.user_info_alive(jar).await;
-    if updated != *jar {
-        let _ = state.accounts.save_jar(name, &updated);
-    }
     let alive = match verdict {
-        RpcVerdict::Ok(_) => true,
+        RpcVerdict::Ok(_) => {
+            if updated != *jar {
+                let _ = state.accounts.save_jar(name, &updated);
+            }
+            true
+        }
         RpcVerdict::AuthDead => false,
         RpcVerdict::Failed(detail) => return Err(RuntimeFailure::Upstream(detail)),
     };
@@ -343,14 +346,14 @@ async fn run_import(
         if let Some(dupe) = duplicate {
             emit(&tx, "merged", serde_json::json!({ "existing": dupe.name }));
             // 既有账号的常驻浏览器若活着先续杯（快照几分钟就陈，不能拿旧罐判生死）
-            let (dupe_alive, refreshed) = match refresh_and_validate(&state, &dupe.name).await {
+            let (dupe_alive, dupe_renewing) = match refresh_and_validate(&state, &dupe.name).await {
                 Ok((alive, _, source)) => (alive, source == "daemon"),
                 Err(_) => (false, false),
             };
             if dupe_alive {
                 emit(&tx, "done", serde_json::json!({
                     "ok": true, "alive": true, "duplicate": true,
-                    "existing": dupe.name, "email": email, "renewing": true,
+                    "existing": dupe.name, "email": email, "renewing": dupe_renewing,
                 }));
                 return;
             }
@@ -366,7 +369,6 @@ async fn run_import(
                 }));
                 return;
             }
-            let _ = refreshed;
         }
     }
     let was_new = !state.accounts.has(&name);
@@ -463,16 +465,37 @@ pub async fn profile_import(
             }
         };
         emit(&tx, "unpacking", serde_json::json!({}));
+        // 先解包到旁边的临时目录，成了才换位——直接 remove_dir_all 旧账再解包，
+        // 中途失败（磁盘满/包截断）就把账号本体（真登录 profile）毁没了。
         let profile_dir = hosting.accounts.browser_profile_dir(&name);
-        let _ = std::fs::remove_dir_all(&profile_dir); // 重导 = 整替换
-        match hosting.accounts.unpack_profile(&decoded, &profile_dir) {
+        let staging = profile_dir.with_extension("importing");
+        let _ = std::fs::remove_dir_all(&staging);
+        match hosting.accounts.unpack_profile(&decoded, &staging) {
             Ok(count) => {
-                if !hosting.accounts.has(&name) {
-                    let _ = hosting.accounts.create(&name);
+                let _ = std::fs::remove_dir_all(&profile_dir); // 重导 = 整替换（此刻新账已在手）
+                match std::fs::rename(&staging, &profile_dir) {
+                    Ok(()) => {
+                        if !hosting.accounts.has(&name) {
+                            let _ = hosting.accounts.create(&name);
+                        }
+                        emit(&tx, "done", serde_json::json!({ "ok": true, "imported": count }));
+                    }
+                    Err(error) => {
+                        // 换位失败（极少见）：把新包挪回去，别留 staging 垃圾
+                        let detail = format!("profile 换位失败: {error}");
+                        match std::fs::rename(&staging, &profile_dir) {
+                            Ok(()) => {}
+                            Err(_) => {
+                                let _ = std::fs::remove_dir_all(&staging);
+                            }
+                        }
+                        emit(&tx, "error", serde_json::json!({ "message": detail }));
+                        emit(&tx, "done", serde_json::json!({ "ok": false, "detail": detail }));
+                    }
                 }
-                emit(&tx, "done", serde_json::json!({ "ok": true, "imported": count }));
             }
             Err(detail) => {
+                let _ = std::fs::remove_dir_all(&staging); // 旧账原地不动
                 emit(&tx, "error", serde_json::json!({ "message": detail }));
                 emit(&tx, "done", serde_json::json!({ "ok": false, "detail": detail }));
             }
