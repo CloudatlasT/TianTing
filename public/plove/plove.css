@@ -98,8 +98,8 @@ html[data-theme="day"] {
   --identity-text-muted: var(--plove-text-muted);
 }
 
-/* 名称牌：大窗左上，与日月切换同水平、贴窗最左。无边框无底，只有字；
-   双击进编辑态（contenteditable），回车/失焦提交、Esc 取消（plove-blank.js） */
+/* 名称牌：大窗左上，与日月切换同水平、贴窗最左。无边框无底，只有字。
+   纯展示占位（后端接线已拆，等 UI 重设计重新定义） */
 .plove-window-name {
   position: absolute;
   top: 18px;               /* 与 .theme-toggle 同水平 */
@@ -110,7 +110,7 @@ html[data-theme="day"] {
   font-size: 13px;
   letter-spacing: 0.02em;
   opacity: 0.88;
-  outline: none;           /* 编辑态也不画框 */
+  outline: none;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -121,38 +121,6 @@ html[data-theme="day"] {
 .plove-window-name:empty::before {
   content: "—";
   opacity: 0.35;           /* 没选中时留一缕淡痕，牌位可被发现 */
-}
-
-.plove-window-name.is-editing {
-  cursor: text;
-  user-select: text;
-  opacity: 1;
-}
-
-/* 信息栏：名称牌右侧，选中账号的实时状态一行（状态/浏览器/登录痕迹）。
-   数据来自台账轮询（60s），VRM/GPU/ROM 等指标位等 metrics 通道捕获后追加 */
-.plove-status-strip {
-  position: absolute;
-  top: 22px;
-  right: 64px; /* 日月切换左侧 */
-  z-index: 3;
-  max-width: 40%;
-  font-size: 12px;
-  letter-spacing: 0.02em;
-  color: var(--plove-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  opacity: 0;
-  transition: opacity 0.25s ease;
-}
-
-.plove-status-strip.is-on {
-  opacity: 1;
-}
-
-.plove-status-strip .strip-live {
-  color: var(--plove-lamp-green);
 }
 
 /* 左列系统列表：贴顶六条矮宽横条。几何与窗口同呼吸——上沿对齐窗口上边、
@@ -232,46 +200,6 @@ html[data-theme="day"] {
   opacity: 1;
   pointer-events: auto;
   transform: scale(1) !important;
-}
-
-.plove-rail-action[data-state]:not([data-state="none"]) svg[data-icon="login"] { display: none; }
-.plove-rail-action[data-state="none"] svg[data-icon="delete"] { display: none; }
-.plove-rail-action svg[data-icon="browser"],
-.plove-rail-action svg[data-icon="screen"] { display: none; }
-
-/* profile 形态（真登录账号）：登录窗 + 浏览器开关 + 删除并排，钮身随内容加宽 */
-.plove-rail-action[data-state="profile"] {
-  width: auto;
-  padding: 0 10px;
-  gap: 10px;
-  display: grid;
-  grid-auto-flow: column;
-  place-items: center;
-}
-.plove-rail-action[data-state="profile"] svg[data-icon="screen"],
-.plove-rail-action[data-state="profile"] svg[data-icon="browser"],
-.plove-rail-action[data-state="profile"] svg[data-icon="delete"] { display: block; }
-
-/* 登录窗画布：铺满大窗（大窗物理抠空直透星野——登录窗是它的新住客）。
-   光标换 crosshair 提示"这是可操作的现场"而非贴图 */
-.strip-runtimes { display: flex; gap: 8px; margin-top: 4px; }
-.strip-runtime {
-  border: 1px solid var(--plove-lamp-amber, #c9a227);
-  background: none; color: inherit; font: inherit; font-size: 11px;
-  padding: 1px 8px; border-radius: 10px; cursor: pointer;
-}
-.strip-runtime:hover { background: rgba(201, 162, 39, 0.15); }
-.strip-runtime:disabled { opacity: 0.4; cursor: default; }
-
-canvas.plove-screen {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: none;
-  cursor: crosshair;
-  border-radius: var(--plove-radius, 8px);
-  z-index: 5;
 }
 
 /* 聚焦光晕：细环贴边 + 外圈柔光，三色低饱和极光调，慢速漂移。
@@ -357,26 +285,10 @@ canvas.plove-screen {
   box-shadow: 0 0 6px 1px color-mix(in srgb, var(--plove-lamp-red) 50%, transparent);
 }
 
+.plove-rail-item.lamp-flash .plove-dot,
 .plove-rail-item.lamp-flash .plove-rail-dot {
   background: #fff;
   box-shadow: 0 0 9px 2px rgba(255, 255, 255, 0.7);
-}
-
-/* 忙碌灯：验活+邮箱比对的往返期间琥珀常亮（用户钦定），结果出来换三色闪 */
-.plove-rail-item.lamp-busy .plove-rail-dot {
-  background: var(--plove-glow-a);
-  box-shadow: 0 0 9px 2px color-mix(in srgb, var(--plove-glow-a) 70%, transparent);
-}
-
-/* 三色结果灯（cookie 搬家反馈）：红=监听出错，绿=录入成功，白=会话不活 */
-.plove-rail-item.lamp-flash-red .plove-rail-dot {
-  background: #ff4d4f;
-  box-shadow: 0 0 9px 2px rgba(255, 77, 79, 0.7);
-}
-
-.plove-rail-item.lamp-flash-green .plove-rail-dot {
-  background: #4ade80;
-  box-shadow: 0 0 9px 2px rgba(74, 222, 128, 0.7);
 }
 
 /* 触摸屏：系统条加高一档，指头好落、点按容错大（桌面不动） */
