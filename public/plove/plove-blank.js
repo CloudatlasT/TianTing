@@ -3,7 +3,7 @@
 // 纯观感版（用户钦定）：后端接线全部移除——没有轮询、没有灯状态机、没有
 // 操作钮动作、没有登录窗。留下的只有特效：∞ 待机、悬停弹簧、聚焦光圈、
 // 拖出弹出的动作钮形态（纯视觉，不接任何行为）。
-console.info('[plove] 资产版本 20261014d（纯观感版：后端接线全拆）');
+console.info('[plove] 资产版本 20261014e（拖回收钮修复）');
 
 (() => {
   'use strict';
@@ -272,8 +272,17 @@ console.info('[plove] 资产版本 20261014d（纯观感版：后端接线全拆
       if (!active) return; // 没进拖拽：单击，交给 click 选择
       const el = items[index];
       if (pull >= PULL_GO) {
-        openReveal(index); // 拉过阈值：锁存敞开（纯视觉）
+        // 拉过阈值：锁存敞开——除非拖的是已敞开的那条且拉回去没过阈值：
+        // 手动拖回=收回（用户钦定语义），不是再锁一次
+        if (revealed === index && pull < PULL_GO * 2) {
+          closeReveal();
+        } else {
+          openReveal(index);
+        }
       } else {
+        // 没拉过阈值：条目弹回，钮随之收——若这正是敞开的那条，就是"拖回去"，
+        // is-open/opacity 一并清（否则钮悬在原处不消失，实测的 bug）
+        if (revealed === index) closeReveal();
         el.classList.remove('is-revealed');
         el.style.transform = '';
         actions[index].style.opacity = '';
