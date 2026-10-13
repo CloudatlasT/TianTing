@@ -10,6 +10,7 @@ pub mod error;
 pub mod handlers;
 pub mod protocol;
 pub mod scheduler;
+pub mod screen;
 
 use std::path::PathBuf;
 
@@ -104,6 +105,10 @@ pub fn router() -> Router<AppState> {
             post(handlers::start_daemon)
                 .delete(handlers::stop_daemon)
                 .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/hosting/accounts/{name}/screen",
+            get(screen::screen_socket).fallback(method_not_allowed),
         )
         .route(
             "/api/hosting/accounts/{name}",

@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261014a（台账对账式铺列）');
+console.info('[plove] 资产版本 20261014b（面板内登录窗）');
 
 (() => {
   'use strict';
@@ -90,6 +90,8 @@ console.info('[plove] 资产版本 20261014a（台账对账式铺列）');
       login: '<svg data-icon="login" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6.5 2H12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2 8h7M6.5 5.5 9 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
       delete: '<svg data-icon="delete" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.7 9a1 1 0 0 0 1 1h3.6a1 1 0 0 0 1-1l.7-9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
       browser: '<svg data-icon="browser" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M1.5 5.5h13M4 4.2h.01M6 4.2h.01" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+      // 登录窗：显示器里嵌一个人形——"人在场"的通道（真登录/将来开机器）
+      screen: '<svg data-icon="screen" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 14h4M8 12v2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="6.2" r="1.6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5.2 10.2c.6-1.4 4.9-1.4 5.6 0" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
     };
     const actions = items.map((item) => {
       const btn = document.createElement('div');
@@ -98,7 +100,7 @@ console.info('[plove] 资产版本 20261014a（台账对账式铺列）');
       btn.setAttribute('aria-hidden', 'true');
       btn.style.top = `${item.offsetTop}px`;
       btn.style.height = `${item.offsetHeight}px`;
-      btn.innerHTML = ACTION_ICONS.login + ACTION_ICONS.browser + ACTION_ICONS.delete;
+      btn.innerHTML = ACTION_ICONS.login + ACTION_ICONS.screen + ACTION_ICONS.browser + ACTION_ICONS.delete;
       rail.appendChild(btn);
       new MutationObserver(() => {
         const acc = rosterData[items.indexOf(item)];
@@ -805,6 +807,132 @@ console.info('[plove] 资产版本 20261014a（台账对账式铺列）');
       select(items.indexOf(el));
     });
 
+    // ── 登录窗：守护浏览器画面种进大窗（第二层→第三层的人在场的通道）──
+    // 帧：CDP screencast（静止零流量）；键鼠：Input.dispatch 原样注入，
+    // 坐标按画布与设备分辨率的缩放比反算。日常操作不走这里（纯协议）。
+    let screenState = null; // { ws, canvas, rect, devW, devH }
+    const openScreen = async (i) => {
+      const accName = items[i].dataset.name;
+      if (!accName) return;
+      if (screenState) { closeScreen(); return; } // 开着再点=收场
+      const win = document.getElementById('plove-window');
+      if (!win) return;
+      // 画布铺满大窗（大窗本就物理抠空直透星野——登录窗是它的新住客）
+      let canvas = win.querySelector('canvas.plove-screen');
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.className = 'plove-screen';
+        win.appendChild(canvas);
+      }
+      canvas.width = win.clientWidth;
+      canvas.height = win.clientHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#111';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#9aa';
+      ctx.font = '14px system-ui';
+      ctx.fillText('正在接通守护浏览器的画面…', 24, 40);
+      canvas.style.display = 'block';
+      itemStatus(i, '接通登录窗…');
+
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${proto}://${location.host}/api/hosting/accounts/${encodeURIComponent(accName)}/screen`);
+      screenState = { ws, canvas, win, devW: 0, devH: 0, item: i };
+      ws.onmessage = (evt) => {
+        let msg = null;
+        try { msg = JSON.parse(evt.data); } catch { return; }
+        if (msg.type === 'frame' && msg.data) {
+          const img = new Image();
+          img.onload = () => {
+            if (!screenState || screenState.ws !== ws) return;
+            screenState.devW = msg.w || img.width;
+            screenState.devH = msg.h || img.height;
+            ctx.fillStyle = '#111';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            // contain 适配：整页可见、比例不失真、留边居中
+            const scale = Math.min(canvas.width / screenState.devW, canvas.height / screenState.devH);
+            const dw = screenState.devW * scale;
+            const dh = screenState.devH * scale;
+            screenState.rect = { x: (canvas.width - dw) / 2, y: (canvas.height - dh) / 2, scale };
+            ctx.drawImage(img, screenState.rect.x, screenState.rect.y, dw, dh);
+          };
+          img.src = `data:image/jpeg;base64,${msg.data}`;
+        } else if (msg.type === 'error') {
+          console.info(`[plove] 登录窗：${msg.message}`);
+          itemStatus(i, msg.message);
+          closeScreen();
+        }
+      };
+      ws.onopen = () => {
+        console.info('[plove] 登录窗已接通——在画面里真登录一次（登录=活卡永生）；点画面外任意处或再点画面钮收场');
+        itemStatus(i, `${displayNameOf(i)} · 登录窗`);
+      };
+      ws.onclose = () => {
+        if (screenState && screenState.ws === ws) { screenState = null; }
+        canvas.style.display = 'none';
+      };
+    };
+    const closeScreen = () => {
+      if (!screenState) return;
+      const { ws, canvas } = screenState;
+      screenState = null;
+      try { ws.close(); } catch { /* 已断 */ }
+      canvas.style.display = 'none';
+      const i = items.indexOf(canvas.closest('.plove-window') ? canvas : null);
+      if (i >= 0) itemStatus(i, displayNameOf(i));
+    };
+    // 键鼠注入：pointer 事件 → Input.dispatchMouseEvent；键盘 → dispatchKeyEvent。
+    // 坐标：画布内位置 → 缩放比反算设备坐标（contain 留边不算）
+    const toDevice = (e) => {
+      if (!screenState || !screenState.rect) return null;
+      const canvas = screenState.canvas;
+      const b = canvas.getBoundingClientRect();
+      const px = ((e.clientX - b.left) / b.width) * canvas.width;
+      const py = ((e.clientY - b.top) / b.height) * canvas.height;
+      const { x, y, scale } = screenState.rect;
+      if (px < x || py < y || px > x + screenState.devW * scale || py > y + screenState.devH * scale) return null;
+      return { x: (px - x) / scale, y: (py - y) / scale };
+    };
+    document.addEventListener('pointerdown', (e) => {
+      if (!screenState) return;
+      if (!(e.target instanceof Element) || !e.target.closest('canvas.plove-screen')) {
+        closeScreen(); // 点画面外任意处收场
+        return;
+      }
+      const pos = toDevice(e);
+      if (!pos) return;
+      screenState.ws.send(JSON.stringify({ type: 'mouse', params: { type: 'mousePressed', x: pos.x, y: pos.y, button: 'left', clickCount: 1 } }));
+    }, true);
+    document.addEventListener('pointerup', (e) => {
+      if (!screenState || !(e.target instanceof Element) || !e.target.closest('canvas.plove-screen')) return;
+      const pos = toDevice(e);
+      if (!pos) return;
+      screenState.ws.send(JSON.stringify({ type: 'mouse', params: { type: 'mouseReleased', x: pos.x, y: pos.y, button: 'left', clickCount: 1 } }));
+    }, true);
+    document.addEventListener('pointermove', (e) => {
+      if (!screenState || !(e.target instanceof Element) || !e.target.closest('canvas.plove-screen')) return;
+      const pos = toDevice(e);
+      if (!pos) return;
+      screenState.ws.send(JSON.stringify({ type: 'mouse', params: { type: e.buttons ? 'mouseDragged' : 'mouseMoved', x: pos.x, y: pos.y, button: 'left', buttons: e.buttons } }));
+    }, true);
+    document.addEventListener('wheel', (e) => {
+      if (!screenState || !(e.target instanceof Element) || !e.target.closest('canvas.plove-screen')) return;
+      e.preventDefault();
+      const pos = toDevice(e);
+      if (!pos) return;
+      screenState.ws.send(JSON.stringify({ type: 'wheel', params: { x: pos.x, y: pos.y, deltaX: e.deltaX, deltaY: e.deltaY } }));
+    }, { passive: false, capture: true });
+    document.addEventListener('keydown', (e) => {
+      if (!screenState) return;
+      e.preventDefault();
+      screenState.ws.send(JSON.stringify({ type: 'key', params: { type: 'keyDown', key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, text: e.key.length === 1 ? e.key : undefined } }));
+    }, true);
+    document.addEventListener('keyup', (e) => {
+      if (!screenState) return;
+      e.preventDefault();
+      screenState.ws.send(JSON.stringify({ type: 'key', params: { type: 'keyUp', key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode } }));
+    }, true);
+
     // 点锁存的操作钮：登录=武装剪贴板监听（再点一次取消）；删除=执行动作
     actions.forEach((btn, i) => {
       btn.addEventListener('click', async (e) => {
@@ -814,11 +942,13 @@ console.info('[plove] 资产版本 20261014a（台账对账式铺列）');
           ? e.target.closest('svg[data-icon]')?.dataset.icon : null;
         const isProfile = !!(rosterData[i] && rosterData[i].profile_login);
         const action = isProfile
-          ? (icon === 'delete' ? 'delete' : 'browser')
+          ? (icon === 'delete' ? 'delete' : icon === 'screen' ? 'screen' : 'browser')
           : ((items[i].dataset.state || 'none') === 'none' ? 'login' : 'delete');
         if (action === 'login') {
           if (lastPointerType === 'touch') readOnce(i); // 手指点的：当下读一次剪贴板
           else armPaste(i); // 鼠标点的：等 Ctrl+V（窗口多窄都是电脑行为）
+        } else if (action === 'screen') {
+          openScreen(i); // 登录窗：把守护浏览器的画面种进大窗（人在场的活）
         } else if (action === 'browser') {
           // 守护浏览器开关：没跑就拉起（活卡现身），跑着就优雅关停
           const accName = items[i].dataset.name;

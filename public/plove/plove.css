@@ -236,9 +236,10 @@ html[data-theme="day"] {
 
 .plove-rail-action[data-state]:not([data-state="none"]) svg[data-icon="login"] { display: none; }
 .plove-rail-action[data-state="none"] svg[data-icon="delete"] { display: none; }
-.plove-rail-action svg[data-icon="browser"] { display: none; }
+.plove-rail-action svg[data-icon="browser"],
+.plove-rail-action svg[data-icon="screen"] { display: none; }
 
-/* profile 形态（真登录账号）：浏览器开关 + 删除并排，钮身随内容加宽 */
+/* profile 形态（真登录账号）：登录窗 + 浏览器开关 + 删除并排，钮身随内容加宽 */
 .plove-rail-action[data-state="profile"] {
   width: auto;
   padding: 0 10px;
@@ -247,8 +248,22 @@ html[data-theme="day"] {
   grid-auto-flow: column;
   place-items: center;
 }
+.plove-rail-action[data-state="profile"] svg[data-icon="screen"],
 .plove-rail-action[data-state="profile"] svg[data-icon="browser"],
 .plove-rail-action[data-state="profile"] svg[data-icon="delete"] { display: block; }
+
+/* 登录窗画布：铺满大窗（大窗物理抠空直透星野——登录窗是它的新住客）。
+   光标换 crosshair 提示"这是可操作的现场"而非贴图 */
+canvas.plove-screen {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  cursor: crosshair;
+  border-radius: var(--plove-radius, 8px);
+  z-index: 5;
+}
 
 /* 聚焦光晕：细环贴边 + 外圈柔光，三色低饱和极光调，慢速漂移。
    出现/消散的节奏完全由悬停弹簧驱动——JS 把弹簧值折算成 --plove-glow(0..1)：

@@ -219,7 +219,7 @@ fn touch_meta(state: &HostingState, name: &str, alive: bool, email: Option<Strin
     let _ = state.accounts.save_meta(&meta);
 }
 
-fn hosting<'s>(state: &'s AppState) -> Result<&'s HostingState, Response> {
+pub(crate) fn hosting<'s>(state: &'s AppState) -> Result<&'s HostingState, Response> {
     state
         .hosting
         .as_ref()
