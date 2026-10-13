@@ -351,8 +351,9 @@ pub fn profile_is_chrome_layout(profile: &Path) -> bool {
 }
 
 /// WSL 侧拉起 Chrome + socat 转发：Chrome 只绑 WSL 回环，NAT 下 Windows 够
-/// 不着；socat 在 0.0.0.0 架桥，Windows 侧经 localhostForwarding 直达。
-/// setsid 脱离会话——wsl.exe 退出后浏览器与转发照活（真常驻）。
+/// 不着；socat 桥绑 WSL 具体网卡 IP（bind 0.0.0.0 通配会与 Chrome 的回环绑定
+/// 同端口互斥——2026-10-14 实测静默失败，桥形同虚设），Windows 侧经
+/// localhostForwarding 直达。setsid 脱离会话——wsl.exe 退出后照活（真常驻）。
 pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Result<(), RuntimeFailure> {
     if debug_alive(port).await {
         return Ok(());
@@ -368,7 +369,7 @@ pub async fn wsl_spawn_chrome(distro: &str, profile_wsl: &str, port: u16) -> Res
         "setsid google-chrome --user-data-dir='{p}' --password-store=basic --no-first-run \
          --no-default-browser-check --no-sandbox --remote-debugging-port={port} \
          about:blank </dev/null >/dev/null 2>&1 & \
-         setsid socat TCP-LISTEN:{port},bind=0.0.0.0,fork,reuseaddr \
+         setsid socat TCP-LISTEN:{port},bind=$(hostname -I | awk '{{print $1}}'),fork,reuseaddr \
          TCP:127.0.0.1:{port} </dev/null >/dev/null 2>&1 &",
         p = profile_wsl,
         port = port

@@ -14,7 +14,10 @@ use sha1::{Digest, Sha1};
 use super::error::RuntimeFailure;
 
 pub const COLAB_ORIGIN: &str = "https://colab.research.google.com";
-pub const API_KEY: &str = "AIzaSyA2BvntLwNwFthUB4w6_Bhn0cMlVHwyaHc"; // 前端内置公共 key，人人相同
+// colab 前端内置公共 key（2026-10-14 从活体流量重新捕获：旧 key
+// AIzaSyA2Bvnt… 已被谷歌退役，带它一律 401 "missing authentication
+// credential"，与票的死活无关——换 key 前后实测见 docs/domains/hosting.md 坑账）
+pub const API_KEY: &str = "AIzaSyCN_sSPJMpYrAzC5AtTrltNC8oRmLtoqBk";
 const ENDPOINT: &str = "https://colab.clients6.google.com/$rpc/google.internal.colab.v1.RuntimeService/";
 
 /// 一个账号的 cookie 罐：从浏览器 profile 导出/粘贴，域内持久持有。
