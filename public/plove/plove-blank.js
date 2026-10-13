@@ -1,6 +1,6 @@
 // plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-console.info('[plove] 资产版本 20261014b（面板内登录窗）');
+console.info('[plove] 资产版本 20261014c（运行时台账+杀机）');
 
 (() => {
   'use strict';
@@ -415,8 +415,21 @@ console.info('[plove] 资产版本 20261014b（面板内登录窗）');
         if (selectedIndex === k) refreshLabel();
       });
     };
-    // 信息栏：选中账号的状态一行（数据来自台账，60s 自刷新）
-    const statusStrip = document.getElementById('plove-status-strip');
+    // 信息栏：选中账号的状态一行（数据来自台账，60s 自刷新）。
+    // 运行时行：选中且真登录的账号异步拉一次 colab VM 台账，点行可杀机
+    const runtimeCache = {}; // name → rows
+    const loadRuntimes = async (i) => {
+      const acc = rosterData[i];
+      if (!acc || !acc.profile_login) return;
+      const name = items[i].dataset.name;
+      try {
+        const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}/runtime`);
+        if (!res.ok) return;
+        const out = await res.json();
+        runtimeCache[name] = out.runtimes ?? [];
+        if (selectedIndex === i) renderStrip();
+      } catch { /* 协议层没通就算了：信息栏不因此报错 */ }
+    };
     const renderStrip = () => {
       if (!statusStrip) return;
       const acc = selectedIndex >= 0 ? rosterData[selectedIndex] : null;
@@ -434,7 +447,50 @@ console.info('[plove] 资产版本 20261014b（面板内登录窗）');
       if (!acc.profile_login) bits.push('<span style="color:var(--plove-lamp-red)">需要先真登录一次</span>');
       if (stateText) bits.push(stateText);
       statusStrip.innerHTML = bits.filter(Boolean).join(' · ');
-      statusStrip.classList.toggle('is-on', bits.length > 0);
+      // 运行时行（二次加载，异步补挂）：每台 VM 一行短名，点击 confirm 后杀机
+      const name = items[selectedIndex]?.dataset.name;
+      const runtimes = name ? runtimeCache[name] : null;
+      if (runtimes && runtimes.length) {
+        const row = document.createElement('div');
+        row.className = 'strip-runtimes';
+        runtimes.forEach((r) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'strip-runtime';
+          chip.textContent = r.short;
+          chip.title = '点击杀掉这台 VM（DeleteAssignment）';
+          chip.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!confirm(`杀掉运行时「${r.short}」？（账号 ${name} 的 VM，不可恢复）`)) return;
+            chip.disabled = true;
+            try {
+              const res = await fetch(`${API}/accounts/${encodeURIComponent(name)}/runtime/${encodeURIComponent(r.short)}/stop`, { method: 'POST' });
+              const out = await res.json().catch(() => ({}));
+              if (out.ok) {
+                runtimeCache[name] = (runtimeCache[name] ?? []).filter((x) => x.short !== r.short);
+                renderStrip();
+                console.info(`[plove] 运行时 ${r.short} 已杀`);
+              } else {
+                chip.disabled = false;
+                console.info(`[plove] 杀机失败：${out.error?.message ?? res.status}`);
+              }
+            } catch (err) {
+              chip.disabled = false;
+              console.info('[plove] 杀机没通', String(err).slice(0, 60));
+            }
+          });
+          row.appendChild(chip);
+        });
+        statusStrip.appendChild(row);
+      }
+      statusStrip.classList.toggle('is-on', true);
+      if (acc.profile_login && name && runtimeCache[name] === undefined && !acc.daemon_alive === false) {
+        // 有罐的账号补拉运行时（防抖：只在没缓存时拉）
+        if (!renderStrip._pulling) {
+          renderStrip._pulling = true;
+          loadRuntimes(selectedIndex).finally(() => { renderStrip._pulling = false; });
+        }
+      }
     };
 
     loadRoster();

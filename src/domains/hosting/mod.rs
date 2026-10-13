@@ -101,6 +101,14 @@ pub fn router() -> Router<AppState> {
             post(handlers::refresh).fallback(method_not_allowed),
         )
         .route(
+            "/api/hosting/accounts/{name}/runtime",
+            get(handlers::runtime_list).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/hosting/accounts/{name}/runtime/{short}/stop",
+            post(handlers::runtime_stop).fallback(method_not_allowed),
+        )
+        .route(
             "/api/hosting/accounts/{name}/daemon",
             post(handlers::start_daemon)
                 .delete(handlers::stop_daemon)

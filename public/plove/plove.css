@@ -254,6 +254,15 @@ html[data-theme="day"] {
 
 /* 登录窗画布：铺满大窗（大窗物理抠空直透星野——登录窗是它的新住客）。
    光标换 crosshair 提示"这是可操作的现场"而非贴图 */
+.strip-runtimes { display: flex; gap: 8px; margin-top: 4px; }
+.strip-runtime {
+  border: 1px solid var(--plove-lamp-amber, #c9a227);
+  background: none; color: inherit; font: inherit; font-size: 11px;
+  padding: 1px 8px; border-radius: 10px; cursor: pointer;
+}
+.strip-runtime:hover { background: rgba(201, 162, 39, 0.15); }
+.strip-runtime:disabled { opacity: 0.4; cursor: default; }
+
 canvas.plove-screen {
   position: absolute;
   inset: 0;

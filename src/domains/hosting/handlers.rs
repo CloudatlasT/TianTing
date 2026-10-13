@@ -670,3 +670,75 @@ pub async fn stop_daemon(State(state): State<AppState>, _admin: Admin, Path(name
     }
     Json(serde_json::json!({ "ok": true })).into_response()
 }
+
+// ── 运行时（第三层·操作层）：colab VM 的列与杀。开机（CreateAssignment）
+//    需要 reCAPTCHA 一次性令牌，只有真浏览器+人在场才产得出——它住 screen.rs
+//    的登录窗（人在场通道），不在这两个端点的辖区。 ──
+
+fn fresh_jar(state: &HostingState, name: &str) -> Result<CookieJar, ApiError> {
+    state
+        .accounts
+        .load_jar(name)
+        .filter(|jar| jar.is_plausible())
+        .ok_or_else(|| ApiError::new("该账号还没有可用的罐子（先让管家呼吸一次或导入）", 409, "no_jar"))
+}
+
+/// 运行时台账：该账号名下 colab VM 全列（ListAssignments 解析成面板行）。
+pub async fn runtime_list(State(state): State<AppState>, _admin: Admin, Path(name): Path<String>) -> Response {
+    let state = match hosting(&state) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
+    if !state.accounts.has(&name) {
+        return ApiError::new("账号不存在", 404, "not_found").into_response();
+    }
+    let jar = match fresh_jar(&state, &name) {
+        Ok(jar) => jar,
+        Err(response) => return response.into_response(),
+    };
+    match state.runtime.list_assignments(&jar).await {
+        RpcVerdict::Ok(raw) => {
+            let rows: Vec<serde_json::Value> = super::protocol::assignments_from_raw(&raw)
+                .iter()
+                .map(|assignment| {
+                    serde_json::json!({
+                        "short": assignment.short_name,
+                        "name": assignment.name,
+                        "runtimeUrl": assignment.runtime_url,
+                    })
+                })
+                .collect();
+            Json(serde_json::json!({ "ok": true, "runtimes": rows })).into_response()
+        }
+        RpcVerdict::AuthDead => ApiError::new("会话已死（罐子过期）——让管家呼吸一次复话", 401, "session_dead").into_response(),
+        RpcVerdict::Failed(detail) => RuntimeFailure::Upstream(detail).to_api().into_response(),
+    }
+}
+
+/// 杀运行时：DeleteAssignment（短名=钥匙，实捕获校准）。幂等——
+/// 谷歌对不存在的会话杀第二次也回成功。
+pub async fn runtime_stop(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path((name, short)): Path<(String, String)>,
+) -> Response {
+    let state = match hosting(&state) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
+    if !state.accounts.has(&name) {
+        return ApiError::new("账号不存在", 404, "not_found").into_response();
+    }
+    let jar = match fresh_jar(&state, &name) {
+        Ok(jar) => jar,
+        Err(response) => return response.into_response(),
+    };
+    match state.runtime.delete_assignment(&jar, &short).await {
+        RpcVerdict::Ok(_) => {
+            tracing::info!(account = %name, runtime = %short, "运行时已杀");
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        RpcVerdict::AuthDead => ApiError::new("会话已死（罐子过期）", 401, "session_dead").into_response(),
+        RpcVerdict::Failed(detail) => RuntimeFailure::Upstream(detail).to_api().into_response(),
+    }
+}
