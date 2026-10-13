@@ -141,6 +141,25 @@ debugPort/email/时间戳/最近验活）；**浏览器持久资料（登录态�
    （"正在现有浏览器会话中打开"），独立实例起不来、调试端口永不就绪。headless
    无此坑。对策：浏览器 profile 一律住 ASCII 哈希路径（`browser_profile_dir`），
    灌种（seed_browser）一律 headless 零可见窗口，有头守护用 ASCII 路径。
+10. **API key 会被退役**（2026-10-14 实证）：协议层带的 colab 前端公共 key
+    （AIzaSyA2Bvnt…，捕获时代记的"人人相同"）被谷歌下线，带它一律 401
+    "missing authentication credential"——**与票的死活毫无关系**，极易误判成
+    会话死亡。从 colab 活体流量重新捕获新 key（`?key=` 或 `X-Goog-Api-Key`
+    两形态均 200）。判死之前先怀疑 key。
+11. **Cookie 头混域 = 哈希对不上**（2026-10-14 实证）：SAPISIDHASH 的服务端
+    验证会拿请求 Cookie 里它解析到的那份值重算——罐头里若混入 `.youtube.com`
+    的同名票（值不同），服务器取错一份即 401。`good_domain` 的域过滤不是洁癖，
+    是生死线；自制探针复现 401 时先查自己的 Cookie 头有没有混域。
+12. **socat 桥 bind 0.0.0.0 = 静默失败**（2026-10-14 实证）：Chrome 调试口只绑
+    WSL 回环；socat 用 0.0.0.0 通配绑同端口与之互斥（Linux 通配/具体互斥），
+    bind 失败还被后台重定向吞掉——桥形同虚设。改绑 `$(hostname -I)` 具体 IP。
+    另：Windows→WSL 的 localhostForwarding 实测可达（daemon 用 127.0.0.1 寻址
+    成立），桥只是双保险。
+13. **活卡 40 小时实证**（2026-10-14）：muxue 开通工具真登录后 profile 闲置
+    ~40h，Gmail 前门直进收件箱（账号层活着）、GetUserInfo/ListAssignments 200
+    带全量算力清单（colab 授权层跟着账号活，无需单独"再登录一次"）；Cookies 库
+    里 `__Secure-1PSIDCC` 建于闲置中途（DBSC 轮换事件）——设备凭证在无头闲置期
+    也续过命。教条"真登录=活卡"账号层与 colab 层双双成立。
 
 ## 下一步（见 路线图.md H 节）
 
