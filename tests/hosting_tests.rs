@@ -259,6 +259,42 @@ async fn headless_spawn_survives_unicode_profile_path() {
     let _ = tianting::domains::hosting::daemon::close_daemon(port).await;
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn wsl_dev_channel_spawn_and_stop() {
+    // 单一路径的 dev 分支：browser="wsl:<发行版>" 经 WSL 拉起同构的 Linux
+    // Chrome（与服务器同为 Linux 家族），收兵走 CDP 优雅关 + pkill 兜底。
+    // 仅开发机可跑（需要 WSL + Linux Chrome）。
+    // 前置初始化：9p（/mnt/c）上的全新 profile 在 setsid 脱离会话里首建易
+    // 夭折（2026-10-14 实测），先前台建好再后台拉起——生产 ext4 无此坑。
+    // ASCII 路径：wsl 参数链路上中文会烂（坑 9 同族）。
+    let Some(browser) = tianting::domains::hosting::daemon::detect_browser(Some("wsl:Ubuntu-Tianting")) else {
+        return;
+    };
+    let dir = tempfile::tempdir_in("data/wsl").expect("temp");
+    let profile = dir.path().join("profile");
+    let wsl_profile = profile
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replacen("C:/", "/mnt/c/", 1);
+    let _ = std::process::Command::new("wsl").args([
+        "-d", "Ubuntu-Tianting", "-u", "root", "-e", "bash", "-c",
+        &format!(
+            "timeout 8 google-chrome --user-data-dir='{wsl_profile}' --password-store=basic --no-first-run --no-sandbox --headless=new about:blank >/dev/null 2>&1; true"
+        ),
+    ]).status();
+    let port = 9399;
+    tianting::domains::hosting::daemon::spawn_daemon(&browser, &profile, port, true)
+        .await
+        .expect("wsl 通道应拉起 Linux Chrome");
+    assert!(tianting::domains::hosting::daemon::debug_alive(port).await);
+    tianting::domains::hosting::daemon::stop_daemon(Some(&browser), &profile, port)
+        .await
+        .expect("收兵应成功");
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(!tianting::domains::hosting::daemon::debug_alive(port).await, "收兵后端口应已无主");
+}
+
 #[tokio::test]
 async fn hosting_endpoints_require_admin_session() {
     let router = harness();

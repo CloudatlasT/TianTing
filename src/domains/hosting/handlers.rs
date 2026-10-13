@@ -620,27 +620,14 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
     let profile = state.accounts.browser_profile_dir(&name);
     let needs_login = !state.accounts.profile_login(&name);
 
-    // 双路线：Chrome 布局 profile（Linux 家族）走 WSL 的 Linux Chrome；
-    // Edge 布局（贴 cookie 时代的 Windows 种子）走本机 Windows 浏览器
-    if daemon::profile_is_chrome_layout(&profile) {
-        let distro = match daemon::wsl_detect_distro().await {
-            Ok(d) => d,
-            Err(error) => return error.to_api().into_response(),
-        };
-        let profile_wsl = daemon::wsl_path(&profile);
-        if let Err(error) = daemon::wsl_spawn_chrome(&distro, &profile_wsl, port).await {
-            return error.to_api().into_response();
-        }
-        tracing::info!(account = %name, port, "WSL 守护浏览器拉起");
-        return Json(
-            serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "wsl" }),
+    // 单一路径：browser 由配置/探测决定（服务器=本机 chrome，开发机=wsl:发行版）
+    let Some(browser) = state.browser_exe.clone() else {
+        return ApiError::new(
+            "浏览器未定位（hosting.json 的 browser：服务器写 google-chrome 路径，开发机写 wsl:发行版）",
+            503,
+            "browser_missing",
         )
         .into_response();
-    }
-
-    let Some(browser) = state.browser_exe.clone() else {
-        return ApiError::new("未找到 Chrome/Edge（hosting.json 的 browser 可指定路径）", 503, "browser_missing")
-            .into_response();
     };
     match daemon::spawn_daemon(&browser, &profile, port, false).await {
         Ok(()) => {
@@ -655,9 +642,13 @@ pub async fn start_daemon(State(state): State<AppState>, _admin: Admin, Path(nam
             } else {
                 tracing::info!(account = %name, "profile 已有登录痕迹，跳过补灌（保真登录）");
             }
+            tracing::info!(account = %name, port, browser = %browser, "守护浏览器拉起");
             // needs_login=true = 该账号还没在"它自己的守护浏览器"里真登录过——
             // 持久化的正道是人在这个窗口里登录一次（私钥落在服务器上，活卡永生）
-            Json(serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "windows" })).into_response()
+            Json(
+                serde_json::json!({ "ok": true, "port": port, "needs_login": needs_login, "kind": "daemon" }),
+            )
+            .into_response()
         }
         Err(error) => error.to_api().into_response(),
     }
@@ -674,19 +665,8 @@ pub async fn stop_daemon(State(state): State<AppState>, _admin: Admin, Path(name
     }
     let port = state.accounts.port_for(&name);
     let profile = state.accounts.browser_profile_dir(&name);
-    if daemon::profile_is_chrome_layout(&profile) {
-        let distro = match daemon::wsl_detect_distro().await {
-            Ok(d) => d,
-            Err(error) => return error.to_api().into_response(),
-        };
-        let profile_wsl = daemon::wsl_path(&profile);
-        if let Err(error) = daemon::wsl_stop_chrome(&distro, &profile_wsl, port).await {
-            return error.to_api().into_response();
-        }
-    } else if daemon::debug_alive(port).await {
-        if let Err(error) = daemon::close_daemon(port).await {
-            return error.to_api().into_response();
-        }
+    if let Err(error) = daemon::stop_daemon(state.browser_exe.as_deref(), &profile, port).await {
+        return error.to_api().into_response();
     }
     Json(serde_json::json!({ "ok": true })).into_response()
 }

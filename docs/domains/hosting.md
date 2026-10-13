@@ -160,6 +160,13 @@ debugPort/email/时间戳/最近验活）；**浏览器持久资料（登录态�
     带全量算力清单（colab 授权层跟着账号活，无需单独"再登录一次"）；Cookies 库
     里 `__Secure-1PSIDCC` 建于闲置中途（DBSC 轮换事件）——设备凭证在无头闲置期
     也续过命。教条"真登录=活卡"账号层与 colab 层双双成立。
+14. **wsl.exe 会话瞬时退出 = 婴孩 chrome 遭殃**（2026-10-14，第〇刀实测）：
+    dev 通道里 bash 发完 setsid 立即退出的话，wsl.exe 拆会话的竞态会带走刚
+    fork、尚未完成 detach 的 chrome——老 profile 就绪快赢得过比赛，新 profile
+    初始化慢就输。修法：脚本内自己 curl 轮询等端口再退，会话不提前死，竞态
+    不存在。另：/mnt/c（9p）上的全新 profile 首建不可靠，首建先前台初始化；
+    生产 ext4 无此坑。dev 通道入口：hosting.json 的 browser 写
+    `"wsl:<发行版>"`（服务器写本机 chrome 路径或省略走探测）。
 
 ## 下一步（见 路线图.md H 节）
 
