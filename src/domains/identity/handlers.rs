@@ -7,10 +7,10 @@ use crate::domains::identity::model::AuthSuccess;
 use crate::domains::identity::validation::Username;
 use crate::domains::mail::{resolve_display_name, MailDeliveryError, Mailer};
 use crate::kernel::http::errors::{internal_error, ApiError};
-use crate::kernel::http::extract::json_payload;
-use crate::kernel::http::site::{client_address, cookie_value, Site};
+use crate::kernel::http::extract::{ClientAddress, CookieToken, JsonPayload};
+use crate::kernel::http::site::Site;
 use crate::kernel::limiter::RateLimitError;
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -68,19 +68,15 @@ fn auth_rate_error(error: RateLimitError) -> ApiError {
 
 async fn authenticate(
     session: Session,
-    request: Request,
+    site: Site,
+    client: ClientAddress,
+    CookieToken(old_token): CookieToken,
+    payload: JsonPayload,
     email_required: bool,
     success_status: StatusCode,
 ) -> Response {
-    let Some(site) = request.extensions().get::<Site>().cloned() else {
-        return internal_error().into_response();
-    };
-    let client = client_address(&request, &site);
-    let old_token = cookie_value(&request, site.cookie);
-    let payload = match json_payload(request, &site.origin).await {
-        Ok(payload) => payload,
-        Err(error) => return error.into_response(),
-    };
+    let client = client.0;
+    let payload = payload.0;
     let expected: HashSet<String> = if email_required {
         ["username", "password", "email", "code"]
             .into_iter()
@@ -150,12 +146,33 @@ async fn authenticate(
     }
 }
 
-pub async fn register(State(state): State<AppState>, request: Request) -> Response {
-    authenticate(Session::from(&state), request, true, StatusCode::CREATED).await
+pub async fn register(
+    State(state): State<AppState>,
+    site: Site,
+    client: ClientAddress,
+    token: CookieToken,
+    payload: JsonPayload,
+) -> Response {
+    authenticate(
+        Session::from(&state),
+        site,
+        client,
+        token,
+        payload,
+        true,
+        StatusCode::CREATED,
+    )
+    .await
 }
 
-pub async fn login(State(state): State<AppState>, request: Request) -> Response {
-    authenticate(Session::from(&state), request, false, StatusCode::OK).await
+pub async fn login(
+    State(state): State<AppState>,
+    site: Site,
+    client: ClientAddress,
+    token: CookieToken,
+    payload: JsonPayload,
+) -> Response {
+    authenticate(Session::from(&state), site, client, token, payload, false, StatusCode::OK).await
 }
 
 enum DeliveryFailure {
@@ -175,15 +192,13 @@ impl From<StoreError> for DeliveryFailure {
     }
 }
 
-pub async fn email_code(State(state): State<AppState>, request: Request) -> Response {
-    let Some(site) = request.extensions().get::<Site>().cloned() else {
-        return internal_error().into_response();
-    };
-    let client = client_address(&request, &site);
-    let payload = match json_payload(request, &site.origin).await {
-        Ok(payload) => payload,
-        Err(error) => return error.into_response(),
-    };
+pub async fn email_code(
+    State(state): State<AppState>,
+    client: ClientAddress,
+    payload: JsonPayload,
+) -> Response {
+    let client = client.0;
+    let payload = payload.0;
     // 允许 {"email"} 或 {"email","username"}：username 仅用于邮件内展示名。
     let keys = payload.as_object().map(|object| object.len());
     let has_email = payload.get("email").is_some();
@@ -249,15 +264,13 @@ pub async fn email_code(State(state): State<AppState>, request: Request) -> Resp
 
 /// 用户名占用静默检索（注册表单防撞名）。只回答"是否已被占用"：
 /// 形状不合法一律返回未占用——半截输入不亮红叉，完整校验由提交时负责。
-pub async fn username_check(State(state): State<AppState>, request: Request) -> Response {
-    let Some(site) = request.extensions().get::<Site>().cloned() else {
-        return internal_error().into_response();
-    };
-    let client = client_address(&request, &site);
-    let payload = match json_payload(request, &site.origin).await {
-        Ok(payload) => payload,
-        Err(error) => return error.into_response(),
-    };
+pub async fn username_check(
+    State(state): State<AppState>,
+    client: ClientAddress,
+    payload: JsonPayload,
+) -> Response {
+    let client = client.0;
+    let payload = payload.0;
     let raw = payload
         .as_object()
         .filter(|object| object.len() == 1)
@@ -285,11 +298,8 @@ pub async fn username_check(State(state): State<AppState>, request: Request) -> 
     Json(body).into_response()
 }
 
-pub async fn me(State(state): State<AppState>, request: Request) -> Response {
-    let Some(site) = request.extensions().get::<Site>().cloned() else {
-        return internal_error().into_response();
-    };
-    let Some(token) = cookie_value(&request, site.cookie) else {
+pub async fn me(State(state): State<AppState>, CookieToken(token): CookieToken) -> Response {
+    let Some(token) = token else {
         return ApiError::new("请先登录", 401, "unauthenticated").into_response();
     };
     let store = state.identity.store.clone();
@@ -303,15 +313,13 @@ pub async fn me(State(state): State<AppState>, request: Request) -> Response {
     }
 }
 
-pub async fn logout(State(state): State<AppState>, request: Request) -> Response {
-    let Some(site) = request.extensions().get::<Site>().cloned() else {
-        return internal_error().into_response();
-    };
-    let token = cookie_value(&request, site.cookie);
-    let payload = match json_payload(request, &site.origin).await {
-        Ok(payload) => payload,
-        Err(error) => return error.into_response(),
-    };
+pub async fn logout(
+    State(state): State<AppState>,
+    site: Site,
+    CookieToken(token): CookieToken,
+    payload: JsonPayload,
+) -> Response {
+    let payload = payload.0;
     if payload.as_object().map(|object| object.len()) != Some(0) {
         return ApiError::new("退出请求应为空对象", 400, "invalid_fields").into_response();
     }

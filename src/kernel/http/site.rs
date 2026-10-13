@@ -69,13 +69,21 @@ pub fn request_site(
 }
 
 pub fn client_address(request: &Request, site: &Site) -> String {
-    let peer = request
-        .extensions()
+    client_address_in(request.extensions(), request.headers(), site)
+}
+
+/// Parts 直取版：提取器（只有 Parts，没有完整 Request）与上面共用同一套解析。
+pub fn client_address_in(
+    extensions: &http::Extensions,
+    headers: &axum::http::HeaderMap,
+    site: &Site,
+) -> String {
+    let peer = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip().to_string())
         .unwrap_or_else(|| "testclient".to_string());
     if site.secure && (peer == "127.0.0.1" || peer == "::1") {
-        if let Some(forwarded) = request.headers().get("cf-connecting-ip") {
+        if let Some(forwarded) = headers.get("cf-connecting-ip") {
             if let Ok(text) = forwarded.to_str() {
                 if text.parse::<std::net::IpAddr>().is_ok() {
                     return text.to_string();
