@@ -5,7 +5,7 @@ edition = "2021"
 default-run = "tianting"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 scrypt = "0.11"
