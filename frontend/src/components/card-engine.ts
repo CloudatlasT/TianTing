@@ -484,9 +484,11 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   // （pointer 系：鼠标/触摸/触控笔统一事件流，触摸拖动不再只响应首点）
   let lastClientX: number | null = null;
   let lastClientY: number | null = null;
+  let lastPointerType = 'mouse';
   const recordPointer = (e: PointerEvent) => {
     lastClientX = e.clientX;
     lastClientY = e.clientY;
+    lastPointerType = e.pointerType;
   };
   window.addEventListener('pointermove', recordPointer, { passive: true });
 
@@ -702,6 +704,9 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   // 揭开后的追位：指针停在卡内→接管滑向指针；停在卡外→接外围跟随档。
   // 跟随本身挂在 pointermove 上，指针不动就没有事件，卡面永远对不准指针
   const catchUpToPointer = () => {
+    // 触屏/笔不追位：揭开后的那一"点"只是把蒙版点开，卡面不该朝触点歪过去；
+    // 之后真正拖动时 pointermove 照常驱动跟随，手感不受影响
+    if (lastPointerType === 'touch' || lastPointerType === 'pen') return;
     if (lastClientX === null || lastClientY === null) return;
     const rect = cardWrap.getBoundingClientRect();
     const inside =
@@ -822,22 +827,29 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   // 拖拽指针记账：cancel 只认拖拽中那根指针（多指误触不许掀桌）；
   // 卡上起手的拖拽捕获指针——拖出卡面事件流不断，跟手到底
   let activePointerId: number | null = null;
-  // 触摸点按短辉（用户钦定）：触屏没有 hover，粘滞 hover 已在 CSS 封死；
-  // 点一下亮 ~0.6s 再熄，作为按下的即时反馈
-  let tapGlowTimer: ReturnType<typeof setTimeout> | null = null;
-  const flashTapGlow = () => {
+  // 触摸按压辉光：按住常亮，抬指才熄（用户钦定），不用定时器——长按滑动
+  // 不会自己黑掉。触摸用 touch 流记账：个别浏览器拖拽中会 pointercancel
+  // 掐断 pointer 流，而 touch 流仍在，touchend 才是真正的抬指信号；
+  // 笔没有 touch 流，走自己的 pointer 记账；鼠标走原生 hover
+  let glowPointerId: number | null = null; // 仅笔
+  const pressGlowOn = () => {
     if (modeRef.current !== 'active') return;
-    cardWrap.classList.add('is-tapped');
-    if (tapGlowTimer !== null) clearTimeout(tapGlowTimer);
-    tapGlowTimer = setTimeout(() => {
-      cardWrap.classList.remove('is-tapped');
-      tapGlowTimer = null;
-    }, 600);
+    cardWrap.classList.add('is-pressed');
+  };
+  const pressGlowOff = () => {
+    glowPointerId = null;
+    cardWrap.classList.remove('is-pressed');
+  };
+  const onCardTouchStart = () => pressGlowOn();
+  const onWindowTouchEnd = (e: TouchEvent) => {
+    if (e.touches.length === 0) pressGlowOff();
   };
   const onCardPointerDown = (e: PointerEvent) => {
     activePointerId = e.pointerId;
-    // 点按短辉：触摸/笔触发，鼠标走原生 hover
-    if (e.pointerType !== 'mouse') flashTapGlow();
+    if (e.pointerType === 'pen') {
+      glowPointerId = e.pointerId;
+      pressGlowOn();
+    }
     // 磨砂盖卡在场（待机/休眠/开机）不捕获：盖层是卡的子元素，pointerdown 一
     // 冒泡到这里就被捕获，后续 pointerup/click 全被重定向到 cardWrap——盖层的
     // "轻触签到/唤醒"点击永远收不到（真实输入被偷，合成 dispatch 测不出）。
@@ -847,18 +859,23 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   };
   const onWindowPointerUp = (e: PointerEvent) => {
     releaseManual(e);
+    if (e.pointerId === glowPointerId) pressGlowOff();
     if (e.pointerId === activePointerId) activePointerId = null;
   };
   const onWindowPointerCancel = (e: PointerEvent) => {
     releaseManual(e);
+    if (e.pointerId === glowPointerId) pressGlowOff();
     if (e.pointerId !== activePointerId) return;
     activePointerId = null;
     // 不再立即回正：cancel 后 touch 流仍在续喂弹簧（见 onStageTouchMove），
     // 手指没抬就跟手到底，收尾交给放平定时
   };
   cardWrap.addEventListener('pointerdown', onCardPointerDown);
+  cardWrap.addEventListener('touchstart', onCardTouchStart, { passive: true });
   window.addEventListener('pointerup', onWindowPointerUp);
   window.addEventListener('pointercancel', onWindowPointerCancel);
+  window.addEventListener('touchend', onWindowTouchEnd, { passive: true });
+  window.addEventListener('touchcancel', onWindowTouchEnd, { passive: true });
 
   // 背景触点也接管：触屏没有 hover/leave 语义，首次按压就在卡外时，
   // 外围跟随得显式挂上（之后跟随/体感/回正走同一条编排）。
@@ -918,8 +935,11 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
     window.removeEventListener('pointerdown', requestGyro);
     screen.orientation?.removeEventListener('change', onOrientationChange);
     cardWrap.removeEventListener('pointerdown', onCardPointerDown);
+    cardWrap.removeEventListener('touchstart', onCardTouchStart);
     window.removeEventListener('pointerup', onWindowPointerUp);
     window.removeEventListener('pointercancel', onWindowPointerCancel);
+    window.removeEventListener('touchend', onWindowTouchEnd);
+    window.removeEventListener('touchcancel', onWindowTouchEnd);
     if (stage) {
       stage.removeEventListener('pointerdown', onStagePointerDown);
       stage.removeEventListener('touchmove', onStageTouchMove);
@@ -928,8 +948,7 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
     window.removeEventListener('pointermove', recordPointer);
     if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
     if (flatTimer !== null) clearTimeout(flatTimer);
-    if (tapGlowTimer !== null) clearTimeout(tapGlowTimer);
-    cardWrap.classList.remove('is-tapped');
+    cardWrap.classList.remove('is-pressed');
     if (springRaf !== null) cancelAnimationFrame(springRaf);
   };
 }
