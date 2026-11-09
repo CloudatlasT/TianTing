@@ -58,6 +58,22 @@
     return 3 * t ** 2 - 2 * t ** 3;
   }
 
+  // easeInOut 的反解：给定目标不透明度，反推等效的渐显进度。
+  // 离散笔续命时用它把"正在渐隐"的星从当前亮度接着点亮，而不是跳回全亮
+  function easeInverse(value) {
+    const target = Math.max(0, Math.min(1, value));
+    if (target === 0 || target === 1) return target;
+    let low = 0;
+    let high = 1;
+    let t = target;
+    for (let step = 0; step < 12; step++) {
+      if (easeInOut(t) < target) low = t;
+      else high = t;
+      t = (low + high) / 2;
+    }
+    return t;
+  }
+
   function coreScale(progress) {
     const position = Math.max(0, Math.min(1, progress)) * (SCALE_STEPS.length - 1);
     const index = Math.min(SCALE_STEPS.length - 2, Math.floor(position));
@@ -83,7 +99,11 @@
       try {
         saved = raw === 'day' || raw === 'night'
           ? { theme: raw, period: currentPeriod } : JSON.parse(raw);
-      } catch { return null; }
+      } catch {
+        // 存坏的 JSON 清掉，别让每分钟一次的 refresh 反复解析失败
+        try { storage.removeItem(THEME_STORAGE_KEY); } catch { storage = null; }
+        return null;
+      }
       if (saved?.period !== currentPeriod || (saved.theme !== 'day' && saved.theme !== 'night')) return null;
       const valid = { theme: saved.theme, period: currentPeriod };
       if (raw === 'day' || raw === 'night') {
@@ -194,15 +214,16 @@
     const view = document.defaultView;
     const light = document.documentElement.dataset.effects === 'light';
     const margin = light ? 48 : 192;
-    const leftMargin = light ? margin : margin + Math.max(512, (view.outerWidth || view.innerWidth) - view.innerWidth);
+    // 只留一条边的余量。旧版在左侧多留 max(512, outerWidth-innerWidth)，
+    // 容器 fixed 铺满视口，那 700px 画布永远看不到，却按满分辨率逐帧
+    // clear + drawImage（16MP × 2 张画布的主要来源）
+    const leftMargin = margin;
     const width = Math.max(light ? 0 : 1920, view.screen?.width || 0, view.innerWidth || 0) + leftMargin + margin;
     const height = Math.max(light ? 0 : 1080, view.screen?.height || 0, view.innerHeight || 0) + 2 * margin;
     container.style.width = `${width}px`;
     container.style.height = `${height}px`;
     container.style.left = `${-leftMargin}px`;
     container.style.top = `${-margin}px`;
-    document.documentElement.style.backgroundSize = `${width}px ${height}px`;
-    document.documentElement.style.backgroundPosition = `${-leftMargin}px ${-margin}px`;
     return { width, height, light, margin, leftMargin };
   }
 
@@ -216,7 +237,9 @@
     const padding = step + 6;
     const width = scene.width + padding * 2;
     const height = scene.height + padding * 2;
-    const pixelBudget = scene.light ? 2_000_000 : 16_000_000;
+    // 8MP 上限（原 16MP）：星点是 0.5px 的点，1080p 上 1.5x 采样已经看不出
+    // 差别，两张画布的内存与每帧全量贴图成本却直接减半
+    const pixelBudget = scene.light ? 2_000_000 : 8_000_000;
     const ratio = Math.min(view.devicePixelRatio || 1, scene.light ? 1.5 : 2, Math.sqrt(pixelBudget / (width * height)));
     const canvas = document.createElement('canvas');
     canvas.className = 'star-grid';
@@ -232,6 +255,16 @@
     grid.width = canvas.width;
     grid.height = canvas.height;
     const gridContext = grid.getContext('2d');
+    if (!context || !gridContext) {
+      // 画布数量/显存耗尽时 getContext 可能返回 null：退回静态背景，
+      // 不让整页因为一张装饰画布抛异常
+      canvas.remove();
+      grid.width = grid.height = 0;
+      return {
+        paint() {}, paintDiscrete() {}, setExclusion() {},
+        beginStroke() {}, endStroke() {}, render() {}, destroy() {},
+      };
+    }
     const glows = new Map();
     const stars = new Map();
     let strokeStars = new Set();
@@ -404,7 +437,16 @@
             if (discrete) {
               const paint = existing?.paint;
               if (paint && paint.end !== null && clock < paint.end + paint.fadeDuration) {
-                paint.end = clock + PEN_HOLD; // 仍在生命周期：只续熄灭时刻，渐显进度不回卷（无闪烁）
+                if (clock < paint.end) {
+                  paint.end = clock + PEN_HOLD; // 常亮段内：直接续命
+                } else {
+                  // 已经进入渐隐：直接推后 end 会让 fade 跳回 1（亮一下）。
+                  // 反解当前亮度对应的渐显进度，把 start 往前挪到等效位置，
+                  // 让这条星从现在的亮度继续升到全亮，衔接无跳变
+                  const alpha = 1 - easeInOut(Math.min(1, (clock - paint.end) / paint.fadeDuration));
+                  paint.start = clock - paint.duration * easeInverse(alpha);
+                  paint.end = clock + PEN_HOLD;
+                }
               } else if (!(paint && paint.end === null)) {
                 // 手画笔画正按住的星（end=null）不碰人家的时钟
                 const fresh = { start: clock, end: clock + PEN_HOLD, duration: PAINTED_DURATION, fadeDuration: PEN_FADE };
@@ -447,7 +489,6 @@
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
       context.clearRect(0, 0, width, height);
       context.drawImage(grid, -offset, offset, width, height);
-      if (!reducedMotion && clock >= nextBatch) chooseStars(clock);
       if (!reducedMotion && clock >= nextBatch) chooseStars(clock);
       for (const [key, star] of stars) {
         const paint = star.paint;
@@ -551,6 +592,11 @@
         stars.clear();
         glows.clear();
         gridPoints = [];
+        // 闭包会被 globalThis.LoginBackground 继续持有：桶、笔画集合与
+        // 净空回调一并清掉，别让 ~3500 个网格点跟着页面活到最后
+        paintBuckets.clear();
+        strokeStars.clear();
+        suppressZone = null;
       },
     };
   }
@@ -595,12 +641,11 @@
           scene = { ...scene, width: Math.max(width, scene.width), height: Math.max(height, scene.height) };
           container.style.width = `${scene.width}px`;
           container.style.height = `${scene.height}px`;
-          document.documentElement.style.backgroundSize = `${scene.width}px ${scene.height}px`;
           renderer = createStarRenderer(container, scene);
           if (exclusionFn) renderer.setExclusion(exclusionFn); // 重建后恢复图案净空
         }
       }
-      if (pointer.active) renderer?.paint(pointer.x, pointer.y);
+      for (const point of pointers.values()) renderer?.paint(point.x, point.y);
       renderer?.render(clock, themes.theme, motion.matches);
     }
 
@@ -612,29 +657,41 @@
     }
 
     // 涂抹点灯：按住并拖动即在背景上点亮星星。
-    // 按在登录卡上不触发（卡内是真实交互），只认背景区域；触屏/笔同样可用
-    // 涂抹点灯：指针只在此记录坐标，真正的点灯在渲染帧循环里每帧至多一次
-    // （事件只管状态，不做重活——这是卡顿主因①的修复）
-    const pointer = { x: 0, y: 0, active: false };
-    function onPointerDown(event) {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      if (event.target instanceof Element && event.target.closest('.login-main')) return;
+    // 按在登录卡/卡页卡面上不触发（卡内是真实交互），只认背景区域；触屏/笔同样可用。
+    // 按 pointerId 记账：多指各自保留坐标，最后一根抬起才收笔——旧版单布尔值
+    // + beginStroke 重置集合，第二根手指会让第一根点亮的星永远停在 end=null
+    // （paintAlive 恒真，再也不灭，也无法被重新点亮）
+    const pointers = new Map();
+    function isPaintTarget(event) {
+      if (event.pointerType === 'mouse' && event.button !== 0) return false;
+      if (event.target instanceof Element && event.target.closest('.login-main')) return false;
       // 卡页：摸在卡片上（倾斜/面板交互）不是画画——不然每次落卡都 beginStroke
       // 即时点亮一笔，背景跟着闪一下
-      if (event.target instanceof Element && event.target.closest('.card-wrap')) return;
-      pointer.active = true;
-      pointer.x = event.clientX;
-      pointer.y = event.clientY;
-      renderer?.beginStroke();
-      renderer?.paint(pointer.x, pointer.y); // 落笔即时亮一下，不等下一帧
+      if (event.target instanceof Element && event.target.closest('.card-wrap')) return false;
+      return true;
+    }
+    function onPointerDown(event) {
+      if (!isPaintTarget(event)) return;
+      if (pointers.size === 0) renderer?.beginStroke();
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      renderer?.paint(event.clientX, event.clientY); // 落笔即时亮一下，不等下一帧
     }
     function onPointerMove(event) {
-      pointer.x = event.clientX;
-      pointer.y = event.clientY;
+      const point = pointers.get(event.pointerId);
+      if (!point) return;
+      point.x = event.clientX;
+      point.y = event.clientY;
     }
-    function onPointerUp() {
-      if (pointer.active) renderer?.endStroke();
-      pointer.active = false;
+    function onPointerUp(event) {
+      if (!pointers.delete(event.pointerId)) return;
+      if (pointers.size === 0) renderer?.endStroke();
+    }
+    // 在窗口外/地址栏上抬指收不到 pointerup：失焦或页面隐藏时统一收笔，
+    // 否则那一笔的星 paint.end 永远是 null，永久亮着
+    function endAllStrokes() {
+      if (pointers.size === 0) return;
+      pointers.clear();
+      renderer?.endStroke();
     }
 
     function tick(timestamp) {
@@ -664,12 +721,16 @@
       pause();
       if (disposed) return;
       themes.refresh(true);
-      if (document.hidden) return;
+      if (document.hidden) {
+        endAllStrokes();
+        return;
+      }
       render();
       if (!motion.matches) frame = view.requestAnimationFrame(tick);
     }
 
     function onPageHide(event) {
+      endAllStrokes();
       if (event.persisted) pause();
       else destroy();
     }
@@ -677,6 +738,7 @@
     function destroy() {
       if (disposed) return;
       disposed = true;
+      endAllStrokes();
       pause();
       themes.destroy();
       renderer.destroy();
@@ -685,6 +747,7 @@
       view.removeEventListener('pagehide', onPageHide);
       view.removeEventListener('pageshow', resume);
       view.removeEventListener('resize', onResize);
+      view.removeEventListener('blur', endAllStrokes);
       document.removeEventListener('pointerdown', onPointerDown);
       view.removeEventListener('pointermove', onPointerMove);
       view.removeEventListener('pointerup', onPointerUp);
@@ -696,6 +759,7 @@
     view.addEventListener('pagehide', onPageHide);
     view.addEventListener('pageshow', resume);
     view.addEventListener('resize', onResize);
+    view.addEventListener('blur', endAllStrokes);
     document.addEventListener('pointerdown', onPointerDown);
     view.addEventListener('pointermove', onPointerMove);
     view.addEventListener('pointerup', onPointerUp);
@@ -730,7 +794,13 @@
   globalThis.AvumBackground = { mountGlowingStars };
 
   if (typeof document !== 'undefined') {
-    document.documentElement.dataset.effects = document.defaultView.matchMedia('(hover: none) and (pointer: coarse)').matches ? 'light' : 'full';
+    // 轻档判定：触摸主指针，或低内存设备（Android 平板接鼠标后主指针变成
+    // fine，能力查询会误判成桌面档）。deviceMemory 只有 Chromium 系有，
+    // 其它浏览器维持原来的能力查询结果
+    const coarsePointer = document.defaultView.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    const deviceMemory = navigator.deviceMemory;
+    const lightEffects = coarsePointer || (typeof deviceMemory === 'number' && deviceMemory <= 4);
+    document.documentElement.dataset.effects = lightEffects ? 'light' : 'full';
     const bootTheme = themeStore(document.defaultView).snapshot(true).theme;
     document.documentElement.dataset.theme = bootTheme;
     // 提交导航到首帧之间的浏览器画布也归主题管，不再露出 UA 的白底
