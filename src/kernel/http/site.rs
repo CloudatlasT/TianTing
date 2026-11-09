@@ -65,6 +65,22 @@ pub fn request_site(
             cookie: "avum_dev_session",
         });
     }
+    // 局域网私网 IP：手机/局域网设备测试用（--host 0.0.0.0 才能到达这里）。
+    // 待遇与回环同档（http dev cookie）——RFC1918 三段之外一律照旧拒绝，
+    // 防劫持域名的边界不变
+    if let Ok(ip) = hostname_part.parse::<std::net::IpAddr>() {
+        let is_private = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_private(),
+            std::net::IpAddr::V6(v6) => v6.is_unique_local(),
+        };
+        if is_private {
+            return Ok(Site {
+                origin: format!("http://{authority}"),
+                secure: false,
+                cookie: "avum_dev_session",
+            });
+        }
+    }
     Err(invalid())
 }
 
@@ -161,5 +177,20 @@ mod tests {
         let site = site("127.0.0.1:8189").unwrap();
         assert!(!site.secure);
         assert_eq!(site.cookie, "avum_dev_session");
+    }
+
+    #[test]
+    fn lan_private_ip_is_dev_site() {
+        let site = site("10.241.204.199:8189").unwrap();
+        assert!(!site.secure);
+        assert_eq!(site.cookie, "avum_dev_session");
+        assert_eq!(site.origin, "http://10.241.204.199:8189");
+    }
+
+    #[test]
+    fn public_ip_is_rejected() {
+        // 公网 IP 不在白名单：公网流量必须走 avum.cc 域(隧道/CDN)
+        assert!(site("101.42.170.159:8189").is_err());
+        assert!(site("8.8.8.8").is_err());
     }
 }

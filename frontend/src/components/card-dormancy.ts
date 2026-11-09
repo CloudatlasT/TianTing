@@ -1,5 +1,7 @@
 // 卡片冬眠：标签页隐入后台或前台 5 分钟无输入 → 活卡退回磨砂待机（自 fortune-card.tsx 移出）。
 // 纯函数（非 hook）：返回清理函数，由 React 壳的 useEffect 挂载。
+import { applyFrostOrBake } from './card-media';
+
 // 前台无输入的冬眠阈值
 export const DORMANT_IDLE_MS = 5 * 60 * 1000;
 
@@ -12,11 +14,12 @@ export interface DormancyDeps {
   wakeRef: { current: () => void };
   restCardRef: { current: ((immediate?: boolean) => void) | null };
   frostUrlRef: { current: string | null }; // 烘焙待机磨砂
+  bgUrlRef: { current: string | null }; // 壁纸地址（磨砂缺失时就地补烘）
   setVeilActive: (active: boolean) => void;
 }
 
 export function watchDormancy(deps: DormancyDeps): () => void {
-  const { signingRef, cardRef, stageRef, modeRef, veilRef, wakeRef, restCardRef, frostUrlRef, setVeilActive } = deps;
+  const { signingRef, cardRef, stageRef, modeRef, veilRef, wakeRef, restCardRef, frostUrlRef, bgUrlRef, setVeilActive } = deps;
   const enterDormant = () => {
     if (signingRef.current) return;
     const card = cardRef.current;
@@ -27,8 +30,14 @@ export function watchDormancy(deps: DormancyDeps): () => void {
     hint.textContent = '-- 轻触唤醒 --';
     const veil = window.LoadingOverlay?.veil(card, { button: hint });
     if (!veil) return;
-    applyFrost(veil, frostUrlRef.current);
-    veil.element.addEventListener('click', () => wakeRef.current());
+    // 磨砂：烘焙图在就铺；缺了（晚到/竞态/烘焙失败）就地补烘
+    applyFrostOrBake(veil, frostUrlRef.current, bgUrlRef.current);
+    // 唤醒双通道：click + pointerup。触屏轻点常因微位移被 touchmove 的
+    // preventDefault 掐掉 click 合成；pointerup 不依赖 click，必到。
+    // 两通道都走 wakeRef，wake 内部幂等（veilRef 摘除后即返回）
+    const wakeOnce = () => wakeRef.current();
+    veil.element.addEventListener('click', wakeOnce);
+    veil.element.addEventListener('pointerup', wakeOnce);
     veilRef.current = veil;
     modeRef.current = 'veiled';
     setVeilActive(true);

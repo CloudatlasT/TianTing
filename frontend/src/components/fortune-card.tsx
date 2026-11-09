@@ -17,14 +17,15 @@ import {
   getFortuneText,
   getLocalGreeting,
   getLocalHitokoto,
+  filterHitokotoForTall,
   loadCardDataFiles,
   normalizeCardData,
   postCheckin,
   type CardDataFiles,
   type CardSnapshot,
 } from '../fortune-logic';
-import { mountCardEngine, type CardMode } from './card-engine';
-import { applyFrost, loadWallpaper, pageVeilColor } from './card-media';
+import { mountCardEngine, SCREEN_THRESHOLD, type CardMode } from './card-engine';
+import { applyFrostOrBake, loadWallpaper, pageVeilColor } from './card-media';
 import { watchDormancy } from './card-dormancy';
 import { numberText } from '../lib/format';
 
@@ -67,6 +68,7 @@ export default function FortuneCardPage({
   const signingRef = useRef(false); // 冬眠守卫：签到转场进行中不接管
   const wakeRef = useRef<() => void>(() => {});
   const frostUrlRef = useRef<string | null>(null); // 烘焙待机磨砂（loadWallpaper 产出）
+  const bgUrlRef = useRef<string | null>(null); // 壁纸地址（磨砂缺失时供就地补烘）
   const frostLayerRef = useRef<HTMLDivElement>(null); // 面板磨砂取景窗层（.card 内、card-bg 之上）
   const frostSyncRef = useRef<(() => void) | null>(null); // 取景窗对位入口（布局引擎产出）
   const catchUpRef = useRef<(() => void) | null>(null); // 揭开后的追位：把卡面对准当前指针（鼠标不动也追）
@@ -142,10 +144,22 @@ export default function FortuneCardPage({
       ]);
       if (cancelled) return;
       setBgUrl(wallpaper.bg);
+      bgUrlRef.current = wallpaper.bg;
       frostUrlRef.current = wallpaper.frost;
+      // 壁纸晚到：休眠蒙版可能在烘焙完成前就建了（开页秒切后台/锁屏），
+      // 那时 frost 还是 null、蒙版无磨砂且不会再补——这里给在场的蒙版补铺
+      if (veilRef.current) {
+        applyFrostOrBake(veilRef.current, frostUrlRef.current, bgUrlRef.current);
+      }
       setSnapshot(snap);
       setFiles(dataFiles);
-      setPickedHitokoto(getLocalHitokoto(dataFiles.corpus));
+      // 窄屏（size-tall）只抽 18 等宽字符内的短一言（用户钦定）；宽屏池子全开。
+      // 快照自带的一言（后端下发）不在此限——那是另一条来源
+      setPickedHitokoto(
+        window.innerWidth >= SCREEN_THRESHOLD
+          ? getLocalHitokoto(dataFiles.corpus)
+          : getLocalHitokoto(filterHitokotoForTall(dataFiles.corpus)),
+      );
       const unsigned = snap.signedIn !== true;
       if (unsigned && cardRef.current && window.LoadingOverlay) {
         // 未签待机：整面卡可点（修"按钮难点"），中央一行轻触提示（文案用户定稿）。
@@ -154,8 +168,11 @@ export default function FortuneCardPage({
         hint.className = 'sign-text';
         hint.textContent = '-- 轻触签到 --';
         const veil = window.LoadingOverlay.veil(cardRef.current, { button: hint });
-        applyFrost(veil, frostUrlRef.current);
+        applyFrostOrBake(veil, frostUrlRef.current, bgUrlRef.current);
+        // 签到双通道：click + pointerup（触屏轻点常被 touchmove 的
+        // preventDefault 掐掉 click 合成；sign 内部有 signing 守卫，幂等）
         veil.element.addEventListener('click', () => signRef.current());
+        veil.element.addEventListener('pointerup', () => signRef.current());
         veilRef.current = veil;
         modeRef.current = 'veiled';
         setVeilActive(true);
@@ -210,6 +227,7 @@ export default function FortuneCardPage({
         wakeRef,
         restCardRef,
         frostUrlRef,
+        bgUrlRef,
         setVeilActive,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps

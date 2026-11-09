@@ -878,6 +878,32 @@ body.fortune-view {
         transform-style: flat;
     }
 
+    /* 触屏无 hover：点按留下的"粘滞 hover"会让发光永久不散——把悬停态
+       还原为静止阴影（发光只属于真有 hover 的指针设备） */
+    .fortune-stage .card-wrap:hover .card {
+        box-shadow:
+            rgba(255, 255, 255, 0) 0 0 0 0,
+            rgba(255, 255, 255, 0) 0 0 0 0,
+            0 18px 42px -6px rgba(0, 0, 0, 0.55),
+            inset #333333 0 0 0 5px,
+            inset rgba(255, 255, 255, 0.45) 0 0 0 6px;
+    }
+
+    /* 点按短辉（用户钦定）：触摸点一下亮 0.6s 再熄——JS 挂 is-tapped，
+       按下 0.12s 亮起、移除后 0.8s 回落 */
+    .fortune-stage .card {
+        transition: box-shadow 0.8s ease-out;
+    }
+    .fortune-stage .card-wrap.is-tapped .card {
+        box-shadow:
+            rgba(255, 255, 255, 0.22) 0 0 45px 6px,
+            rgba(255, 255, 255, 0.85) 0 0 0 1px,
+            0 20px 45px -8px rgba(0, 0, 0, 0.55),
+            inset #333333 0 0 0 5px,
+            inset rgba(255, 255, 255, 0.9) 0 0 0 6px;
+        transition: box-shadow 0.12s ease-out;
+    }
+
     /* 舞台全接管手势：触摸按住拖动才能以 pointermove 流式驱动倾斜（否则
        浏览器把拖动判定为滚动/缩放手势、pointercancel 掐断事件流——这是
        触摸跟手的前提）。卡页本就锁滚动，无副作用 */

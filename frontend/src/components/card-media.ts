@@ -1,6 +1,9 @@
 // 卡片页媒体管线：壁纸抓取 → 烘焙待机磨砂 → 铺到蒙版（自 fortune-card.tsx 移出）。
 // 取自卡页组件的模块级纯函数，零 React 依赖；注释是行为契约，勿在搬运中丢失。
-export const BG_SOURCE = 'https://api.yppp.net/api.php';
+// 壁纸源走服务端代理：浏览器侧到第三方 CDN 的可达性因代理/网络而异
+// （实测：API 通、图片直链断，img 都加载不出），改由服务器取图同源回传。
+// 失败即背景留空——原契约不变，不做兜底。
+export const BG_SOURCE = '/api/card/wallpaper';
 
 // 开场遮罩底色随登录布景当刻主题：html[data-theme] 由 login-background.js
 // 头部脚本定死，取 .login-background 的解析底色（昼 #F8F4ED / 夜 #222）。
@@ -54,7 +57,8 @@ export const loadWallpaper = (): Promise<{ bg: string; frost: string | null }> =
     };
     const fallback = window.setTimeout(() => done(BG_SOURCE, null), 6000);
     (async () => {
-      const blob = await (await fetch(BG_SOURCE)).blob();
+      // 服务端代理直接回图片字节（同源，无 CORS/第三方可达性问题）
+      const blob = await (await fetch(`${BG_SOURCE}?t=${Date.now()}`)).blob();
       const url = URL.createObjectURL(blob);
       const img = new Image();
       img.src = url;
@@ -75,4 +79,26 @@ export const applyFrost = (veil: { element: HTMLElement }, frost: string | null)
     `linear-gradient(rgba(0, 0, 0, var(--frost-dim, 0.35)), rgba(0, 0, 0, var(--frost-dim, 0.35))), ` +
     `linear-gradient(${tint}, ${tint}), url("${frost}")`;
   veil.element.style.backgroundSize = 'auto, auto, cover';
+};
+
+// 蒙版磨砂的兜底版：烘焙图缺失（壁纸晚到/烘焙失败/竞态）时，若壁纸地址还在，
+// 就地补烘一张再铺——保证"蒙版无磨砂"这类时序问题不再出现
+export const applyFrostOrBake = (
+  veil: { element: HTMLElement },
+  frost: string | null,
+  bgUrl: string | null,
+) => {
+  if (frost) {
+    applyFrost(veil, frost);
+    return;
+  }
+  if (!bgUrl) return;
+  const img = new Image();
+  img.src = bgUrl;
+  img.decode()
+    .then(() => {
+      const baked = bakeFrost(img);
+      if (baked) applyFrost(veil, baked);
+    })
+    .catch(() => { /* 壁纸也拿不到：保持原契约，蒙版无磨砂 */ });
 };

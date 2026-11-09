@@ -102,3 +102,67 @@ pub async fn card_checkin(State(state): State<AppState>, site: Site, request: Re
         Err(_) => internal_error().into_response(),
     }
 }
+
+/// 壁纸代理（GET /api/card/wallpaper）：浏览器侧到图源 CDN 可能断（代理/
+/// 网络环境各异），服务端取图后同源回传——前端不再依赖第三方域名可达性。
+/// 无鉴权（随机装饰图）；失败 502，前端按原契约把壁纸落空、背景留空。
+pub async fn wallpaper() -> Response {
+    const API: &str = "https://api.yppp.net/pc?return=json";
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(error = %error, "壁纸代理客户端构建失败");
+            return internal_error().into_response();
+        }
+    };
+    let meta: serde_json::Value = match client.get(API).send().await {
+        Ok(response) if response.status().is_success() => {
+            match response.json().await {
+                Ok(value) => value,
+                Err(_) => {
+                    return ApiError::new("壁纸源响应异常", 502, "upstream_bad").into_response()
+                }
+            }
+        }
+        _ => return ApiError::new("壁纸源不可达", 502, "upstream_bad").into_response(),
+    };
+    let Some(image_url) = meta.get("acgurl").and_then(|value| value.as_str()) else {
+        return ApiError::new("壁纸源缺少图片地址", 502, "upstream_bad").into_response();
+    };
+    let image = match client
+        .get(image_url)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => response,
+        _ => return ApiError::new("壁纸图片不可达", 502, "upstream_bad").into_response(),
+    };
+    let content_type = image
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.starts_with("image/"))
+        .unwrap_or("image/webp")
+        .to_string();
+    match image.bytes().await {
+        Ok(bytes) => (
+            [
+                (axum::http::header::CONTENT_TYPE, content_type),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "no-store".to_string(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::warn!(error = %error, "壁纸图片读取失败");
+            ApiError::new("壁纸图片读取失败", 502, "upstream_bad").into_response()
+        }
+    }
+}

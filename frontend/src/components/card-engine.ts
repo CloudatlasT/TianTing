@@ -513,10 +513,15 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   };
 
   const stopOutsideTracking = () => {
-    window.removeEventListener('mousemove', trackOutsidePointer);
+    // 注意：挂载用的是 'pointermove'，摘除也必须是 'pointermove'——
+    // 曾误写 'mousemove' 导致监听器永远摘不掉，"离卡一次后外围移动永远响应"
+    // 的老 bug（用户钦定时序：归位后应彻底停止监听，直到重新进卡）
+    window.removeEventListener('pointermove', trackOutsidePointer);
     isTrackingOutside = false;
     if (mouseIdleTimer !== null) clearTimeout(mouseIdleTimer);
     mouseIdleTimer = null;
+    if (outsideGraceTimer !== null) clearTimeout(outsideGraceTimer);
+    outsideGraceTimer = null;
   };
 
   // immediate：切屏休眠专用——后台 rAF 冻结，弹簧滑不回去，必须当场写死正位
@@ -654,6 +659,12 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
     }, 1000);
   };
 
+  // 外围跟随（用户钦定的原始时序）：只有"进过卡再离开"才监听；离开后
+  // 跟随最多持续 OUTSIDE_GRACE_MS，期间鼠标在外围移动可跟手、停住 1s 即
+  // 收线归位；宽限到点 → 收线 + 归位，此后外围移动不再响应，直到指针
+  // 重新进入卡片。从未进过卡时外围移动不监听（卡外按压也不驱动）。
+  const OUTSIDE_GRACE_MS = 3000;
+  let outsideGraceTimer: ReturnType<typeof setTimeout> | null = null;
   const trackOutsidePointer = (e: PointerEvent) => {
     if (e.clientX === lastPointerX && e.clientY === lastPointerY) return;
     trackCardPointer(e);
@@ -679,6 +690,14 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
     // 安排：体感接管后 1s 无移动回正会与陀螺仪目标互相拉扯，抬指后的
     // "回正"本就由体感基线承担
     if (!gyroLive) scheduleOutsideRest();
+    // 宽限硬上限：离卡后跟随最多几秒，到点收线归位——此后外围移动不再
+    // 响应，直到指针重新进入卡片（用户钦定的原始时序）
+    if (outsideGraceTimer !== null) clearTimeout(outsideGraceTimer);
+    outsideGraceTimer = setTimeout(() => {
+      outsideGraceTimer = null;
+      stopOutsideTracking();
+      returnCardToRest();
+    }, OUTSIDE_GRACE_MS);
   };
   // 揭开后的追位：指针停在卡内→接管滑向指针；停在卡外→接外围跟随档。
   // 跟随本身挂在 pointermove 上，指针不动就没有事件，卡面永远对不准指针
@@ -721,6 +740,10 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   };
   const holdManual = (e: PointerEvent) => {
     if (e.pointerType === 'mouse') return;
+    // 磨砂盖卡（veiled/dormant/boot）触摸不接管弹簧：盖层下卡必须纹丝不动，
+    // 否则卡被转走后盖层点击区错位——"轻触唤醒"点不中（触屏专属回归，
+    // 7eb15ba 重构挪动 holdManual 时门槛丢失）
+    if (modeRef.current !== 'active') return;
     touchIds.add(e.pointerId);
     if (flatTimer !== null) { clearTimeout(flatTimer); flatTimer = null; }
   };
@@ -762,7 +785,8 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
     gyroFilt.dx += (pose.dx - gyroFilt.dx) * GYRO_SMOOTH;
     gyroFilt.dy += (pose.dy - gyroFilt.dy) * GYRO_SMOOTH;
     // 基线慢漂：持机姿势变了会逐渐回中——不会卡死在某个固定方向，
-    // 开局基线取的是页面加载瞬间的姿势也不要紧
+    // 开局基线取的是页面加载瞬间的姿势也不要紧。盖章期间照常跟踪：
+    // 冻结它会让唤醒瞬间目标=姿态-陈旧基线，卡面一醒就歪（10 月行为，保持）
     gyroBase.dx += (gyroFilt.dx - gyroBase.dx) * GYRO_CENTERING;
     gyroBase.dy += (gyroFilt.dy - gyroBase.dy) * GYRO_CENTERING;
     if (gyroBusy() || modeRef.current !== 'active') return;
@@ -798,8 +822,22 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   // 拖拽指针记账：cancel 只认拖拽中那根指针（多指误触不许掀桌）；
   // 卡上起手的拖拽捕获指针——拖出卡面事件流不断，跟手到底
   let activePointerId: number | null = null;
+  // 触摸点按短辉（用户钦定）：触屏没有 hover，粘滞 hover 已在 CSS 封死；
+  // 点一下亮 ~0.6s 再熄，作为按下的即时反馈
+  let tapGlowTimer: ReturnType<typeof setTimeout> | null = null;
+  const flashTapGlow = () => {
+    if (modeRef.current !== 'active') return;
+    cardWrap.classList.add('is-tapped');
+    if (tapGlowTimer !== null) clearTimeout(tapGlowTimer);
+    tapGlowTimer = setTimeout(() => {
+      cardWrap.classList.remove('is-tapped');
+      tapGlowTimer = null;
+    }, 600);
+  };
   const onCardPointerDown = (e: PointerEvent) => {
     activePointerId = e.pointerId;
+    // 点按短辉：触摸/笔触发，鼠标走原生 hover
+    if (e.pointerType !== 'mouse') flashTapGlow();
     // 磨砂盖卡在场（待机/休眠/开机）不捕获：盖层是卡的子元素，pointerdown 一
     // 冒泡到这里就被捕获，后续 pointerup/click 全被重定向到 cardWrap——盖层的
     // "轻触签到/唤醒"点击永远收不到（真实输入被偷，合成 dispatch 测不出）。
@@ -828,25 +866,35 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
   const stage = stageRef.current;
   const onStagePointerDown = (e: PointerEvent) => {
     holdManual(e);
-    if (cardWrap.contains(e.target as Node)) return;
-    onPointerLeave();
-    trackCardPointer(e);
+    // 卡外按压不驱动倾斜、也不启动外围跟随——跟随只由"从卡内离开"触发
+    // （从未进过卡时外围移动一律不响应，用户钦定的原始时序）
   };
-  // 手势裁决的最后一道闸 + 事件流保险：touchmove 一律 preventDefault，
-  // 浏览器从此没有任何借口把按住拖动判定成滚动/缩放/下拉刷新再
-  // pointercancel 掐流（与 touch-action:none 互为正反面：CSS 管裁决前，
-  // 这里管裁决后）。顺带把触摸位移并行喂进弹簧——个别浏览器对特定方向
-  // 的拖动仍会抢手势 pointercancel（如底部工具栏的上滑），pointer 流断了
-  // touch 流还在，跟手不断
+  // 手势裁决的最后一道闸 + 事件流保险。区分轻点与拖动：
+  // - 轻点：不能 preventDefault——一拦，浏览器就不再合成 click，
+  //   磨砂层的"轻触唤醒/签到"永远收不到（手机点不开蒙版的根因）
+  // - 拖动（>8px）：preventDefault 拦掉滚动/缩放/下拉刷新，并续喂弹簧
+  //   （touch 流独立于 pointer 流，个别浏览器会 pointercancel 掐断 pointer 流）
+  let touchOrigin: { x: number; y: number } | null = null;
   const onStageTouchMove = (e: TouchEvent) => {
-    e.preventDefault();
     const touch = e.touches[0];
-    if (touch) trackCardPointer({ clientX: touch.clientX, clientY: touch.clientY });
+    if (!touch) return;
+    if (!touchOrigin) touchOrigin = { x: touch.clientX, y: touch.clientY };
+    const dx = touch.clientX - touchOrigin.x;
+    const dy = touch.clientY - touchOrigin.y;
+    if (Math.hypot(dx, dy) < 12) return;
+    e.preventDefault();
+    if (modeRef.current !== 'active') return;
+    // 只有从卡面上起手的拖动才驱动倾斜（卡外拖动不响应，用户钦定）；
+    // 卡上起手后拖出卡面仍跟手（指针已由 cardWrap 捕获，touch.target 不变）
+    const target = e.target;
+    if (!(target instanceof Node) || !cardWrap.contains(target)) return;
+    trackCardPointer({ clientX: touch.clientX, clientY: touch.clientY });
   };
   // 指针流的收尾在个别浏览器上可能漏掉：所有手指抬离时兜底清账，
   // 进入放平倒计时
   const onStageTouchEnd = (e: TouchEvent) => {
     if (e.touches.length > 0) return;
+    touchOrigin = null;
     touchIds.clear();
     scheduleAutoFlat();
   };
@@ -880,6 +928,8 @@ export function mountCardEngine(deps: CardEngineDeps): () => void {
     window.removeEventListener('pointermove', recordPointer);
     if (mouseLeaveDelay !== null) clearTimeout(mouseLeaveDelay);
     if (flatTimer !== null) clearTimeout(flatTimer);
+    if (tapGlowTimer !== null) clearTimeout(tapGlowTimer);
+    cardWrap.classList.remove('is-tapped');
     if (springRaf !== null) cancelAnimationFrame(springRaf);
   };
 }

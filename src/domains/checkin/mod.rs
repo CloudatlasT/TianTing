@@ -43,4 +43,8 @@ pub fn router() -> Router<AppState> {
             "/api/card/checkin",
             post(handlers::card_checkin).fallback(method_not_allowed),
         )
+        .route(
+            "/api/card/wallpaper",
+            get(handlers::wallpaper).fallback(method_not_allowed),
+        )
 }

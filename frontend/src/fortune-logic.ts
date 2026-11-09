@@ -103,6 +103,29 @@ export function getLocalHitokoto(corpus: string[] | null): string | null {
   return cardText(corpus[Math.floor(Math.random() * corpus.length)])?.replace(/[。？！.?!~～…]+$/, '') || null;
 }
 
+// 窄屏（size-tall）一言抽取宽度档（用户钦定）：含前后 "-- " " --" 符号，
+// 总宽 ≤18 个等宽字符。等宽计宽：汉字/全角 = 2 格，其余 = 1 格。
+// 超长条目直接不进候选池——窄条上不是截断，是根本不抽长的。
+export const HITOKOTO_TALL_MAX_CELLS = 18;
+
+export const hitokotoCellWidth = (text: string): number => {
+  let cells = 0;
+  for (const char of text) cells += /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F]/.test(char) ? 2 : 1;
+  return cells;
+};
+
+export function filterHitokotoForTall(corpus: string[] | null): string[] | null {
+  if (!Array.isArray(corpus) || !corpus.length) return null;
+  const fitting = corpus.filter(
+    raw => {
+      const text = cardText(raw)?.replace(/[。？！.?!~～…]+$/, '');
+      if (!text) return false;
+      return 6 + hitokotoCellWidth(text) <= HITOKOTO_TALL_MAX_CELLS; // 6 = "-- " + " --" 的符号与空格
+    },
+  );
+  return fitting.length ? fitting : null;
+}
+
 export function getFortuneText(luck: number | null, settings: CardSettings | null): string | null {
   const entries = settings?.defaultFortuneInfo;
   if (luck === null || !Array.isArray(entries)) return null;

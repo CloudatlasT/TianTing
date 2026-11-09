@@ -41,6 +41,7 @@ static SHUTDOWN_HOSTING: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> =
 #[tokio::main]
 async fn main() {
     let mut port: u16 = 8189;
+    let mut host: String = "127.0.0.1".to_string();
     let mut db: PathBuf = PathBuf::from("data/avum.sqlite3");
     let mut public_dir: PathBuf = PathBuf::from("public");
     let mut log_dir: Option<PathBuf> = None;
@@ -52,6 +53,12 @@ async fn main() {
                     .next()
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(port);
+            }
+            // 手机/局域网测试用 --host 0.0.0.0;缺省仍只听回环
+            "--host" => {
+                if let Some(value) = arguments.next() {
+                    host = value;
+                }
             }
             "--db" => {
                 if let Some(value) = arguments.next() {
@@ -69,7 +76,7 @@ async fn main() {
                 }
             }
             other => {
-                eprintln!("未知参数：{other}（支持 --port、--db、--public、--log-dir）");
+                eprintln!("未知参数：{other}（支持 --host、--port、--db、--public、--log-dir）");
                 std::process::exit(2);
             }
         }
@@ -154,14 +161,14 @@ async fn main() {
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
     let router = create_router(state);
-    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(listener) => listener,
         Err(error) => {
             tracing::error!(port, error = %error, "无法监听端口");
             std::process::exit(1);
         }
     };
-    tracing::info!(addr = %format!("http://127.0.0.1:{port}"), "TianTing 已启动");
+    tracing::info!(addr = %format!("http://{host}:{port}"), "TianTing 已启动");
     if let Err(error) = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
