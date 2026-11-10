@@ -1,0 +1,884 @@
+/* mihomo 页面：基板消费者。公共手势/选择/过滚/舞台/卡片在 shared/shell.css，
+   这里只留本页的令牌覆写与内容排版。 */
+
+html {
+  --shell-text: rgba(255, 255, 255, 0.9);
+  --shell-muted: rgba(255, 255, 255, 0.55);
+  --shell-line: rgba(255, 255, 255, 0.16);
+  --shell-card-bg: rgba(22, 22, 24, 0.52);
+  --shell-card-bg-strong: rgba(22, 22, 24, 0.78);
+  --shell-accent: #8fd0d4;
+  --shell-off: #e08080;
+  --shell-radius: 14px;
+  --shell-selection: rgba(143, 208, 212, 0.28);
+}
+
+html[data-theme="day"] {
+  --shell-text: #1c1c1e;
+  --shell-muted: rgba(28, 28, 30, 0.6);
+  --shell-line: rgba(0, 0, 0, 0.12);
+  --shell-card-bg: rgba(250, 247, 242, 0.62);
+  --shell-card-bg-strong: rgba(250, 247, 242, 0.86);
+  --shell-accent: #5aa8a8;
+  --shell-off: #c96b6b;
+  --shell-selection: rgba(28, 28, 30, 0.14);
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
+    "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--shell-text);
+}
+
+/* 左下角身份角标：与 docs 页同位同气质——结构/排版在 shared/identity-badge.css，
+   这里只挂钩定位与配色。shared 只给了 bottom，不设 left/right 时 fixed 会停在
+   静态位置，角标就跟着面板漂移（mihomo 页初版的实际症状）。 */
+.identity-badge {
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  z-index: 2;
+  --identity-text: var(--shell-text);
+  --identity-text-muted: var(--shell-muted);
+}
+
+/* 页面标题：固定在视口左上角，与右上角日月钮同水平。 */
+.mihomo-head {
+  position: fixed;
+  top: calc(18px + env(safe-area-inset-top, 0px));
+  left: calc(20px + env(safe-area-inset-left, 0px));
+  z-index: 2;
+  pointer-events: none;
+}
+
+.mihomo-head h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.mihomo-body {
+  min-height: 180px;
+}
+
+/* 提示与唯一输入表单叠在列表上，不参与卡片自然高度测量。 */
+.mihomo-empty-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+
+.mihomo-import {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.mihomo-empty-veil[hidden],
+.mihomo-import[hidden],
+.mihomo-empty-prompt[hidden],
+.mihomo-sub-form[hidden],
+.mihomo-selected-row[hidden],
+.mihomo-groups-rail[hidden],
+.mihomo-form-error[hidden] {
+  display: none;
+}
+
+.mihomo-empty-prompt,
+.mihomo-sub-form {
+  grid-area: 1 / 1;
+  margin: 0;
+  pointer-events: auto;
+}
+
+.mihomo-empty-prompt {
+  color: var(--shell-text);
+  font-size: clamp(12px, 1.8vw, 14px);
+  line-height: 1.6;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.mihomo-import-open {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #7db8ff;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mihomo-import-open:focus-visible {
+  border-radius: 2px;
+  outline: 1px solid currentColor;
+  outline-offset: 4px;
+}
+
+html[data-theme="day"] .mihomo-import-open {
+  color: #286dce;
+}
+
+/* 订阅输入仍只有一条下划线，由提示与加号共用。 */
+.mihomo-sub-form {
+  width: min(340px, calc(100% - 56px));
+}
+
+.mihomo-sub-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--shell-line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--shell-text);
+  font: inherit;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  outline: none;
+  touch-action: manipulation;
+}
+
+.mihomo-sub-input::placeholder {
+  color: var(--shell-muted);
+}
+
+.mihomo-sub-input:focus {
+  border-bottom-color: var(--shell-accent);
+}
+
+.mihomo-selected {
+  margin: 0;
+  color: var(--shell-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  letter-spacing: 0.02em;
+  word-break: break-all;
+}
+
+/* 实用模式摘要行：URL 占主体，删除靠右；演示态整行隐藏。 */
+.mihomo-selected-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px 0;
+}
+
+.mihomo-sub-delete {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--shell-muted);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.2s ease;
+}
+
+.mihomo-sub-delete:hover {
+  color: var(--shell-off);
+}
+
+.mihomo-sub-delete:focus-visible {
+  border-radius: 2px;
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* 导入表单错误行：与输入框同宽，红字提示（401 时含登录链接）。 */
+.mihomo-form-error {
+  margin: 8px 0 0;
+  color: var(--shell-off);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.mihomo-form-error a {
+  color: inherit;
+}
+
+.mihomo-demo-viewport {
+  position: relative;
+  width: 100%;
+  max-height: min(224px, calc(100dvh - 160px));
+  overflow: clip;
+  touch-action: none;
+}
+
+.mihomo-body:has(.mihomo-demo[data-ready]:not([hidden])) {
+  min-height: 0;
+}
+
+/* 列宽与 Mihomo 卡片共用现有尺寸弹簧；节点只在实际可见列中重排。 */
+.mihomo-demo-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: max-content;
+  min-width: 100%;
+}
+
+.mihomo-demo-column {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  overflow-x: visible;
+  overflow-y: clip;
+}
+
+.mihomo-demo-column[hidden] {
+  display: none;
+}
+
+/* 循环位移在外层，切列位移在条目上；接缝副本各自裁切成一整轮。 */
+.mihomo-demo-loop {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.mihomo-demo-cycle {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  width: 100%;
+}
+
+.mihomo-demo-repeat {
+  position: absolute;
+  left: 0;
+}
+
+.mihomo-demo-loop-copy {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  margin: 0;
+  pointer-events: none;
+}
+
+.mihomo-demo-column:not([data-last-column="true"])::after {
+  position: absolute;
+  top: 5px;
+  right: -6px;
+  bottom: 5px;
+  width: 1px;
+  background: var(--shell-line);
+  content: "";
+  pointer-events: none;
+}
+
+.mihomo-demo-portal-item {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  margin: 0;
+  pointer-events: none;
+}
+
+.mihomo-demo-item {
+  box-sizing: border-box;
+  flex: 0 0 56px;
+  height: 56px;
+  padding: 8px 0 9px;
+  border-bottom: 1px solid var(--shell-line);
+}
+
+.mihomo-demo-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mihomo-demo-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--shell-text);
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mihomo-demo-quality {
+  --quality-poor: #ff4d5e;
+  --quality-weak: #ff942f;
+  --quality-fair: #ffd43b;
+  --quality-good: #a4e33b;
+  --quality-excellent: #28d982;
+  --quality-glow-low: 0.48;
+  --quality-glow-high: 0.76;
+  position: relative;
+  flex: 0 0 auto;
+  width: clamp(30px, 3.5vw, 42px);
+  height: 2px;
+  margin-right: 8px;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.mihomo-demo-quality::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(to right,
+    var(--quality-poor) 0%,
+    var(--quality-weak) 25%,
+    var(--quality-fair) 50%,
+    var(--quality-good) 75%,
+    var(--quality-excellent) 100%);
+  opacity: 0.9;
+  content: "";
+}
+
+.mihomo-demo-quality[data-quality="poor"] {
+  --quality-position: 0%;
+  --quality-color: var(--quality-poor);
+}
+
+.mihomo-demo-quality[data-quality="weak"] {
+  --quality-position: 25%;
+  --quality-color: var(--quality-weak);
+}
+
+.mihomo-demo-quality[data-quality="fair"] {
+  --quality-position: 50%;
+  --quality-color: var(--quality-fair);
+}
+
+.mihomo-demo-quality[data-quality="good"] {
+  --quality-position: 75%;
+  --quality-color: var(--quality-good);
+}
+
+.mihomo-demo-quality[data-quality="excellent"] {
+  --quality-position: 100%;
+  --quality-color: var(--quality-excellent);
+}
+
+/* 只有当前档位有亮核与短距离光晕，底条保持清晰。 */
+.mihomo-demo-quality-point {
+  position: absolute;
+  top: 50%;
+  left: var(--quality-position);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  color: var(--quality-color);
+  background: currentColor;
+  box-shadow: 0 0 3px 1px currentColor;
+  transform: translate(-50%, -50%);
+  transition: left 900ms cubic-bezier(0.22, 1, 0.36, 1), color 900ms ease;
+}
+
+.mihomo-demo-quality-point[hidden] {
+  display: none;
+}
+
+.mihomo-demo-quality-point::before {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 12px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse closest-side, currentColor, transparent);
+  opacity: var(--quality-glow-low);
+  transform: translate(-50%, -50%);
+  content: "";
+}
+
+.mihomo-demo[data-animating] .mihomo-demo-quality-point::before {
+  animation: mihomo-quality-breath var(--quality-breath, 6s) ease-in-out var(--quality-phase, 0s) infinite;
+}
+
+.mihomo-demo:not([data-animating]) .mihomo-demo-quality-point {
+  transition: none;
+}
+
+@keyframes mihomo-quality-breath {
+  0%,
+  100% {
+    opacity: var(--quality-glow-low);
+    transform: translate(calc(-50% - 0.65px), -50%) scale(0.92);
+  }
+
+  50% {
+    opacity: var(--quality-glow-high);
+    transform: translate(calc(-50% + 0.65px), -50%) scale(1.08);
+  }
+}
+
+html[data-theme="day"] .mihomo-demo-quality {
+
+  --quality-poor: #e63346;
+  --quality-weak: #ed7b14;
+  --quality-fair: #d6af00;
+  --quality-good: #86b91c;
+  --quality-excellent: #0bad60;
+  --quality-glow-low: 0.38;
+  --quality-glow-high: 0.62;
+}
+
+.mihomo-demo-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  color: var(--shell-muted);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.mihomo-demo-protocol {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mihomo-demo-delay {
+  --latency-fast: #a1ddb1;
+  --latency-medium: #a1cfee;
+  --latency-slow: #e6d493;
+  flex: 0 0 auto;
+  color: var(--shell-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mihomo-demo-delay[data-latency="fast"] {
+  color: var(--latency-fast);
+}
+
+.mihomo-demo-delay[data-latency="medium"] {
+  color: var(--latency-medium);
+}
+
+.mihomo-demo-delay[data-latency="slow"] {
+  color: var(--latency-slow);
+}
+
+.mihomo-demo-delay[data-latency="timeout"] {
+  color: var(--shell-off);
+}
+
+html[data-theme="day"] .mihomo-demo-delay {
+  --latency-fast: #4a9862;
+  --latency-medium: #4d8ebc;
+  --latency-slow: #a38c37;
+}
+
+/* 脚本接管后直接定位，不再用 grid 重排后反向补偿位置。 */
+.mihomo-window {
+  position: relative;
+  z-index: 1;
+  width: min(680px, 100%);
+  min-width: 320px;
+}
+
+.mihomo-window[data-positioned] {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.mihomo-card {
+  position: relative;
+  width: 100%;
+}
+
+.mihomo-window[data-positioned] .mihomo-card {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* 贴卡时整列跟随卡片；挤压时切换到左侧 7px，随后保持横坐标不变。
+   订阅在上、加号在下；顶缘的相对偏移保留为 8px。 */
+.mihomo-rail {
+  position: fixed;
+  box-sizing: border-box;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(6px, 0.7vw, 8px);
+  padding-top: 8px;
+  max-height: calc(100dvh - var(--mihomo-rail-top, 0px) - 16px);
+  overflow-y: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+  touch-action: pan-y; /* 订阅多了列内可滚；draw 基板的 none 不能继承进来 */
+  overscroll-behavior: contain;
+}
+
+.mihomo-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.mihomo-subs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(6px, 0.7vw, 8px);
+}
+
+.mihomo-subs:empty {
+  display: none;
+}
+
+.mihomo-rail-item,
+.mihomo-add {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  -webkit-appearance: none;
+  appearance: none;
+  font: inherit;
+  color: var(--shell-muted);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.2s ease;
+}
+
+.mihomo-rail-item {
+  /* 订阅多时同样不许 flex 压扁：超出的交给列内滚动 */
+  flex: 0 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 单字展示：汉字墨迹与加号视觉相近、略大一号（加号字形在字框里偏小） */
+  font-size: 14px;
+  line-height: 1;
+  letter-spacing: 0;
+  text-align: center;
+}
+
+.mihomo-rail-item[aria-current="true"] {
+  color: var(--shell-text);
+}
+
+.mihomo-rail-item:hover,
+.mihomo-add:hover {
+  color: var(--shell-text);
+}
+
+/* 焦点回到加号/订阅字时不要浏览器默认方框；提亮字形即焦点指示 */
+.mihomo-rail-item:focus-visible,
+.mihomo-add:focus-visible {
+  outline: none;
+  color: var(--shell-text);
+}
+
+.mihomo-add {
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+/* 视口由脚本按整槽收齐；只有内容移动时才会经过半个图标。
+   放大预览是列外的前景元素，避免被滚动视口或小窗裁掉。 */
+.mihomo-groups-rail {
+  --mihomo-group-slot: 32px;
+  position: fixed;
+  box-sizing: border-box;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  width: 32px;
+  height: 0;
+  pointer-events: none;
+}
+
+.mihomo-groups-rail[hidden],
+.mihomo-groups-preview[hidden] {
+  display: none;
+}
+
+.mihomo-groups-scroll {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scroll-behavior: auto;
+  touch-action: none;
+  pointer-events: auto;
+}
+
+.mihomo-groups-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.mihomo-group-item {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  flex: 0 0 var(--mihomo-group-slot);
+  width: 100%;
+  height: var(--mihomo-group-slot);
+  min-height: var(--mihomo-group-slot);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  -webkit-appearance: none;
+  appearance: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--shell-muted);
+  cursor: pointer;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mihomo-groups-rail[data-pressed] .mihomo-group-item {
+  cursor: grabbing;
+}
+
+.mihomo-group-item[data-active],
+.mihomo-group-item:focus-visible {
+  outline: none;
+  color: var(--shell-text);
+}
+
+.mihomo-group-glyph {
+  display: block;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 100ms ease, color 100ms ease;
+}
+
+.mihomo-group-item[data-active] .mihomo-group-glyph {
+  opacity: 0.3;
+}
+
+.mihomo-groups-preview {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--shell-text);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.mihomo-groups-preview-glyph {
+  display: block;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mihomo-groups-preview-name {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  max-width: min(200px, 50vw);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+
+/* 底部坐标轴与身份角标共用安全区，不增加卡片或实时模糊层。 */
+.mihomo-traffic {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(50px + env(safe-area-inset-bottom, 0px));
+  z-index: 0;
+  height: clamp(80px, 14vh, 140px);
+  color: var(--shell-text);
+  pointer-events: none;
+}
+
+.mihomo-traffic * {
+  pointer-events: none;
+}
+
+.mihomo-traffic-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+}
+
+.mihomo-traffic-svg :is(path, line) {
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mihomo-traffic-glass-edge {
+  stop-color: var(--shell-text);
+}
+
+.mihomo-traffic-glass-body {
+  stop-color: var(--shell-line);
+}
+
+.mihomo-traffic-ink-stop {
+  stop-color: var(--shell-accent);
+}
+
+#mihomo-traffic-ink {
+  --traffic-sweep-lift: 0%;
+  --traffic-sweep-core: #f1ffff;
+}
+
+html[data-theme="day"] #mihomo-traffic-ink {
+  --traffic-sweep-core: #148f9a;
+}
+
+.mihomo-traffic-sweep-shoulder {
+  stop-color: color-mix(in srgb, var(--shell-accent), var(--traffic-sweep-core) calc(var(--traffic-sweep-lift) * 0.45));
+}
+
+.mihomo-traffic-sweep-core {
+  stop-color: color-mix(in srgb, var(--shell-accent), var(--traffic-sweep-core) var(--traffic-sweep-lift));
+}
+
+.mihomo-traffic-baseline {
+  stroke: url(#mihomo-traffic-glass);
+  stroke-width: 1.5;
+}
+
+.mihomo-traffic-highlight {
+  stroke: var(--shell-text);
+  stroke-width: 0.6;
+  opacity: 0.16;
+}
+
+.mihomo-traffic-x-ticks {
+  stroke: var(--shell-line);
+  stroke-width: 0.9;
+}
+
+.mihomo-traffic-x-major {
+  stroke: var(--shell-text);
+  opacity: 0.3;
+}
+
+.mihomo-traffic-y-axis {
+  opacity: 0;
+  transition: opacity 320ms ease;
+}
+
+.mihomo-stage[data-squeezed] .mihomo-traffic-y-axis {
+  opacity: 1;
+}
+
+.mihomo-traffic-upright {
+  stroke: url(#mihomo-traffic-upright);
+  stroke-width: 1.2;
+}
+
+.mihomo-traffic-y-tick line {
+  stroke: var(--shell-line);
+  stroke-width: 1;
+}
+
+.mihomo-traffic-y-tick text {
+  fill: var(--shell-muted);
+  font: 10px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.mihomo-traffic-trend {
+  stroke: url(#mihomo-traffic-ink);
+  stroke-width: 1.65;
+}
+
+.mihomo-traffic-arrow {
+  stroke: var(--shell-accent);
+  stroke-width: 1.65;
+  opacity: 0.95;
+}
+
+.mihomo-traffic-value {
+  fill: var(--shell-text);
+  font: 11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.015em;
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mihomo-traffic-y-axis,
+  .mihomo-group-glyph {
+    transition: none;
+  }
+
+  .mihomo-demo .mihomo-demo-quality-point {
+    transition: none;
+  }
+
+  .mihomo-demo .mihomo-demo-quality .mihomo-demo-quality-point::before {
+    animation: none;
+  }
+}
+
+@media (pointer: coarse) {
+  /* 移动文字直接模糊一次，避免覆盖层反复采样已经移动的字形。 */
+  .mihomo-empty-veil {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .mihomo-demo {
+    filter: blur(2px);
+  }
+
+  .mihomo-sub-input {
+    font-size: 16px; /* iOS 对 <16px 的聚焦输入会放大页面 */
+  }
+}

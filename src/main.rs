@@ -8,6 +8,7 @@ use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
 use tianting::domains::identity::IdentityStore;
+use tianting::domains::mihomo::MihomoStore;
 use tianting::domains::mail::{config_path, configured_mailer};
 use tianting::kernel::limiter::AuthRateLimiter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
@@ -34,9 +35,6 @@ fn init_logging(log_dir: Option<PathBuf>) -> Option<tracing_appender::non_blocki
     }
     guard
 }
-
-/// 管家停机令：axum serve 退出前触发呼吸窗口全部收班（静态槽，装配期写入）。
-static SHUTDOWN_HOSTING: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> = std::sync::OnceLock::new();
 
 #[tokio::main]
 async fn main() {
@@ -118,6 +116,14 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let mihomo_db_path = data_dir.join("mihomo.db");
+    let mihomo_store = match MihomoStore::new(&mihomo_db_path) {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::error!(db = %mihomo_db_path.display(), error = %error, "mihomo 独立存储初始化失败");
+            std::process::exit(1);
+        }
+    };
     let state = AppState::new(
         Arc::new(store),
         Arc::new(AuthRateLimiter::new(20, 60.0)),
@@ -125,6 +131,7 @@ async fn main() {
         Arc::new(checkin_store),
         Arc::new(docs_store),
         None,
+        Arc::new(mihomo_store),
         "avum.cc",
         public_dir,
     );
@@ -140,23 +147,6 @@ async fn main() {
             config = %tianting::domains::docs::picgo::config_path().display(),
             "图床配置未找到，图片上传接口将返回 503"
         ),
-    }
-    // 账号托管域：hosting.json/浏览器探测失败不拦启动，端点侧 503 如实上抛
-    state.hosting = tianting::domains::hosting::HostingState::init(data_dir.join("hosting"));
-    match &state.hosting {
-        Some(hosting) => {
-            let accounts = hosting.accounts.list().len();
-            tracing::info!(accounts, "账号托管域就绪");
-            // 管家上岗（第二层心脏）：呼吸窗口保鲜一切真登录账号。停机令由
-            // ctrl_c 令牌触发，随 axum serve 退出一起收班
-            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-            tokio::spawn(tianting::domains::hosting::scheduler::run(
-                std::sync::Arc::new(hosting.clone()),
-                shutdown_rx,
-            ));
-            SHUTDOWN_HOSTING.set(shutdown_tx);
-        }
-        None => tracing::warn!("账号托管域装配失败，/api/hosting/* 将返回 503"),
     }
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
@@ -177,10 +167,5 @@ async fn main() {
     {
         tracing::error!(error = %error, "服务退出");
         std::process::exit(1);
-    }
-    // 服务退出：通知管家收班（呼吸窗口停排；守护浏览器留给 systemd/下次启动接管）
-    if let Some(shutdown) = SHUTDOWN_HOSTING.get() {
-        let _ = shutdown.send(true);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
 }

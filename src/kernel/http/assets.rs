@@ -53,6 +53,9 @@ pub const ASSETS: &[Asset] = &[
     Asset { route: "/assets/shared/identity-badge.js", file: "shared/identity-badge.js", media: "text/javascript; charset=utf-8" },
     Asset { route: "/assets/shared/identity-badge.css", file: "shared/identity-badge.css", media: "text/css; charset=utf-8" },
     Asset { route: "/assets/shared/theme-toggle.js", file: "shared/theme-toggle.js", media: "text/javascript; charset=utf-8" },
+    // 页面基板（新页面共用）
+    Asset { route: "/assets/shared/shell.css", file: "shared/shell.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/shared/shell.js", file: "shared/shell.js", media: "text/javascript; charset=utf-8" },
     // 登录/卡页（frontend 构建产物 + 随包数据）
     Asset { route: "/assets/card/comet-card.css", file: "card/comet-card.css", media: "text/css; charset=utf-8" },
     Asset { route: "/assets/card/comet-card.js", file: "card/comet-card.js", media: "text/javascript; charset=utf-8" },
@@ -71,6 +74,10 @@ pub const ASSETS: &[Asset] = &[
     Asset { route: "/assets/plove/plove.css", file: "plove/plove.css", media: "text/css; charset=utf-8" },
     Asset { route: "/assets/plove/plove-blank.js", file: "plove/plove-blank.js", media: "text/javascript; charset=utf-8" },
     Asset { route: "/assets/plove/plove-idle.js", file: "plove/plove-idle.js", media: "text/javascript; charset=utf-8" },
+    // mihomo
+    Asset { route: "/assets/mihomo/mihomo.css", file: "mihomo/mihomo.css", media: "text/css; charset=utf-8" },
+    Asset { route: "/assets/mihomo/mihomo.js", file: "mihomo/mihomo.js", media: "text/javascript; charset=utf-8" },
+    Asset { route: "/assets/mihomo/node-words.json", file: "mihomo/node-words.json", media: "application/json" },
 ];
 
 pub async fn serve_public(

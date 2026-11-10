@@ -1,4 +1,4 @@
-//! 页面壳 handler：三张 HTML 壳的伺服（login 壳同时服务 /login 与 /card）。
+//! 页面壳 handler：四张 HTML 壳的伺服（login 壳同时服务 /login 与 /card）。
 //! 注意：axum 的 Body 是 Send 不 Sync——`&Request` 不得跨 await，
 //! 这里先把 If-None-Match 抠出来传值，别把请求引用带进异步深处。
 
@@ -40,6 +40,11 @@ pub async fn login_page(State(state): State<AppState>, request: Request) -> Resp
 pub async fn plove_page(State(state): State<AppState>, request: Request) -> Response {
     let conditional = conditional_header(&request);
     serve_page(&state, conditional, "plove.html").await
+}
+
+pub async fn mihomo_page(State(state): State<AppState>, request: Request) -> Response {
+    let conditional = conditional_header(&request);
+    serve_page(&state, conditional, "mihomo.html").await
 }
 
 pub async fn docs_page(State(state): State<AppState>, request: Request) -> Response {

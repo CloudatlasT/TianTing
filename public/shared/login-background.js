@@ -664,6 +664,11 @@
     const pointers = new Map();
     function isPaintTarget(event) {
       if (event.pointerType === 'mouse' && event.button !== 0) return false;
+      // 基板约定的非画布区：交互面、可选内容、滚动容器不落笔。
+      // 手机拖拽的连续性由 shell.js 的非 passive touchmove 仲裁负责，不在这里。
+      if (event.target instanceof Element && event.target.closest(
+        '[data-shell-interactive], [data-selectable], .shell-scroll, [data-shell-scroll]'
+      )) return false;
       if (event.target instanceof Element && event.target.closest('.login-main')) return false;
       // 卡页：摸在卡片上（倾斜/面板交互）不是画画——不然每次落卡都 beginStroke
       // 即时点亮一笔，背景跟着闪一下

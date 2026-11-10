@@ -8,6 +8,7 @@ use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
 use tianting::domains::identity::IdentityStore;
+use tianting::domains::mihomo::MihomoStore;
 use tianting::domains::mail::{MailDeliveryError, Mailer};
 use tianting::kernel::limiter::AuthRateLimiter;
 
@@ -55,10 +56,12 @@ pub fn harness(auth_limit: usize) -> TestHarness {
     let db_path = directory.path().join("test.sqlite3");
     let docs_db_path = directory.path().join("test_docs.sqlite3");
     let checkin_db_path = directory.path().join("test_checkin.sqlite3");
+    let mihomo_db_path = directory.path().join("test_mihomo.sqlite3");
     let store = IdentityStore::new(&db_path).expect("store");
     let docs_store = DocsStore::new(&docs_db_path).expect("docs store");
     let checkin_store =
         CheckinStore::new(&checkin_db_path, Path::new("public")).expect("checkin store");
+    let mihomo_store = MihomoStore::new(&mihomo_db_path).expect("mihomo store");
     let mailer = RecordingMailer::new();
     let state = AppState::new(
         Arc::new(store),
@@ -67,6 +70,7 @@ pub fn harness(auth_limit: usize) -> TestHarness {
         Arc::new(checkin_store),
         Arc::new(docs_store),
         None,
+        Arc::new(mihomo_store),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );
@@ -291,9 +295,9 @@ async fn login_page_and_assets_are_served() {
 }
 
 #[tokio::test]
-async fn docs_and_plove_pages_are_served() {
+async fn docs_plove_and_mihomo_pages_are_served() {
     let harness = harness(100);
-    for path in ["/plove", "/plove/", "/docs", "/docs/"] {
+    for path in ["/plove", "/plove/", "/docs", "/docs/", "/mihomo", "/mihomo/"] {
         let reply = send(&harness.router, get(path, "avum.cc")).await;
         assert_eq!(reply.status, 200, "{path}");
         assert_eq!(
@@ -519,6 +523,7 @@ async fn unconfigured_mailer_returns_email_unavailable() {
         Arc::new(checkin_store),
         Arc::new(docs_store),
         None,
+        Arc::new(MihomoStore::new(&directory.path().join("test_mihomo2.sqlite3")).expect("mihomo store")),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );

@@ -1,0 +1,22 @@
+{
+  "locations": [
+    "Tokyo",
+    "Osaka",
+    "Singapore",
+    "Hong Kong",
+    "Frankfurt",
+    "London",
+    "Seattle",
+    "Sydney"
+  ],
+  "roles": [
+    "Gateway",
+    "Relay",
+    "Transit",
+    "Tunnel",
+    "Backbone",
+    "Bridge",
+    "Uplink",
+    "Edge"
+  ]
+}

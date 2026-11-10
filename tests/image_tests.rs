@@ -177,6 +177,12 @@ fn build_router(
         Arc::new(checkin_store),
         Arc::new(DocsStore::new(&db_path.with_extension("docs.sqlite3")).expect("docs")),
         picgo.map(Arc::new),
+        Arc::new(
+            tianting::domains::mihomo::MihomoStore::new(
+                &db_path.with_extension("mihomo.sqlite3"),
+            )
+            .expect("mihomo store"),
+        ),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );

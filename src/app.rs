@@ -17,6 +17,7 @@ use crate::domains::checkin::{CheckinState, CheckinStore};
 use crate::domains::docs::{DocsState, DocsStore, PicgoConfig};
 use crate::domains::identity::{IdentityState, IdentityStore};
 use crate::domains::mail::Mailer;
+use crate::domains::mihomo::{MihomoState, MihomoStore};
 use crate::kernel::http::assets::{serve_public, ASSETS};
 use crate::kernel::http::auth::{
     forbidden, unauthenticated, Principal, SessionAuthority,
@@ -36,9 +37,7 @@ pub struct AppState {
     pub identity: Arc<IdentityState>,
     pub checkin: Arc<CheckinState>,
     pub docs: Arc<DocsState>,
-    /// 账号托管域：装配失败（代理配置坏等）时 None，端点一律 503。
-    /// 测试不需要托管，new() 缺省 None，main 里按需挂载。
-    pub hosting: Option<crate::domains::hosting::HostingState>,
+    pub mihomo: Arc<MihomoState>,
     pub public_host: String,
     pub public_dir: PathBuf,
 }
@@ -53,6 +52,7 @@ impl AppState {
         checkin: Arc<CheckinStore>,
         docs: Arc<DocsStore>,
         picgo: Option<Arc<PicgoConfig>>,
+        mihomo: Arc<MihomoStore>,
         public_host: &str,
         public_dir: PathBuf,
     ) -> Self {
@@ -61,7 +61,7 @@ impl AppState {
             identity: Arc::new(IdentityState::new(store, limiter, mailer)),
             checkin: Arc::new(CheckinState::new(checkin)),
             docs: Arc::new(DocsState::new(docs, picgo)),
-            hosting: None,
+            mihomo: Arc::new(MihomoState::new(mihomo)),
             public_host: public_host.to_lowercase(),
             public_dir,
         }
@@ -261,13 +261,15 @@ pub fn create_router(state: AppState) -> Router {
         .route("/card/", get(crate::pages::card_page).fallback(method_not_allowed))
         .route("/plove", get(crate::pages::plove_page).fallback(method_not_allowed))
         .route("/plove/", get(crate::pages::plove_page).fallback(method_not_allowed))
+        .route("/mihomo", get(crate::pages::mihomo_page).fallback(method_not_allowed))
+        .route("/mihomo/", get(crate::pages::mihomo_page).fallback(method_not_allowed))
         .route("/docs", get(crate::pages::docs_page).fallback(method_not_allowed))
         .route("/docs/", get(crate::pages::docs_page).fallback(method_not_allowed))
         .merge(assets_router())
         .merge(crate::domains::identity::router())
         .merge(crate::domains::checkin::router())
         .merge(crate::domains::docs::router())
-        .merge(crate::domains::hosting::router())
+        .merge(crate::domains::mihomo::router())
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。
         .layer(CatchPanicLayer::custom(panic_to_response))

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN" data-shell="draw">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <title>mihomo</title>
+  <!-- 全局布景 + 日夜切换 + 开演遮罩：与 plove 同一套。
+       页面基板（shell.css/shell.js）负责根手势、选择、过滚、遮罩收场
+       与手机拖拽仲裁；本页只留自己的卡和后续业务 -->
+  <link rel="stylesheet" href="/assets/shared/login-background.css">
+  <script src="/assets/shared/theme-toggle.js"></script>
+  <script src="/assets/shared/login-background.js"></script>
+  <link rel="stylesheet" href="/assets/shared/loading-overlay.css" id="loading-overlay-style">
+  <link rel="stylesheet" href="/assets/shared/identity-badge.css">
+  <script src="/assets/shared/loading-overlay.js" data-autoplay></script>
+  <link rel="stylesheet" href="/assets/shared/shell.css">
+  <link rel="stylesheet" href="/assets/mihomo/mihomo.css">
+  <script src="/assets/shared/shell.js" defer></script>
+  <script src="/assets/mihomo/mihomo.js" defer></script>
+  <script src="/assets/shared/identity-badge.js" defer></script>
+</head>
+
+<body>
+  <!-- 背景星野/昼夜布景 -->
+  <div class="login-background" id="login-background" aria-hidden="true"></div>
+
+  <!-- 控制台：中间主窗 + 吸附在主窗左缘的订阅列。
+       没有订阅时持续展示示例节点；提示与输入共用覆盖层。
+       卡片空白处仍可涂画，提示按钮与表单各自标注交互区。 -->
+  <main class="shell-stage mihomo-stage" aria-label="mihomo 控制台">
+    <!-- 页面标题：固定在视口左上角，不参与主窗弹簧 -->
+    <header class="mihomo-head">
+      <h1>Mihomo</h1>
+    </header>
+
+    <div class="mihomo-window">
+      <section class="shell-card mihomo-card">
+        <div class="mihomo-body" id="mihomo-body">
+          <!-- 实用模式摘要行：URL/删除钮暂时搁置（hidden），版面留给重新设计 -->
+          <div class="mihomo-selected-row" id="mihomo-selected-row" hidden>
+            <p class="mihomo-selected" id="mihomo-selected"></p>
+            <button class="mihomo-sub-delete" id="mihomo-sub-delete" type="button">删除</button>
+          </div>
+          <div class="mihomo-demo" id="mihomo-demo" aria-hidden="true" hidden>
+            <div class="mihomo-demo-viewport" data-shell-interactive>
+              <div class="mihomo-demo-track" id="mihomo-demo-track">
+                <div class="mihomo-demo-column" data-column="0"></div>
+                <div class="mihomo-demo-column" data-column="1"></div>
+                <div class="mihomo-demo-column" data-column="2" hidden></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mihomo-empty-veil" id="mihomo-empty-veil" aria-hidden="true" hidden></div>
+        <div class="mihomo-import" id="mihomo-import" hidden>
+          <p class="mihomo-empty-prompt" id="mihomo-empty-prompt" data-shell-interactive>
+            啊哦，这里还没有可用订阅，<button class="mihomo-import-open" id="mihomo-import-open" type="button">导入一个</button>
+          </p>
+          <form class="mihomo-sub-form" id="mihomo-sub-form" hidden data-shell-interactive>
+            <input class="mihomo-sub-input" id="mihomo-sub-input" type="text" inputmode="url"
+              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+              placeholder="粘贴订阅链接" aria-label="订阅链接">
+            <p class="mihomo-form-error" id="mihomo-form-error" hidden></p>
+          </form>
+        </div>
+      </section>
+    </div>
+
+    <!-- 左侧订阅列：整列移动，不挂在主窗 DOM 里。
+         宽屏贴主窗左缘外侧；窗口开始挤压时整列移到浏览器左缘内 7px
+         （stage 24px 内距的一半 12px，再往左 5px），顶端始终与主窗顶缘齐平。
+         订阅在上、加号在下；现在没有订阅，所以只有一枚裸加号。 -->
+    <aside class="mihomo-rail" aria-label="订阅列表" data-shell-interactive>
+      <div class="mihomo-subs" id="mihomo-subs"></div>
+      <button class="mihomo-add" id="mihomo-add" type="button" aria-label="添加订阅">+</button>
+    </aside>
+
+    <!-- 策略组列：静止时整格对齐；按住后向左展开，滑动检索 -->
+    <aside class="mihomo-groups-rail" id="mihomo-groups-rail" aria-label="订阅分组" data-shell-interactive hidden>
+      <div class="mihomo-groups-scroll" id="mihomo-groups-scroll"></div>
+    </aside>
+    <div class="mihomo-groups-preview" id="mihomo-groups-preview" aria-hidden="true" hidden>
+      <span class="mihomo-groups-preview-glyph"></span>
+      <span class="mihomo-groups-preview-name"></span>
+    </div>
+
+    <div class="mihomo-traffic" id="mihomo-traffic" aria-hidden="true">
+      <svg class="mihomo-traffic-svg" id="mihomo-traffic-svg" viewBox="0 0 1000 100"
+        preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="mihomo-traffic-glass" gradientUnits="userSpaceOnUse"
+            x1="0" y1="0" x2="100%" y2="0">
+            <stop class="mihomo-traffic-glass-edge" offset="0" stop-opacity="0.46" />
+            <stop class="mihomo-traffic-glass-body" offset="0.28" stop-opacity="0.95" />
+            <stop class="mihomo-traffic-glass-edge" offset="0.7" stop-opacity="0.24" />
+            <stop class="mihomo-traffic-glass-body" offset="1" stop-opacity="0.6" />
+          </linearGradient>
+          <linearGradient id="mihomo-traffic-upright" gradientUnits="userSpaceOnUse"
+            x1="0" y1="100%" x2="0" y2="0">
+            <stop class="mihomo-traffic-glass-body" offset="0" stop-opacity="0.95" />
+            <stop class="mihomo-traffic-glass-edge" offset="1" stop-opacity="0.28" />
+          </linearGradient>
+          <linearGradient id="mihomo-traffic-ink" gradientUnits="userSpaceOnUse"
+            x1="0" y1="0" x2="100%" y2="0">
+            <stop class="mihomo-traffic-ink-stop" offset="0" stop-opacity="0.3" />
+            <stop class="mihomo-traffic-ink-stop" offset="0.36" stop-opacity="0.75" />
+            <stop class="mihomo-traffic-ink-stop mihomo-traffic-sweep-stop" offset="0.65" stop-opacity="0.841" />
+            <stop class="mihomo-traffic-ink-stop mihomo-traffic-sweep-stop mihomo-traffic-sweep-shoulder" offset="0.69" stop-opacity="0.853" />
+            <stop class="mihomo-traffic-ink-stop mihomo-traffic-sweep-stop mihomo-traffic-sweep-core" offset="0.73" stop-opacity="0.866" />
+            <stop class="mihomo-traffic-ink-stop mihomo-traffic-sweep-stop mihomo-traffic-sweep-shoulder" offset="0.77" stop-opacity="0.878" />
+            <stop class="mihomo-traffic-ink-stop mihomo-traffic-sweep-stop" offset="0.81" stop-opacity="0.891" />
+            <stop class="mihomo-traffic-ink-stop" offset="1" stop-opacity="0.95" />
+          </linearGradient>
+          <clipPath id="mihomo-traffic-ticks-clip" clipPathUnits="userSpaceOnUse">
+            <rect id="mihomo-traffic-tick-bounds" x="0" y="86" width="1000" height="12" />
+          </clipPath>
+          <clipPath id="mihomo-traffic-trend-clip" clipPathUnits="userSpaceOnUse">
+            <rect id="mihomo-traffic-trend-bounds" x="0" y="-8" width="1000" height="116" />
+          </clipPath>
+        </defs>
+        <g class="mihomo-traffic-axes" id="mihomo-traffic-axes">
+          <path class="mihomo-traffic-baseline" id="mihomo-traffic-baseline" d="M -5 92 H 1000" />
+          <path class="mihomo-traffic-highlight" id="mihomo-traffic-highlight" d="M -5 91.4 H 1000" />
+          <g clip-path="url(#mihomo-traffic-ticks-clip)">
+            <g class="mihomo-traffic-x-ticks" id="mihomo-traffic-x-ticks"></g>
+          </g>
+          <g class="mihomo-traffic-y-axis">
+            <path class="mihomo-traffic-upright" id="mihomo-traffic-y-line" d="M 0 5 V 97" />
+            <g class="mihomo-traffic-y-tick" transform="translate(0 65.5)">
+              <line x1="-3" x2="4" y1="0" y2="0" />
+              <text x="10" dy="3">1 B</text>
+            </g>
+            <g class="mihomo-traffic-y-tick" transform="translate(0 47)">
+              <line x1="-3" x2="4" y1="0" y2="0" />
+              <text x="10" dy="3">2 B</text>
+            </g>
+            <g class="mihomo-traffic-y-tick" transform="translate(0 28.5)">
+              <line x1="-3" x2="4" y1="0" y2="0" />
+              <text x="10" dy="3">3 B</text>
+            </g>
+            <g class="mihomo-traffic-y-tick" transform="translate(0 10)">
+              <line x1="-3" x2="4" y1="0" y2="0" />
+              <text x="10" dy="3">4 B</text>
+            </g>
+          </g>
+        </g>
+        <g clip-path="url(#mihomo-traffic-trend-clip)">
+          <path class="mihomo-traffic-trend" id="mihomo-traffic-trend" d="M 0 84 H 570" />
+          <path class="mihomo-traffic-arrow" id="mihomo-traffic-arrow"
+            d="M -5 -3.5 L 0 0 L -5 3.5" transform="translate(570 84)" />
+          <text class="mihomo-traffic-value" id="mihomo-traffic-value"
+            text-anchor="middle" dominant-baseline="middle">0 B/s</text>
+        </g>
+      </svg>
+    </div>
+  </main>
+
+  <!-- 左下角身份角标：结构与文案由 identity-badge.js 注入 -->
+  <div class="identity-badge" data-identity></div>
+</body>
+
+</html>

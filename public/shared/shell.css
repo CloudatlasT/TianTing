@@ -1,0 +1,136 @@
+/* 页面基板：新页面共用的根手势、选择、过滚、舞台与玻璃卡原语。
+   用法：<html data-shell="draw|scroll|manipulation">，页面 CSS 在 shell.css
+   之后加载。旧页面（login/card/plove/docs）不引用本文件，保持各自调好的补丁。
+
+   三种模式：
+   - draw：固定画布，无滚动。整页手势归指针流，拖动=画画，默认禁选。
+   - scroll：可滚动工作台。根层只退双击缩放，滚动交给 .shell-scroll。
+   - manipulation：普通页面，手势交还浏览器，只退双击缩放与点按高亮。
+
+   真正的手机连贯拖拽不在这份 CSS 里：touch-action 只挡住大部分手势，
+   个别浏览器/页面仍会把竖直拖动判成滚动并 pointercancel 掐断 pointer 流。
+   那一道保险在 shell.js 的非 passive touchmove 仲裁。 */
+
+html {
+  --shell-text: rgba(255, 255, 255, 0.9);
+  --shell-muted: rgba(255, 255, 255, 0.55);
+  --shell-line: rgba(255, 255, 255, 0.16);
+  --shell-card-bg: rgba(22, 22, 24, 0.52);
+  --shell-card-bg-strong: rgba(22, 22, 24, 0.78);
+  --shell-accent: #8fd0d4;
+  --shell-off: #e08080;
+  --shell-radius: 14px;
+  --shell-selection: rgba(143, 208, 212, 0.28);
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-theme="day"] {
+  --shell-text: #1c1c1e;
+  --shell-muted: rgba(28, 28, 30, 0.6);
+  --shell-line: rgba(0, 0, 0, 0.12);
+  --shell-card-bg: rgba(250, 247, 242, 0.62);
+  --shell-card-bg-strong: rgba(250, 247, 242, 0.86);
+  --shell-accent: #5aa8a8;
+  --shell-off: #c96b6b;
+  --shell-selection: rgba(28, 28, 30, 0.14);
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  overflow: hidden;
+}
+
+body {
+  min-height: 100dvh;
+}
+
+/* 固定画布：touch-action 钉在触点全链（老 iOS Safari 的手势裁决查全链，
+   光在祖先上设无效）。默认禁选；真正可选的内容用 [data-selectable] 还原。 */
+html[data-shell="draw"] {
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html[data-shell="draw"] body {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+html[data-shell="draw"] .shell-stage,
+html[data-shell="draw"] .shell-card {
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+/* 禁选挂祖先会破坏 Chrome 的 getSelection()，所以只对标记件开口；
+   draw 页的默认语义就是“整页是画布”，需要选的字自己标 . */
+html[data-shell="draw"] :is([data-selectable], input, textarea, [contenteditable="true"]) {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 滚动页：根层只退双击缩放，滚动交给 .shell-scroll；过滚交给容器。 */
+html[data-shell="scroll"] {
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+
+html[data-shell="scroll"] .shell-scroll {
+  overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+/* 普通页面：只退双击缩放。 */
+html[data-shell="manipulation"] {
+  touch-action: manipulation;
+}
+
+::selection {
+  background: var(--shell-selection);
+  color: inherit;
+}
+
+/* 全屏舞台与玻璃卡原语：页面可直接用，也可只借用行为层。 */
+.shell-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  padding-top: calc(24px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(24px + env(safe-area-inset-left, 0px));
+  padding-right: calc(24px + env(safe-area-inset-right, 0px));
+}
+
+.shell-card {
+  box-sizing: border-box;
+  width: min(680px, 100%);
+  padding: 26px 28px 30px;
+  border: 1px solid var(--shell-line);
+  border-radius: var(--shell-radius);
+  background: var(--shell-card-bg);
+  color: var(--shell-text);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.18);
+}
+
+/* 触摸屏：无活模糊的补偿，墙色浓一档充当磨砂（与 plove 同款策略）。 */
+@media (pointer: coarse) {
+  .shell-card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--shell-card-bg-strong);
+  }
+}

@@ -1,0 +1,510 @@
+//! mihomo 域端点与解析的集成测试。
+//! 订阅抓取用本地 mock 服务器（照 image_tests 的 spawn_mock 模式），
+//! 其余走 TestHarness 的 onshot router（照 http_tests 模式，自带一份
+//! 最小副本：tests/ 下每个文件是独立 crate，不跨文件共享代码）。
+
+use axum::body::Body;
+use axum::extract::Request;
+use http_body_util::BodyExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+use tianting::app::{create_router, AppState};
+use tianting::domains::checkin::CheckinStore;
+use tianting::domains::docs::DocsStore;
+use tianting::domains::identity::IdentityStore;
+use tianting::domains::mail::{MailDeliveryError, Mailer};
+use tianting::domains::mihomo::MihomoStore;
+use tianting::kernel::limiter::AuthRateLimiter;
+
+struct RecordingMailer {
+    sent: Mutex<Vec<String>>,
+}
+
+impl RecordingMailer {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            sent: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Mailer for RecordingMailer {
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn send_code(
+        &self,
+        _email: &str,
+        code: &str,
+        _display_name: &str,
+    ) -> Result<(), MailDeliveryError> {
+        self.sent
+            .lock()
+            .expect("test mailer lock")
+            .push(code.to_string());
+        Ok(())
+    }
+}
+
+struct TestHarness {
+    _directory: tempfile::TempDir,
+    router: axum::Router,
+    mailer: Arc<RecordingMailer>,
+}
+
+fn harness(auth_limit: usize) -> TestHarness {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let store = IdentityStore::new(&directory.path().join("test.sqlite3")).expect("store");
+    let docs_store = DocsStore::new(&directory.path().join("test_docs.sqlite3")).expect("docs");
+    let checkin_store =
+        CheckinStore::new(&directory.path().join("test_checkin.sqlite3"), Path::new("public"))
+            .expect("checkin");
+    let mihomo_store =
+        MihomoStore::new(&directory.path().join("test_mihomo.sqlite3")).expect("mihomo");
+    let mailer = RecordingMailer::new();
+    let state = AppState::new(
+        Arc::new(store),
+        Arc::new(AuthRateLimiter::new(auth_limit, 60.0)),
+        mailer.clone(),
+        Arc::new(checkin_store),
+        Arc::new(docs_store),
+        None,
+        Arc::new(mihomo_store),
+        "avum.cc",
+        Path::new("public").to_path_buf(),
+    );
+    TestHarness {
+        _directory: directory,
+        router: create_router(state),
+        mailer,
+    }
+}
+
+struct Reply {
+    status: axum::http::StatusCode,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+}
+
+impl Reply {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).expect("response is JSON")
+    }
+
+    fn error_code(&self) -> String {
+        self.json()["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn header(&self, name: &str) -> Option<String> {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_string())
+    }
+}
+
+async fn send(router: &axum::Router, request: Request) -> Reply {
+    let response = router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router responds");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn json_post(path: &str, payload: &str, token: Option<&str>) -> Request {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "application/json")
+        .header("content-length", payload.len().to_string());
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("__Host-avum_session={token}"));
+    }
+    builder
+        .body(Body::from(payload.to_string()))
+        .expect("request builds")
+}
+
+fn empty_post(path: &str, token: &str) -> Request {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", "avum.cc")
+        .header("cookie", format!("__Host-avum_session={token}"))
+        .body(Body::empty())
+        .expect("request builds")
+}
+
+fn get(path: &str, token: Option<&str>) -> Request {
+    let mut builder = Request::builder().method("GET").uri(path).header("host", "avum.cc");
+    if let Some(token) = token {
+        builder = builder.header("cookie", format!("__Host-avum_session={token}"));
+    }
+    builder.body(Body::empty()).expect("request builds")
+}
+
+fn delete(path: &str, token: &str) -> Request {
+    Request::builder()
+        .method("DELETE")
+        .uri(path)
+        .header("host", "avum.cc")
+        .header("cookie", format!("__Host-avum_session={token}"))
+        .body(Body::empty())
+        .expect("request builds")
+}
+
+/// 注册一个用户并返回会话 cookie token。
+async fn login_user(harness: &TestHarness) -> String {
+    let request = json_post(
+        "/api/auth/email-code",
+        r#"{"email":"12345678@qq.com"}"#,
+        None,
+    );
+    let reply = send(&harness.router, request).await;
+    assert_eq!(reply.status, 200, "email-code: {:?}", reply.body);
+    let code = harness
+        .mailer
+        .sent
+        .lock()
+        .expect("sent lock")
+        .last()
+        .expect("code recorded")
+        .clone();
+    let request = json_post(
+        "/api/auth/register",
+        &format!(
+            r#"{{"username":"路人甲","password":"correct-horse","email":"12345678@qq.com","code":"{code}"}}"#
+        ),
+        None,
+    );
+    let reply = send(&harness.router, request).await;
+    assert!(
+        reply.status == 200 || reply.status == 201,
+        "register: {:?}",
+        reply.body
+    );
+    reply
+        .header("set-cookie")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .strip_prefix("__Host-avum_session=")
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 本地 mock 订阅源：任意路径都返回共享缓冲里的当前内容，
+/// 附带 subscription-userinfo 头。
+async fn spawn_mock_subscription(body: Arc<Mutex<String>>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let app = axum::Router::new().fallback(move || {
+        let body = body.clone();
+        async move {
+            let text = body.lock().expect("mock body lock").clone();
+            (
+                [
+                    (
+                        axum::http::header::HeaderName::from_static("subscription-userinfo"),
+                        axum::http::header::HeaderValue::from_static(
+                            "upload=1024; download=2048; total=1073741824000; expire=1798761600",
+                        ),
+                    ),
+                ],
+                text,
+            )
+        }
+    });
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("mock serve");
+    });
+    format!("http://{address}/sub")
+}
+
+const SUB_YAML: &str = r#"mode: Rule
+proxies:
+    - { name: HK-TEST-02-1.0倍率, type: anytls, server: hk02.example.com, port: 25001, password: secret }
+    - { name: UK-A-BGP-0.8倍率, type: vless, server: uka.example.com, port: 10017, uuid: x }
+proxy-groups:
+    - { name: '🚀 节点选择', type: select, proxies: [HK-TEST-02-1.0倍率, UK-A-BGP-0.8倍率, DIRECT] }
+rules:
+    - 'DOMAIN-SUFFIX,example.com,DIRECT'"#;
+
+const SUB_YAML_MORE: &str = r#"mode: Rule
+proxies:
+    - { name: HK-TEST-02-1.0倍率, type: anytls, server: hk02.example.com, port: 25001, password: secret }
+    - { name: UK-A-BGP-0.8倍率, type: vless, server: uka.example.com, port: 10017, uuid: x }
+    - { name: JP-NEW-1.0倍率, type: trojan, server: jp.example.com, port: 443, password: s }
+proxy-groups:
+    - { name: '🚀 节点选择', type: select, proxies: [HK-TEST-02-1.0倍率, UK-A-BGP-0.8倍率, DIRECT] }
+rules:
+    - 'DOMAIN-SUFFIX,example.com,DIRECT'"#;
+
+#[tokio::test]
+async fn mihomo_endpoints_require_authentication() {
+    let harness = harness(100);
+    let reply = send(&harness.router, get("/api/mihomo/subs", None)).await;
+    assert_eq!(reply.status, 401);
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", r#"{"url":"https://example.com/sub"}"#, None),
+    )
+    .await;
+    assert_eq!(reply.status, 401);
+}
+
+#[tokio::test]
+async fn subscription_round_trip() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let body = Arc::new(Mutex::new(SUB_YAML.to_string()));
+    let url = spawn_mock_subscription(body.clone()).await;
+
+    // 导入 → 摘要与解析结果
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}"}}"#), Some(&token)),
+    )
+    .await;
+    assert_eq!(reply.status, 200, "create: {:?}", reply.body);
+    let sub = reply.json()["sub"].clone();
+    let id = sub["id"].as_str().expect("sub id").to_string();
+    assert_eq!(sub["name"], "127.0.0.1");
+    assert_eq!(sub["nodeCount"], 2);
+    assert_eq!(sub["groupCount"], 1);
+
+    // 列表：一条订阅，尚未激活
+    let reply = send(&harness.router, get("/api/mihomo/subs", Some(&token))).await;
+    assert_eq!(reply.status, 200);
+    let listing = reply.json();
+    assert_eq!(listing["subs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listing["activeId"], serde_json::Value::Null);
+
+    // 节点/分组内容 + userinfo 头透传
+    let reply = send(
+        &harness.router,
+        get(&format!("/api/mihomo/subs/{id}/nodes"), Some(&token)),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    let nodes_body = reply.json();
+    assert_eq!(nodes_body["nodes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(nodes_body["nodes"][0]["protocol"], "AnyTLS");
+    assert_eq!(nodes_body["nodes"][0]["rate"], 1.0);
+    assert_eq!(nodes_body["groups"][0]["name"], "🚀 节点选择");
+    assert!(nodes_body["userinfo"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("total=1073741824000"));
+
+    // 激活
+    let reply = send(
+        &harness.router,
+        empty_post(&format!("/api/mihomo/subs/{id}/select"), &token),
+    )
+    .await;
+    assert_eq!(reply.status, 200, "select: {:?}", reply.body);
+    let reply = send(&harness.router, get("/api/mihomo/subs", Some(&token))).await;
+    assert_eq!(reply.json()["activeId"], id);
+
+    // 刷新：mock 内容换成 3 节点版本 → 计数变 3
+    *body.lock().expect("mock body lock") = SUB_YAML_MORE.to_string();
+    let reply = send(
+        &harness.router,
+        empty_post(&format!("/api/mihomo/subs/{id}/refresh"), &token),
+    )
+    .await;
+    assert_eq!(reply.status, 200, "refresh: {:?}", reply.body);
+    assert_eq!(reply.json()["sub"]["nodeCount"], 3);
+
+    // 删除 → 激活清空，节点端点 404
+    let reply = send(
+        &harness.router,
+        delete(&format!("/api/mihomo/subs/{id}"), &token),
+    )
+    .await;
+    assert_eq!(reply.status, 200, "delete: {:?}", reply.body);
+    assert_eq!(reply.json()["activeId"], serde_json::Value::Null);
+    let reply = send(
+        &harness.router,
+        get(&format!("/api/mihomo/subs/{id}/nodes"), Some(&token)),
+    )
+    .await;
+    assert_eq!(reply.status, 404);
+}
+
+#[tokio::test]
+async fn duplicate_url_upserts_instead_of_duplicating() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let body = Arc::new(Mutex::new(SUB_YAML.to_string()));
+    let url = spawn_mock_subscription(body.clone()).await;
+
+    let payload = format!(r#"{{"url":"{url}"}}"#);
+    let first = send(&harness.router, json_post("/api/mihomo/subs", &payload, Some(&token))).await;
+    assert_eq!(first.status, 200);
+    let first_id = first.json()["sub"]["id"].as_str().unwrap().to_string();
+
+    let second = send(&harness.router, json_post("/api/mihomo/subs", &payload, Some(&token))).await;
+    assert_eq!(second.status, 200);
+    let second_id = second.json()["sub"]["id"].as_str().unwrap().to_string();
+    assert_eq!(first_id, second_id, "same URL should keep the same row");
+
+    let reply = send(&harness.router, get("/api/mihomo/subs", Some(&token))).await;
+    assert_eq!(reply.json()["subs"].as_array().map(Vec::len), Some(1));
+}
+
+#[tokio::test]
+async fn invalid_url_is_rejected() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    for url in ["ftp://example.com/sub", "not a url", ""] {
+        let reply = send(
+            &harness.router,
+            json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}"}}"#), Some(&token)),
+        )
+        .await;
+        assert_eq!(reply.status, 400, "url {url:?}: {:?}", reply.body);
+        assert_eq!(reply.error_code(), "invalid_fields");
+    }
+}
+
+#[tokio::test]
+async fn unreachable_upstream_maps_to_502() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    // 127.0.0.1 上没人监听的端口：连接必然被拒
+    let reply = send(
+        &harness.router,
+        json_post(
+            "/api/mihomo/subs",
+            r#"{"url":"http://127.0.0.1:1/sub"}"#,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, 502);
+    assert_eq!(reply.error_code(), "upstream_bad");
+}
+
+#[tokio::test]
+async fn delete_repoints_active_to_newest_remaining() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let body = Arc::new(Mutex::new(SUB_YAML.to_string()));
+    let url = spawn_mock_subscription(body.clone()).await;
+
+    let first = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}/one"}}"#), Some(&token)),
+    )
+    .await;
+    let second = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}/two"}}"#), Some(&token)),
+    )
+    .await;
+    let first_id = first.json()["sub"]["id"].as_str().unwrap().to_string();
+    let second_id = second.json()["sub"]["id"].as_str().unwrap().to_string();
+
+    send(&harness.router, empty_post(&format!("/api/mihomo/subs/{second_id}/select"), &token)).await;
+    let reply = send(
+        &harness.router,
+        delete(&format!("/api/mihomo/subs/{second_id}"), &token),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.json()["activeId"], first_id, "active should fall back to remaining sub");
+}
+
+#[tokio::test]
+async fn rename_subscription_updates_name() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let body = Arc::new(Mutex::new(SUB_YAML.to_string()));
+    let url = spawn_mock_subscription(body.clone()).await;
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}"}}"#), Some(&token)),
+    )
+    .await;
+    let id = reply.json()["sub"]["id"].as_str().unwrap().to_string();
+
+    // 重命名
+    let reply = send(
+        &harness.router,
+        json_post(
+            &format!("/api/mihomo/subs/{id}/rename"),
+            r#"{"name":"我家机场"}"#,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, 200, "rename: {:?}", reply.body);
+    assert_eq!(reply.json()["sub"]["name"], "我家机场");
+    let reply = send(&harness.router, get("/api/mihomo/subs", Some(&token))).await;
+    assert_eq!(reply.json()["subs"][0]["name"], "我家机场");
+
+    // 空名 / 超长名 / 未知 id
+    for payload in [r#"{"name":"  "}"#, r#"{"name":""}"#] {
+        let reply = send(
+            &harness.router,
+            json_post(&format!("/api/mihomo/subs/{id}/rename"), payload, Some(&token)),
+        )
+        .await;
+        assert_eq!(reply.status, 400, "payload {payload}: {:?}", reply.body);
+    }
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/subs/no-such/rename", r#"{"name":"x"}"#, Some(&token)),
+    )
+    .await;
+    assert_eq!(reply.status, 404);
+}
+
+#[tokio::test]
+async fn unknown_subscription_id_is_404() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let reply = send(
+        &harness.router,
+        get("/api/mihomo/subs/no-such-id/nodes", Some(&token)),
+    )
+    .await;
+    assert_eq!(reply.status, 404);
+    let reply = send(
+        &harness.router,
+        empty_post("/api/mihomo/subs/no-such-id/select", &token),
+    )
+    .await;
+    assert_eq!(reply.status, 404);
+}
+
+#[tokio::test]
+async fn page_still_served() {
+    let harness = harness(100);
+    let reply = send(&harness.router, get("/mihomo", None)).await;
+    assert_eq!(reply.status, 200);
+}
