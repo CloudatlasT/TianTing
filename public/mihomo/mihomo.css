@@ -57,7 +57,9 @@ body {
 }
 
 .mihomo-body {
-  min-height: 180px;
+  /* 实用模式下正文留白：198 + 卡面上下内距/边框 58 = 256，
+     正好 8 个 32px 槽——右侧分组列整格吸附时从上到下完整显示 8 个按钮。 */
+  min-height: 198px;
 }
 
 /* 提示与唯一输入表单叠在列表上，不参与卡片自然高度测量。 */
@@ -69,6 +71,25 @@ body {
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
   pointer-events: none;
+}
+
+/* 分组检索的轻微磨砂遮盖：滑动开始像雾一样渐现，砸落到底时淡出揭底。
+   模糊半径和透明度一起过渡，避免磨砂层「啪」地一下贴上来。 */
+.mihomo-select-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--shell-card-bg) 42%, transparent);
+  backdrop-filter: blur(0px);
+  -webkit-backdrop-filter: blur(0px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 300ms ease, backdrop-filter 300ms ease, -webkit-backdrop-filter 300ms ease;
+}
+
+.mihomo-select-veil[hidden] {
+  display: none;
 }
 
 .mihomo-import {
@@ -225,6 +246,64 @@ html[data-theme="day"] .mihomo-import-open {
   max-height: min(224px, calc(100dvh - 160px));
   overflow: clip;
   touch-action: none;
+}
+
+/* 实用模式：真实节点列表静态铺开，不自动滚动、不变幻；
+   高度固定为正文一屏（198），卡片仍是 256、右列仍是 8 个整槽。
+   列表本身可以手动滚（鼠标滚轮/触摸），滚动条隐藏。 */
+.mihomo-demo[data-live] .mihomo-demo-viewport {
+  height: 198px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.mihomo-demo[data-live] .mihomo-demo-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+/* 实用模式的自绘滚动条：绝对定位在节点列表右缘外的卡面留白里（卡面右侧
+   内距 28px 是空的），叠在正文之上、不向内容借宽度，所以列表宽度不变、
+   也不用 scrollbar-gutter。只在真溢出时由脚本放出来。 */
+.mihomo-demo {
+  position: relative;
+}
+
+.mihomo-live-scroll {
+  position: absolute;
+  top: 0;
+  right: -26px;
+  bottom: 0;
+  width: 12px;
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mihomo-live-scroll[hidden] {
+  display: none;
+}
+
+.mihomo-live-scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--shell-text) 42%, transparent);
+  transition: background-color 160ms ease;
+  will-change: transform;
+}
+
+.mihomo-live-scroll:hover .mihomo-live-scroll-thumb,
+.mihomo-live-scroll[data-drag] .mihomo-live-scroll-thumb {
+  background: color-mix(in srgb, var(--shell-text) 64%, transparent);
+}
+
+.mihomo-live-scroll[data-drag] {
+  cursor: grabbing;
 }
 
 .mihomo-body:has(.mihomo-demo[data-ready]:not([hidden])) {
@@ -493,6 +572,25 @@ html[data-theme="day"] .mihomo-demo-delay {
   --latency-slow: #a38c37;
 }
 
+/* 实用模式点延迟数字 = 单节点复测 */
+.mihomo-demo[data-live] .mihomo-demo-delay {
+  cursor: pointer;
+}
+
+.mihomo-demo[data-live] .mihomo-demo-delay:hover {
+  color: var(--shell-text);
+}
+
+.mihomo-demo[data-live] .mihomo-demo-delay[data-probing] {
+  animation: mihomo-delay-probing 1s ease-in-out infinite;
+}
+
+@keyframes mihomo-delay-probing {
+  50% {
+    opacity: 0.25;
+  }
+}
+
 /* 脚本接管后直接定位，不再用 grid 重排后反向补偿位置。 */
 .mihomo-window {
   position: relative;
@@ -576,6 +674,8 @@ html[data-theme="day"] .mihomo-demo-delay {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* 按住检索自己接管拖拽：拖到哪一项由 pointermove 决定，不再走原生手势 */
+  touch-action: none;
   /* 单字展示：汉字墨迹与加号视觉相近、略大一号（加号字形在字框里偏小） */
   font-size: 14px;
   line-height: 1;
@@ -585,6 +685,21 @@ html[data-theme="day"] .mihomo-demo-delay {
 
 .mihomo-rail-item[aria-current="true"] {
   color: var(--shell-text);
+}
+
+/* 字形单独一层：闪光动画落在它身上，末尾 inherit 才是按钮当前色，
+   不会像直接动按钮那样在动画结束时跳回父级颜色。 */
+.mihomo-rail-glyph {
+  display: block;
+  line-height: 1;
+}
+
+.mihomo-rail-item[data-active] {
+  color: var(--shell-text);
+}
+
+.mihomo-rail[data-pressed] .mihomo-rail-item {
+  cursor: grabbing;
 }
 
 .mihomo-rail-item:hover,
@@ -689,8 +804,71 @@ html[data-theme="day"] .mihomo-demo-delay {
   transition: opacity 100ms ease, color 100ms ease;
 }
 
-.mihomo-group-item[data-active] .mihomo-group-glyph {
-  opacity: 0.3;
+/* 选中组常亮：松手后由它接管，按住态（data-active）不再压暗 */
+.mihomo-group-item[data-selected] {
+  color: var(--shell-text);
+}
+
+.mihomo-group-item[data-selected] .mihomo-group-glyph {
+  color: var(--shell-accent);
+  text-shadow: 0 0 8px color-mix(in srgb, var(--shell-accent) 55%, transparent);
+}
+
+/* 碰到 / 确认选中时闪一下：只动颜色和光晕，不动透明度（避免和两端渐隐打架） */
+.mihomo-rail-item.data-flash .mihomo-rail-glyph,
+.mihomo-group-item.data-flash .mihomo-group-glyph {
+  animation: mihomo-rail-flash 420ms ease-out;
+}
+
+@keyframes mihomo-rail-flash {
+  0% {
+    color: var(--shell-accent);
+    text-shadow: 0 0 12px color-mix(in srgb, var(--shell-accent) 70%, transparent);
+  }
+
+  100% {
+    color: inherit;
+    text-shadow: none;
+  }
+}
+
+/* 左列按住检索的放大预览：在列右侧展开，名字再往右 */
+.mihomo-subs-preview {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--shell-text);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.mihomo-subs-preview[hidden] {
+  display: none;
+}
+
+.mihomo-subs-preview-glyph {
+  display: block;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mihomo-subs-preview-name {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  max-width: min(200px, 50vw);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-50%);
 }
 
 .mihomo-groups-preview {
@@ -725,6 +903,51 @@ html[data-theme="day"] .mihomo-demo-delay {
   text-overflow: ellipsis;
   white-space: nowrap;
   transform: translateY(-50%);
+}
+
+/* 选中「砸」：大图标在上、完整信息在正下方，整体缩放后像雾一样消散。
+   图标自身保持放大倍数，缩放全部交给外层容器——两者始终是一个整体。 */
+.mihomo-slam {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px; /* 图标按倍数放大后视觉溢出约 11px，这里留出下方信息的间距 */
+  color: var(--shell-text);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.mihomo-slam[hidden] {
+  display: none;
+}
+
+.mihomo-slam-glyph {
+  display: block;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--shell-accent);
+  text-shadow: 0 0 14px color-mix(in srgb, var(--shell-accent) 55%, transparent);
+  will-change: transform;
+}
+
+.mihomo-slam-name {
+  max-width: min(200px, 45vw);
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  will-change: opacity;
+}
+
+.mihomo-slam[data-tap] .mihomo-slam-name {
+  display: none;
 }
 
 /* 底部坐标轴与身份角标共用安全区，不增加卡片或实时模糊层。 */
@@ -856,6 +1079,23 @@ html[data-theme="day"] #mihomo-traffic-ink {
   .mihomo-traffic-y-axis,
   .mihomo-group-glyph {
     transition: none;
+  }
+
+  .mihomo-select-veil {
+    transition: none;
+  }
+
+  .mihomo-live-scroll-thumb {
+    transition: none;
+  }
+
+  .mihomo-demo[data-live] .mihomo-demo-delay[data-probing] {
+    animation: none;
+  }
+
+  .mihomo-rail-item.data-flash .mihomo-rail-glyph,
+  .mihomo-group-item.data-flash .mihomo-group-glyph {
+    animation: none;
   }
 
   .mihomo-demo .mihomo-demo-quality-point {

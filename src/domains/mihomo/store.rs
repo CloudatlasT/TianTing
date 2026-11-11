@@ -18,6 +18,7 @@ impl std::error::Error for MihomoInitError {}
 
 /// 订阅台账行。payload 是 parse::Payload 的 JSON 文本（节点+分组），
 /// 抓取成功才有；userinfo 存订阅响应头的 subscription-userinfo 原文。
+/// raw 是订阅原始正文（含密码/uuid/sni），只给内核生成配置用，绝不出 API。
 #[derive(Debug, Clone)]
 pub struct SubscriptionRow {
     pub id: String,
@@ -25,6 +26,7 @@ pub struct SubscriptionRow {
     pub url: String,
     pub userinfo: Option<String>,
     pub payload: Option<String>,
+    pub raw: Option<String>,
     pub node_count: i64,
     pub group_count: i64,
     pub fetched_at: Option<i64>,
@@ -32,7 +34,7 @@ pub struct SubscriptionRow {
     pub updated_at: i64,
 }
 
-const COLUMNS: &str = "id, name, url, userinfo, payload, node_count, group_count, fetched_at, created_at, updated_at";
+const COLUMNS: &str = "id, name, url, userinfo, payload, raw, node_count, group_count, fetched_at, created_at, updated_at";
 
 fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubscriptionRow> {
     Ok(SubscriptionRow {
@@ -41,6 +43,7 @@ fn row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubscriptionRow> {
         url: row.get("url")?,
         userinfo: row.get("userinfo")?,
         payload: row.get("payload")?,
+        raw: row.get("raw")?,
         node_count: row.get("node_count")?,
         group_count: row.get("group_count")?,
         fetched_at: row.get("fetched_at")?,
@@ -87,6 +90,29 @@ impl MihomoStore {
                  );",
             )
             .map_err(|e| MihomoInitError(format!("migrate v1: {e}")))?;
+        // v2：订阅原文。JSON payload 只有展示字段，内核生成配置需要
+        // 带密码/uuid/sni 的完整 proxies；原文只在本域内用，不出 API。
+        migrations
+            .step(2, "ALTER TABLE subscriptions ADD COLUMN raw TEXT;")
+            .map_err(|e| MihomoInitError(format!("migrate v2: {e}")))?;
+        // v3：延迟巡测结果。每节点每轮一行（delay 取中位数），
+        // 老数据由巡测侧定期修剪，不无限膨胀。
+        migrations
+            .step(
+                3,
+                "CREATE TABLE IF NOT EXISTS probe_results (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     subscription_id TEXT NOT NULL,
+                     node TEXT NOT NULL,
+                     ts INTEGER NOT NULL,
+                     delay_ms INTEGER,
+                     ok_count INTEGER NOT NULL,
+                     total_count INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_probe_results_sub_node
+                     ON probe_results(subscription_id, node, ts);",
+            )
+            .map_err(|e| MihomoInitError(format!("migrate v3: {e}")))?;
         Ok(store)
     }
 
@@ -130,23 +156,25 @@ impl MihomoStore {
         url: &str,
         userinfo: Option<&str>,
         payload: &str,
+        raw: Option<&str>,
         node_count: i64,
         group_count: i64,
     ) -> Result<SubscriptionRow, rusqlite::Error> {
         let connection = self.connect()?;
         let now = chrono::Utc::now().timestamp();
         connection.execute(
-            "INSERT INTO subscriptions (id, name, url, userinfo, payload, node_count, group_count, fetched_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)
+            "INSERT INTO subscriptions (id, name, url, userinfo, payload, raw, node_count, group_count, fetched_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9)
              ON CONFLICT(url) DO UPDATE SET
                  name = excluded.name,
                  userinfo = excluded.userinfo,
                  payload = excluded.payload,
+                 raw = excluded.raw,
                  node_count = excluded.node_count,
                  group_count = excluded.group_count,
                  fetched_at = excluded.fetched_at,
                  updated_at = excluded.updated_at",
-            params![id, name, url, userinfo, payload, node_count, group_count, now],
+            params![id, name, url, userinfo, payload, raw, node_count, group_count, now],
         )?;
         let stored_id: String = connection.query_row(
             "SELECT id FROM subscriptions WHERE url = ?1",
@@ -252,4 +280,150 @@ impl MihomoStore {
         };
         Ok(())
     }
+
+    /// 通用设置读取（空串视同未设置）。
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, rusqlite::Error> {
+        let connection = self.connect()?;
+        let value: Option<String> = connection
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.filter(|value| !value.is_empty()))
+    }
+
+    /// 通用设置写入；value 为 None 时删除。
+    pub fn set_setting(&self, key: &str, value: Option<&str>) -> Result<(), rusqlite::Error> {
+        let connection = self.connect()?;
+        match value {
+            Some(value) => connection.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?,
+            None => connection.execute("DELETE FROM settings WHERE key = ?1", params![key])?,
+        };
+        Ok(())
+    }
+
+    /// 老订阅没有原文（v2 之前入库的）：内核首次拉起前补抓一次原文。
+    /// 只更新 raw，不动展示 payload 与时间戳。
+    pub fn set_subscription_raw(&self, id: &str, raw: &str) -> Result<(), rusqlite::Error> {
+        let connection = self.connect()?;
+        connection.execute(
+            "UPDATE subscriptions SET raw = ?2 WHERE id = ?1",
+            params![id, raw],
+        )?;
+        Ok(())
+    }
+
+    /// 落一轮延迟巡测结果（每节点一行，delay 为样本中位数）。
+    pub fn save_probe_results(
+        &self,
+        subscription_id: &str,
+        ts: i64,
+        results: &[ProbeOutcome],
+    ) -> Result<(), rusqlite::Error> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction()?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO probe_results (subscription_id, node, ts, delay_ms, ok_count, total_count)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for result in results {
+                statement.execute(params![
+                    subscription_id,
+                    result.node,
+                    ts,
+                    result.delay_ms,
+                    result.ok_count,
+                    result.total_count
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 每个节点的最新一条巡测结果（按插入序取 MAX(id)）。
+    pub fn latest_probe_results(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<ProbeSample>, rusqlite::Error> {
+        let connection = self.connect()?;
+        let mut statement = connection.prepare(
+            "SELECT node, ts, delay_ms, ok_count, total_count
+             FROM probe_results
+             WHERE id IN (
+                 SELECT MAX(id) FROM probe_results WHERE subscription_id = ?1 GROUP BY node
+             )
+             ORDER BY node ASC",
+        )?;
+        let rows = statement.query_map(params![subscription_id], |row| {
+            Ok(ProbeSample {
+                node: row.get("node")?,
+                ts: row.get("ts")?,
+                delay_ms: row.get("delay_ms")?,
+                ok_count: row.get("ok_count")?,
+                total_count: row.get("total_count")?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 激活订阅的节点列表里是否有这个名字。
+    pub fn active_subscription_contains_node(&self, node: &str) -> Result<bool, rusqlite::Error> {
+        let Some(id) = self.active_id()? else {
+            return Ok(false);
+        };
+        let Some(row) = self.get_subscription(&id)? else {
+            return Ok(false);
+        };
+        let Some(payload) = row.payload.as_deref() else {
+            return Ok(false);
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+        Ok(value
+            .get("nodes")
+            .and_then(serde_json::Value::as_array)
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(node))
+            })
+            .unwrap_or(false))
+    }
+
+    /// 修剪过期的巡测数据，返回删除行数。
+    pub fn prune_probe_results(&self, before_ts: i64) -> Result<usize, rusqlite::Error> {
+        let connection = self.connect()?;
+        connection.execute(
+            "DELETE FROM probe_results WHERE ts < ?1",
+            params![before_ts],
+        )
+    }
+}
+
+/// 单次探测结果（写入模型）：node 节点名，delay_ms 为样本中位数
+/// （None = 整轮失败），ok_count/total_count 记录本轮采样成功数。
+#[derive(Debug, Clone)]
+pub struct ProbeOutcome {
+    pub node: String,
+    pub delay_ms: Option<i64>,
+    pub ok_count: i64,
+    pub total_count: i64,
+}
+
+/// 读模型：带测量时间戳的最新巡测结果。
+#[derive(Debug, Clone)]
+pub struct ProbeSample {
+    pub node: String,
+    pub ts: i64,
+    pub delay_ms: Option<i64>,
+    pub ok_count: i64,
+    pub total_count: i64,
 }

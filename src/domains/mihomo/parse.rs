@@ -87,7 +87,9 @@ fn clash_node(proxy: &serde_yaml::Value) -> Option<NodeOut> {
     let protocol_raw = mapping.get(yaml_str("type"))?.as_str()?.trim().to_string();
     let server = mapping.get(yaml_str("server"))?.as_str()?.trim().to_string();
     let port = yaml_u16(mapping.get(yaml_str("port"))?)?;
-    if name.is_empty() || server.is_empty() {
+    // port=0 与内核配置生成（config::usable_proxy）同口径剔除：
+    // 展示集必须和内核节点集一致，否则重名顺延会错位
+    if name.is_empty() || server.is_empty() || port == 0 {
         return None;
     }
     let rate = extract_rate(&name);
@@ -123,7 +125,7 @@ fn yaml_str(key: &str) -> serde_yaml::Value {
 }
 
 /// YAML 端口宽容读取：数字或数字字符串都收，越界即弃。
-fn yaml_u16(value: &serde_yaml::Value) -> Option<u16> {
+pub(crate) fn yaml_u16(value: &serde_yaml::Value) -> Option<u16> {
     let raw = match value {
         serde_yaml::Value::Number(number) => number.to_string(),
         serde_yaml::Value::String(text) => text.trim().to_string(),
@@ -350,7 +352,7 @@ fn percent_decode(value: &str) -> String {
 }
 
 /// mihomo 要求节点名唯一：重名按 `原名 2`、`原名 3` 顺延。
-fn unique_name(name: String, seen: &mut HashSet<String>) -> String {
+pub(crate) fn unique_name(name: String, seen: &mut HashSet<String>) -> String {
     if seen.insert(name.clone()) {
         return name;
     }

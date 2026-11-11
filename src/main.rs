@@ -43,6 +43,7 @@ async fn main() {
     let mut db: PathBuf = PathBuf::from("data/avum.sqlite3");
     let mut public_dir: PathBuf = PathBuf::from("public");
     let mut log_dir: Option<PathBuf> = None;
+    let mut mihomo_bin: Option<PathBuf> = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -73,14 +74,22 @@ async fn main() {
                     log_dir = Some(value.into());
                 }
             }
+            // 受管 mihomo 内核二进制；缺省找 data/mihomo/mihomo
+            "--mihomo-bin" => {
+                if let Some(value) = arguments.next() {
+                    mihomo_bin = Some(value.into());
+                }
+            }
             other => {
-                eprintln!("未知参数：{other}（支持 --host、--port、--db、--public、--log-dir）");
+                eprintln!("未知参数：{other}（支持 --host、--port、--db、--public、--log-dir、--mihomo-bin）");
                 std::process::exit(2);
             }
         }
     }
     let _log_guard = init_logging(log_dir);
     let data_dir = db.parent().unwrap_or_else(|| std::path::Path::new("data")).to_path_buf();
+    let mihomo_core_dir = data_dir.join("mihomo");
+    let mihomo_bin = mihomo_bin.unwrap_or_else(|| mihomo_core_dir.join("mihomo"));
 
     // 初始化顺序敏感：签到域先于身份域——签到 v1 迁移要把老库里身份域
     // 代建的签到四表搬进 checkin.db，身份域随后 v5 清场 DROP；若身份域先行
@@ -124,6 +133,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let mihomo_store = Arc::new(mihomo_store);
     let state = AppState::new(
         Arc::new(store),
         Arc::new(AuthRateLimiter::new(20, 60.0)),
@@ -131,7 +141,7 @@ async fn main() {
         Arc::new(checkin_store),
         Arc::new(docs_store),
         None,
-        Arc::new(mihomo_store),
+        mihomo_store.clone(),
         "avum.cc",
         public_dir,
     );
@@ -148,6 +158,30 @@ async fn main() {
             "图床配置未找到，图片上传接口将返回 503"
         ),
     }
+    // 受管 mihomo 内核：二进制缺失只告警，托管循环会等文件出现再拉起。
+    // 内核只开回环控制器，不开 TUN、不接管系统代理。
+    if mihomo_bin.is_file() {
+        tracing::info!(bin = %mihomo_bin.display(), "mihomo 内核二进制已就位");
+    } else {
+        tracing::warn!(
+            bin = %mihomo_bin.display(),
+            "mihomo 内核二进制缺失，内核托管将等待文件出现"
+        );
+    }
+    let core = Arc::new(tianting::domains::mihomo::CoreSupervisor::new(
+        mihomo_store.clone(),
+        tianting::domains::mihomo::CoreOptions {
+            bin: mihomo_bin.clone(),
+            work_dir: mihomo_core_dir,
+        },
+    ));
+    state.mihomo = Arc::new(tianting::domains::mihomo::MihomoState::with_core(
+        mihomo_store,
+        core.clone(),
+    ));
+    core.spawn();
+    state.mihomo.probe.spawn();
+    let probe = state.mihomo.probe.clone();
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
     let router = create_router(state);
@@ -159,13 +193,39 @@ async fn main() {
         }
     };
     tracing::info!(addr = %format!("http://{host}:{port}"), "TianTing 已启动");
-    if let Err(error) = axum::serve(
+    let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .await
-    {
+    .with_graceful_shutdown(shutdown_signal());
+    if let Err(error) = server.await {
         tracing::error!(error = %error, "服务退出");
+        core.shutdown().await;
+        probe.shutdown().await;
         std::process::exit(1);
+    }
+    core.shutdown().await;
+    probe.shutdown().await;
+}
+
+/// 收到 Ctrl+C / SIGTERM 后先收 HTTP，再让内核一起退场。
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
     }
 }

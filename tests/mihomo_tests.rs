@@ -15,7 +15,7 @@ use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
 use tianting::domains::identity::IdentityStore;
 use tianting::domains::mail::{MailDeliveryError, Mailer};
-use tianting::domains::mihomo::MihomoStore;
+use tianting::domains::mihomo::{MihomoStore, ProbeOutcome};
 use tianting::kernel::limiter::AuthRateLimiter;
 
 struct RecordingMailer {
@@ -273,6 +273,75 @@ async fn mihomo_endpoints_require_authentication() {
     )
     .await;
     assert_eq!(reply.status, 401);
+    let reply = send(&harness.router, get("/api/mihomo/core", None)).await;
+    assert_eq!(reply.status, 401);
+    let reply = send(&harness.router, get("/api/mihomo/metrics", None)).await;
+    assert_eq!(reply.status, 401);
+    let reply = send(&harness.router, json_post("/api/mihomo/probe", r#"{}"#, None)).await;
+    assert_eq!(reply.status, 401);
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/probe/node", r#"{"name":"X"}"#, None),
+    )
+    .await;
+    assert_eq!(reply.status, 401);
+}
+
+#[tokio::test]
+async fn probe_node_unknown_returns_404() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/probe/node", r#"{"name":"不存在的节点"}"#, Some(&token)),
+    )
+    .await;
+    assert_eq!(reply.status, 404, "probe node: {:?}", reply.body);
+}
+
+#[tokio::test]
+async fn metrics_without_subscription_returns_empty() {
+    let harness = harness(100);
+    let token = login_user(&harness).await;
+    let reply = send(&harness.router, get("/api/mihomo/metrics", Some(&token))).await;
+    assert_eq!(reply.status, 200, "metrics: {:?}", reply.body);
+    let body = reply.json();
+    assert_eq!(body["nodes"].as_array().map(Vec::len), Some(0));
+    assert!(body["measuredAt"].is_null());
+}
+
+#[test]
+fn probe_results_latest_and_prune() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let store =
+        MihomoStore::new(&directory.path().join("probe.sqlite3")).expect("mihomo store");
+    let sample = |name: &str, delay: Option<i64>| ProbeOutcome {
+        node: name.to_string(),
+        delay_ms: delay,
+        ok_count: i64::from(delay.is_some()),
+        total_count: 3,
+    };
+    store
+        .save_probe_results("sub", 100, &[sample("A", Some(42)), sample("B", None)])
+        .expect("save round 1");
+    store
+        .save_probe_results("sub", 200, &[sample("A", Some(88))])
+        .expect("save round 2");
+
+    let latest = store.latest_probe_results("sub").expect("latest");
+    assert_eq!(latest.len(), 2, "one row per node");
+    let node_a = latest.iter().find(|row| row.node == "A").expect("A");
+    assert_eq!(node_a.delay_ms, Some(88), "latest round wins");
+    assert_eq!(node_a.ts, 200);
+    let node_b = latest.iter().find(|row| row.node == "B").expect("B");
+    assert_eq!(node_b.delay_ms, None);
+
+    // 修剪 ts<150 的旧结果：A@100 与 B@100 都该被清掉
+    let removed = store.prune_probe_results(150).expect("prune");
+    assert_eq!(removed, 2);
+    let latest = store.latest_probe_results("sub").expect("latest");
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].node, "A");
 }
 
 #[tokio::test]
@@ -309,11 +378,16 @@ async fn subscription_round_trip() {
     )
     .await;
     assert_eq!(reply.status, 200);
+    let nodes_text = String::from_utf8_lossy(&reply.body).into_owned();
     let nodes_body = reply.json();
     assert_eq!(nodes_body["nodes"].as_array().map(Vec::len), Some(2));
     assert_eq!(nodes_body["nodes"][0]["protocol"], "AnyTLS");
     assert_eq!(nodes_body["nodes"][0]["rate"], 1.0);
     assert_eq!(nodes_body["groups"][0]["name"], "🚀 节点选择");
+    // 原文（含密码/uuid）只给内核，绝不出现在任何响应里
+    assert!(!nodes_text.contains("password"));
+    assert!(!nodes_text.contains("uuid"));
+    assert!(nodes_body.get("raw").is_none());
     assert!(nodes_body["userinfo"]
         .as_str()
         .unwrap_or_default()

@@ -50,9 +50,17 @@
                 <div class="mihomo-demo-column" data-column="2" hidden></div>
               </div>
             </div>
+            <!-- 实用模式列表的自绘滚动条：落在卡面右侧留白里，
+                 叠在正文之上但不占正文宽度（由 mihomo.js 驱动） -->
+            <div class="mihomo-live-scroll" id="mihomo-live-scroll"
+              aria-hidden="true" data-shell-interactive hidden>
+              <span class="mihomo-live-scroll-thumb" id="mihomo-live-scroll-thumb"></span>
+            </div>
           </div>
         </div>
         <div class="mihomo-empty-veil" id="mihomo-empty-veil" aria-hidden="true" hidden></div>
+        <!-- 分组检索时的轻微磨砂遮盖：滑动开始淡入，砸落揭底时和字号一起消散 -->
+        <div class="mihomo-select-veil" id="mihomo-select-veil" aria-hidden="true" hidden></div>
         <div class="mihomo-import" id="mihomo-import" hidden>
           <p class="mihomo-empty-prompt" id="mihomo-empty-prompt" data-shell-interactive>
             啊哦，这里还没有可用订阅，<button class="mihomo-import-open" id="mihomo-import-open" type="button">导入一个</button>
@@ -76,6 +84,12 @@
       <button class="mihomo-add" id="mihomo-add" type="button" aria-label="添加订阅">+</button>
     </aside>
 
+    <!-- 左列按住检索时的放大预览：向列右侧展开，不遮住列表字形 -->
+    <div class="mihomo-subs-preview" id="mihomo-subs-preview" aria-hidden="true" hidden>
+      <span class="mihomo-subs-preview-glyph"></span>
+      <span class="mihomo-subs-preview-name"></span>
+    </div>
+
     <!-- 策略组列：静止时整格对齐；按住后向左展开，滑动检索 -->
     <aside class="mihomo-groups-rail" id="mihomo-groups-rail" aria-label="订阅分组" data-shell-interactive hidden>
       <div class="mihomo-groups-scroll" id="mihomo-groups-scroll"></div>
@@ -84,6 +98,9 @@
       <span class="mihomo-groups-preview-glyph"></span>
       <span class="mihomo-groups-preview-name"></span>
     </div>
+
+    <!-- 选中落点「砸」的元素由 mihomo.js 按次创建（快速连续滑动时各自演完），
+         这里不再放固定节点 -->
 
     <div class="mihomo-traffic" id="mihomo-traffic" aria-hidden="true">
       <svg class="mihomo-traffic-svg" id="mihomo-traffic-svg" viewBox="0 0 1000 100"
