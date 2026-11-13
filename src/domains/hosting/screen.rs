@@ -117,7 +117,22 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
         .map(str::to_string)
         .unwrap_or_default();
 
-    // 会话内启动 screencast：竖屏取景框（1368:3192），720 宽够用
+    // 设备模拟钉死手机视口（连接即设，per-session 状态，重连自动恢复）：
+    // 393x917 CSS px × DPR 2 —— 393/917 = 0.42857，与用户钦定的取景框比例
+    // 1368:3192 完全等比；mobile:true 才是真手机布局（手机 UA + 窄视口，
+    // 页面拿到 393 宽而不是平板态）。帧 = 物理 = 786x1834，contain 严丝合缝
+    let _ = rpc(
+        &mut sink,
+        &mut stream,
+        Some(&session_id),
+        "Emulation.setDeviceMetricsOverride",
+        json!({
+            "width": 393, "height": 917, "deviceScaleFactor": 2, "mobile": true,
+            "screenOrientation": { "type": "portraitPrimary", "angle": 0 },
+        }),
+    )
+    .await;
+    // 会话内启动 screencast：帧尺寸跟模拟视口走（DPR 2 的物理像素）
     let _ = rpc(
         &mut sink,
         &mut stream,
@@ -131,7 +146,7 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
         &mut stream,
         Some(&session_id),
         "Page.startScreencast",
-        json!({ "format": "jpeg", "quality": 75, "maxWidth": 720, "maxHeight": 1680, "everyNthFrame": 1 }),
+        json!({ "format": "jpeg", "quality": 75, "maxWidth": 786, "maxHeight": 1834, "everyNthFrame": 1 }),
     )
     .await;
 
