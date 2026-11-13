@@ -84,15 +84,29 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     let selectedIndex = -1;    // 选中态：点进去的条目（光圈常亮不伸出，窗口归属它）
     let bandTop = 0;           // 纵向作用带（列表盒上下沿，随 measure 刷新）：
     let bandBottom = 0;        // 触摸隐式捕获会让出带的 move 仍打到列表，出带即离场
-    let drag = null;           // 阻力拖拽：{ index, el, x0, y0, t0, active, pull }
+    let drag = null;           // 阻力拖拽：{ index, el, x0, y0, t0, active, pull, fromRevealed }
 
     const measure = () => {
-      const box = rail.getBoundingClientRect();
-      bandTop = box.top;
-      bandBottom = box.bottom;
+      items.forEach((el, i) => {
+        const r = el.getBoundingClientRect();
+        state[i].cy = r.top + r.height / 2;
+      });
+      const rr = rail.getBoundingClientRect(); // 纵向作用带 = 列表盒（含内衬）
+      bandTop = rr.top;
+      bandBottom = rr.bottom;
     };
     measure();
     window.addEventListener('resize', measure, { passive: true });
+
+    const nearestIndex = (y) => {
+      let best = -1;
+      let dist = Infinity;
+      state.forEach((s, i) => {
+        const d = Math.abs(y - s.cy);
+        if (d < dist) { dist = d; best = i; }
+      });
+      return best;
+    };
 
     const select = (i) => {
       if (i === selectedIndex) return;
@@ -162,138 +176,220 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
 
     // ---- 悬停弹簧主循环（临界阻尼+微过冲，见常数表） ----
     const tick = (now) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.min(0.032, (now - last) / 1000 || 1 / 60);
       last = now;
-      let settled = true;
-      for (let i = 0; i < items.length; i++) {
-        const s = state[i];
-        const target = i === targetIndex ? 1 : i === selectedIndex ? 0 : LINGER;
-        // 目标带滞回：目标条的弹簧终点是"满长"，其余是"一丝突出"
-        const stiffness = target > s.v ? STIFF_IN : STIFF_OUT;
-        const damping = target > s.v ? DAMP_IN : DAMP_OUT;
-        const a = stiffness * (target - s.v) - damping * s.vel;
-        s.vel += a * dt;
-        s.v += s.vel * dt;
-        if (Math.abs(target - s.v) > 0.001 || Math.abs(s.vel) > 0.01) settled = false;
-        else { s.v = target; s.vel = 0; }
-        // 光圈值朝目标时间常数收敛（浮现快、消散缓）
-        const glowTarget = i === targetIndex || i === selectedIndex ? 1 : 0;
-        const tc = glowTarget > s.g ? GLOW_ATTACK : GLOW_RELEASE;
-        s.g += (glowTarget - s.g) * (1 - Math.exp(-dt / tc));
-        if (Math.abs(glowTarget - s.g) > 0.002) settled = false;
-        else s.g = glowTarget;
-
-        const el = items[i];
-        el.style.width = `${w0 + s.v * ext}px`;
-        el.style.setProperty('--plove-glow', s.g.toFixed(3));
-        el.style.zIndex = String(10 + i);
+      let active = pointerY != null;
+      // 目标锚定（滞回）：落进谁的范围就是谁；换主必须真正越界 HYSTERESIS，
+      // 边界上的 ±几px 抖动纹丝不动——伸缩颤抖的根因就此拔掉
+      if (pointerY != null) {
+        const cand = nearestIndex(pointerY);
+        if (targetIndex < 0) {
+          targetIndex = cand;
+        } else if (cand !== targetIndex
+          && Math.abs(pointerY - state[cand].cy)
+            < Math.abs(pointerY - state[targetIndex].cy) - HYSTERESIS) {
+          targetIndex = cand;
+        }
+      } else {
+        targetIndex = -1;
       }
-      if (!settled || pointerY !== null) requestAnimationFrame(tick);
+      items.forEach((el, i) => {
+        const s = state[i];
+        // 幅度二值化：目标恒满长，非目标常驻一丝突出——与指针微观位置无关
+        const targetV = pointerY != null ? (i === targetIndex ? 1 : LINGER) : 0;
+        const grow = targetV > s.v;
+        const accel = (targetV - s.v) * (grow ? STIFF_IN : STIFF_OUT)
+          - s.vel * (grow ? DAMP_IN : DAMP_OUT);
+        s.vel += accel * dt;
+        s.v += s.vel * dt;
+        if (Math.abs(targetV - s.v) < 0.001 && Math.abs(s.vel) < 0.001) {
+          s.v = targetV;
+          s.vel = 0;
+        } else {
+          active = true;
+        }
+        el.style.width = (w0 + ext * s.v).toFixed(2) + 'px';
+        // 光圈双角色（用户钦定）：预览=悬停目标（流动旋转，松手预告）；
+        // 选中=点进去的条目（静止常亮，不伸出）。选中条宽度目标与其他条一致，
+        // 常亮光圈即其唯一标识
+        const isPreview = i === targetIndex && pointerY != null;
+        const goal = isPreview || i === selectedIndex ? 1 : 0;
+        const tau = goal > s.g ? GLOW_ATTACK : GLOW_RELEASE;
+        s.g += (goal - s.g) * (1 - Math.exp(-dt / tau));
+        if (s.g < 0.002 && goal === 0) s.g = 0;
+        el.style.setProperty('--plove-glow', s.g.toFixed(3));
+        const wantSpin = isPreview && s.g > 0.01; // 旋转只属于预览；选中的光是静的
+        if (wantSpin !== s.glowing) {
+          s.glowing = wantSpin;
+          el.classList.toggle('is-glowing', wantSpin);
+        }
+      });
+      if (active) requestAnimationFrame(tick);
       else running = false;
     };
-    const wake = () => {
+    const kick = () => {
       if (!running) {
         running = true;
-        last = performance.now();
+        last = 0;
         requestAnimationFrame(tick);
       }
     };
 
-    const itemAt = (y) => {
-      for (let i = 0; i < items.length; i++) {
-        const r = items[i].getBoundingClientRect();
-        if (y >= r.top - 4 && y <= r.bottom + 4) return i;
-      }
-      return -1;
-    };
-
-    rail.addEventListener('pointerenter', (e) => {
-      if (e.pointerType === 'touch') return;
-      pointerY = e.clientY;
-      targetIndex = itemAt(pointerY);
-      wake();
-    });
     rail.addEventListener('pointermove', (e) => {
-      if (e.pointerType === 'touch') return; // 触摸走拖拽/松手路径
-      pointerY = e.clientY;
-      const hit = itemAt(pointerY);
-      if (hit !== targetIndex) {
-        // 滞回：目标条的弹簧值还高（>0.35）时要求越界余量才换，防手抖跳条
-        const cur = state[targetIndex];
-        if (targetIndex < 0 || hit < 0 || !cur || cur.v < 0.35 || hit !== -1) {
-          targetIndex = hit;
-          wake();
+      measure();
+      if (drag?.active) {
+        // 拖拽中纵向大幅偏移 = 用户其实在玩上下滑动：取消本次拖拽并弹回。
+        // 否则上下滑动会一路把动作钮拽出来，而且拽的仍是按下时那条。
+        if (Math.abs(e.clientY - drag.y0) > 24) {
+          const d = drag;
+          drag = null;
+          d.el.classList.remove('is-dragging');
+          d.el.style.transform = '';
+          actions[d.index].style.opacity = '0';
+          actions[d.index].style.transform = 'scale(0.7)';
+        } else {
+          // 已激活的横向拖拽：只认水平位移（真实手的纵向抖动不影响）
+          const dx = e.clientX - drag.x0;
+          if (drag.fromRevealed) {
+            // 已锁存态：直接跟手回位，往左拉过关门槛就收起
+            const offset = Math.max(0, Math.min(MAXPULL, MAXPULL + dx));
+            drag.pull = offset;
+            drag.el.style.transform = `translateX(${offset.toFixed(2)}px)`;
+          } else {
+            // 阻力跟手（性别栏公式同构）：距离幂次衰减 × 时间坡道，封顶 MAXPULL
+            const travel = Math.max(0, dx);
+            const duration = Math.min(1, (performance.now() - drag.t0) / 140);
+            const resisted = Math.min(MAXPULL, MAXPULL * Math.pow(Math.min(1, travel / PULL_REF), 1.2)
+              * (0.15 + 0.85 * Math.pow(duration, 1.25)));
+            drag.pull = resisted;
+            drag.el.style.transform = `translateX(${resisted.toFixed(2)}px)`;
+            actions[drag.index].style.opacity = Math.min(1, resisted / 16).toFixed(3);
+            actions[drag.index].style.transform = `scale(${(0.7 + 0.3 * Math.min(1, resisted / PULL_GO)).toFixed(3)})`;
+          }
+          return; // 拖拽期间悬停弹簧目标不动
         }
-      } else wake();
+      }
+      if (drag && !drag.rejected) {
+        // 方向锁（用户钦定）：只有起手就是横向、且几乎没有纵向位移时才进拖拽。
+        // 一旦先出现纵向意图，整个手势永久放弃拖出——上下抖动/全屏滑动只留光效，
+        // 不会把动作钮拽出来，也不会拽到按下时那条而不是手指当前所在的条。
+        const dx = e.clientX - drag.x0;
+        const dy = e.clientY - drag.y0;
+        const adx = Math.abs(dx);
+        const ady = Math.abs(dy);
+        if (ady > 12 && ady >= adx) {
+          drag.rejected = true;
+        } else if (adx >= 12 && ady <= 8) {
+          drag.active = true;
+          drag.t0 = performance.now();
+          drag.x0 = e.clientX; // 起点重定到激活处：阻力从手当下所在处起算
+          drag.y0 = e.clientY;
+          drag.el.classList.add('is-dragging');
+        }
+      }
+      if (pressed && !drag?.active) {
+        // 按压中：白灯跟着指下的条目走，出带即灭
+        const inBand = e.clientY >= bandTop && e.clientY <= bandBottom;
+        setLamp(inBand ? nearestIndex(e.clientY) : -1);
+      }
+      // 触摸隐式捕获：指头滑出列表后 move 仍派发给列表——纵向出带即视为离场
+      //（预览熄灭，松手也将弃单），根治「滑到下面松手选上最后一个」
+      pointerY = e.clientY >= bandTop && e.clientY <= bandBottom ? e.clientY : null;
+      kick();
     });
-    rail.addEventListener('pointerleave', (e) => {
-      if (e.pointerType === 'touch') return;
+    rail.addEventListener('pointerleave', () => {
+      if (pressed && !drag?.active) clearLamp(); // 指头离列表：灯灭（松手时同样灭）
       pointerY = null;
-      targetIndex = -1;
-      wake();
+      kick();
+    });
+    rail.addEventListener('pointercancel', () => {
+      const d = drag;
+      drag = null;
+      pressed = false;
+      clearLamp();
+      if (d?.active) {
+        d.el.classList.remove('is-dragging');
+        d.el.style.transform = '';
+        actions[d.index].style.opacity = '0';
+        actions[d.index].style.transform = 'scale(0.7)';
+      }
+      pointerY = null;
+      kick();
     });
 
-    // 触摸：划到哪松手选哪条（划出列表松手=弃单）；拖拽=阻力跟手拉出动作钮
+    // 按下：灯即刻常亮（按压反馈窗口开始），并备好拖拽手势
     rail.addEventListener('pointerdown', (e) => {
-      const el = e.target instanceof Element ? e.target.closest('.plove-rail-item') : null;
-      if (!el) return;
-      const i = items.indexOf(el);
-      if (i < 0) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pressed = true;
+      measure();
+      setLamp(nearestIndex(e.clientY));
+      const el = e.target.closest('.plove-rail-item');
+      drag = el ? {
+        index: items.indexOf(el), el,
+        x0: e.clientX, y0: e.clientY, t0: performance.now(),
+        active: false, pull: 0, rejected: false,
+        fromRevealed: items.indexOf(el) === revealed,
+      } : null;
+      // 点别处收钮——但点在锁存钮本体上不收（那一下是要去触发动作的）
+      const onRevealedButton = revealed >= 0 && e.target instanceof Element
+        && e.target.closest('.plove-rail-action') === actions[revealed];
+      if (revealed >= 0 && !onRevealedButton && drag?.index !== revealed) closeReveal();
+      if (drag) {
+        // 按下即捕获指针：真实拖拽拉出列表边界后 move 仍归列表
+        //（否则被舞台截走，拉出量凑不够锁存阈值——真实输入特有，合成测试测不出）
+        try { drag.el.setPointerCapture(e.pointerId); } catch { /* 合成事件 */ }
+      }
       if (e.pointerType === 'touch') {
+        pointerY = e.clientY;
+        kick();
+      }
+    });
+    // 触摸松手即提交（用户钦定）：划到哪、松手就选同水平那条；静止点按是它的
+    // 特例。落点只认纵向作用带（±BAND_SLOP 容差）——滑出带外松手 = 弃单。
+    // 横向拖拽在此分流：拉过阈值「锁存敞开」（点钮触发，不是松手触发），否则弹回
+    rail.addEventListener('pointerup', (e) => {
+      pressed = false;
+      clearLamp();
+      const d = drag;
+      drag = null;
+      if (d?.active) {
         suppressClick = true;
-        setLamp(i); // 按压白灯反馈
-        select(i);
+        setTimeout(() => { suppressClick = false; }, 400);
+        d.el.classList.remove('is-dragging'); // 松手 → CSS 过渡
+        if (d.fromRevealed) {
+          if (d.pull < 14) closeReveal(); // 往回拉过门槛：收起
+          else openReveal(d.index);       // 仍拉住：重新锁存
+          return;
+        }
+        if (d.pull >= PULL_GO && performance.now() - d.t0 >= 60) {
+          openReveal(d.index); // 拉出定住（用户钦定：点钮触发，不是松手触发）
+        } else {
+          d.el.style.transform = '';
+          actions[d.index].style.opacity = '0';
+          actions[d.index].style.transform = 'scale(0.7)';
+        }
         return;
       }
-      // 鼠标拖拽：横向意图（位移 x 为主导）才进拖拽，竖直点击交给 click
-      drag = { index: i, x0: e.clientX, y0: e.clientY, active: false, pull: 0 };
-      setLamp(i);
+      if (e.pointerType !== 'touch') return;
+      if (e.target instanceof Element && e.target.closest('.plove-rail-action')) return;
+      suppressClick = true; // 选择权在本逻辑，原生 click（若产生）一律吞掉
+      setTimeout(() => { suppressClick = false; }, 400); // 无 click 跟随时自动复位
+      if (e.clientY < bandTop - BAND_SLOP || e.clientY > bandBottom + BAND_SLOP) return;
+      const i = nearestIndex(e.clientY);
+      select(i);
     });
-    window.addEventListener('pointermove', (e) => {
-      if (!drag) return;
-      const dx = e.clientX - drag.x0;
-      const dy = e.clientY - drag.y0;
-      if (!drag.active) {
-        if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) drag.active = true;
-        else if (Math.abs(dy) > 12) { drag = null; clearLamp(); return; }
-      }
-      if (!drag.active) return;
-      // 阻力曲线：前 40px 跟手 1:1，越往后越拽不动（温和的"有东西在那"）
-      const pull = Math.max(0, Math.min(MAXPULL, MAXPULL * (1 - Math.exp(-Math.max(0, dx) / PULL_REF))));
-      drag.pull = pull;
-      const el = items[drag.index];
-      el.classList.add('is-revealed');
-      el.style.transform = `translateX(${pull}px)`;
-      actions[drag.index].style.opacity = String(Math.min(1, pull / PULL_GO));
-      wake();
-    });
-    window.addEventListener('pointerup', (e) => {
-      clearLamp();
-      if (!drag) return;
-      const { index, active, pull } = drag;
-      drag = null;
-      if (!active) return; // 没进拖拽：单击，交给 click 选择
-      const el = items[index];
-      if (pull >= PULL_GO) {
-        // 拉过阈值：锁存敞开——除非拖的是已敞开的那条且拉回去没过阈值：
-        // 手动拖回=收回（用户钦定语义），不是再锁一次
-        if (revealed === index && pull < PULL_GO * 2) {
-          closeReveal();
-        } else {
-          openReveal(index);
-        }
-      } else {
-        // 没拉过阈值：条目弹回，钮随之收——若这正是敞开的那条，就是"拖回去"，
-        // is-open/opacity 一并清（否则钮悬在原处不消失，实测的 bug）
-        if (revealed === index) closeReveal();
-        el.classList.remove('is-revealed');
-        el.style.transform = '';
-        actions[index].style.opacity = '';
+    // 抬在列表外也必须灭灯（鼠标拖出列表松手不经过 rail 的 pointerup）
+    window.addEventListener('pointerup', () => {
+      if (pressed) {
+        pressed = false;
+        clearLamp();
       }
     });
     window.addEventListener('pointercancel', () => {
-      clearLamp();
-      drag = null;
+      if (pressed) {
+        pressed = false;
+        clearLamp();
+      }
     });
 
     // 敞开时点别处：收起（纯视觉）
@@ -306,10 +402,13 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       closeReveal();
     });
 
-    // 单击选择（鼠标路径；触摸已在 pointerdown 里 select）
+    // 鼠标沿用原生 click；触摸的 click 已被 suppressClick 吞掉
     rail.addEventListener('click', (e) => {
-      if (suppressClick) { suppressClick = false; return; }
-      const el = e.target instanceof Element ? e.target.closest('.plove-rail-item') : null;
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      const el = e.target.closest('.plove-rail-item');
       if (!el) return;
       select(items.indexOf(el));
     });

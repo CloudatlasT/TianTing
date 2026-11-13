@@ -1140,7 +1140,10 @@ html[data-theme="day"] #mihomo-traffic-ink {
     -webkit-backdrop-filter: none;
   }
 
-  .mihomo-demo {
+  /* 模糊只属于「还没有订阅」时的导入提示遮罩；列表本身必须清晰。
+     之前无条件给 .mihomo-demo 挂 blur(2px)，有订阅后 empty-veil 已隐藏，
+     模糊却一直留着——触屏上整个节点列表永远发虚。 */
+  .mihomo-card:has(.mihomo-empty-veil:not([hidden])) .mihomo-demo {
     filter: blur(2px);
   }
 
