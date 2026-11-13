@@ -56,31 +56,81 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
   const STAGE_BASE_W = 390;        // 理想宽
   const STAGE_GAP = 24;            // 与内容区内缘的最小呼吸
   const STAGE_NARROW = window.matchMedia('(max-width: 620px)');
-  const fitStage = () => {
-    if (!stage || !stageHost) return;
+  let stageShown = false;
+  // 取景框「本来的样子」：理想宽 390、比例 1368:3192，可用空间不够就等比缩
+  const stageIdeal = () => {
     const iw = stageHost.clientWidth;  // border 内缘（padding box）
     const ih = stageHost.clientHeight;
-    let w;
-    let h;
-    if (STAGE_NARROW.matches) {
-      w = iw; // 铺满整个内容区
-      h = ih;
-    } else {
-      const maxW = Math.max(0, iw - STAGE_GAP * 2);
-      const maxH = Math.max(0, ih - STAGE_GAP * 2);
-      w = Math.min(STAGE_BASE_W, maxW);
-      h = w / STAGE_RATIO;
-      if (h > maxH) {
-        h = maxH;
-        w = h * STAGE_RATIO;
-      }
+    const maxW = Math.max(0, iw - STAGE_GAP * 2);
+    const maxH = Math.max(0, ih - STAGE_GAP * 2);
+    let w = Math.min(STAGE_BASE_W, maxW);
+    let h = w / STAGE_RATIO;
+    if (h > maxH) {
+      h = maxH;
+      w = h * STAGE_RATIO;
     }
+    return { w, h };
+  };
+  const applyStageRect = (w, h) => {
+    const iw = stageHost.clientWidth;
+    const ih = stageHost.clientHeight;
     stage.style.width = `${w.toFixed(1)}px`;
     stage.style.height = `${h.toFixed(1)}px`;
     stage.style.transform =
       `translate3d(${((iw - w) / 2).toFixed(1)}px, ${((ih - h) / 2).toFixed(1)}px, 0)`;
   };
+  const fitStage = () => {
+    if (!stage || !stageHost) return;
+    if (STAGE_NARROW.matches) {
+      // 铺满整个内容区
+      applyStageRect(stageHost.clientWidth, stageHost.clientHeight);
+    } else {
+      const { w, h } = stageIdeal();
+      applyStageRect(w, h);
+    }
+  };
   fitStage();
+
+  // 出现/收场：页面加载（测试期）与将来的登录按钮共用这一对函数。
+  // showStage：先关过渡写入初始态，强制重排让初始态生效，恢复过渡后加
+  // is-shown（淡入 + 框线描出）并写回目标尺寸——一次过渡完成。
+  // 初始态分两种：宽屏 = 目标的 0.92 倍（微缩起步）；窄屏 = 取景框本来的
+  // 小尺寸，然后丝滑铺满全屏（用户钦定：开始小一点点，然后全屏）。
+  // 期间 resize 的话 fitStage 写新目标，过渡直接追。
+  const showStage = () => {
+    if (!stage || stageShown || !stageHost) return;
+    stageShown = true;
+    if (!stage.style.width) fitStage(); // 几何未就位先算一次
+    stage.style.transition = 'none';
+    const { w, h } = stageIdeal();
+    if (STAGE_NARROW.matches) {
+      applyStageRect(w, h);
+    } else {
+      applyStageRect(w * 0.92, h * 0.92);
+    }
+    void stage.offsetWidth; // 强制重排：初始态生效
+    stage.style.transition = '';
+    stage.classList.add('is-shown');
+    fitStage(); // 长回目标（窄屏 = 铺满，宽屏 = 居中框）
+  };
+  const hideStage = () => {
+    if (!stage || !stageShown) return;
+    stageShown = false;
+    stage.classList.remove('is-shown'); // 淡出 + 框线隐去（0.6s）
+    const { w, h } = stageIdeal();
+    applyStageRect(w, h); // 缩回取景框本来的样子——下次 show 从这里长出
+  };
+
+  // 测试期常驻：等开演遮罩走完再浮现（900ms 驻留 + ~500ms 散场 + 200ms 呼吸）。
+  // 将来接登录按钮时：按钮 handler 直接调 showStage()/hideStage()，这段撤掉。
+  if (new URLSearchParams(location.search).get('diagnostic') === 'static') {
+    stage.classList.add('is-shown'); // 静态诊断：不动效，直接就位
+    stageShown = true;
+  } else {
+    const enter = () => setTimeout(showStage, 1600);
+    if (document.readyState === 'complete') enter();
+    else window.addEventListener('load', enter, { once: true });
+  }
   window.addEventListener('resize', fitStage, { passive: true });
 
   // 3. 左列悬停弹簧 + 独占聚焦光圈 + 触摸松手即提交。

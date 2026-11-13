@@ -86,22 +86,61 @@ html[data-theme="day"] {
 /* 登录窗舞台：竖屏取景框（1368:3192）。
    居中/尺寸/窄屏铺满由 plove-blank.js 现算并写 transform 与宽高——
    窗口缩放时靠这里的 transition 平滑滑到新中心（丝滑重新居中，不瞬跳）；
-   ≤620px 铺满整个内容区。层级 2——压在日夜钮/名称牌/角标（3）之下。 */
+   ≤620px 铺满整个内容区。层级 2——压在日夜钮/名称牌/角标（3）之下。
+   出现动效（showStage）：默认隐着（opacity 0 + 框线透明），is-shown 一次
+   过渡完成淡入 + 框线描出；尺寸生长由 JS 先写 0.92 倍初始态再放目标值。
+   磨砂：backdrop-filter 绑在本体，随元素 opacity 与框线同起同落（同时出现
+   白拿）；着色按 board 的教训挪进 ::before——本体颜色的逐帧变化会逼
+   backdrop 每帧重新光栅化（昼夜切换一抽一抽的根因），::before 就只是合成 */
 .plove-stage {
   position: absolute;
   left: 0;
   top: 0;
   z-index: 2;
   box-sizing: border-box;
-  border: 1px solid var(--plove-border-color);
+  border: 1px solid transparent;
   border-radius: var(--plove-radius);
   background: transparent;
+  backdrop-filter: blur(20px) saturate(1.15);
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
   pointer-events: auto;
   overflow: hidden;
+  opacity: 0;
   transition:
     transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
     width 0.4s cubic-bezier(0.22, 1, 0.36, 1),
-    height 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+    height 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plove-stage.is-shown {
+  opacity: 1;
+  border-color: var(--plove-border-color);
+}
+
+/* 磨砂上的着色层：淡墙色统一玻璃色，昼夜切换只动这里（普通合成）。
+   噪声层 = dither：8-bit 屏上半透明层叠深底必然出现色阶断层（banding）——
+   颜色在极窄数值区间缓变，等值线裸奔（截图看不出、人眼/拍屏极明显，斜线
+   就是它）；叠一层 alpha 峰值 6% 的高频白噪声把量化误差打散成不可见的
+   细颗粒。SVG feTurbulence stitchTiles 无缝平铺，base64 内联（img-src
+   允许 data:）。iOS 毛玻璃的噪点层同款原理 */
+.plove-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: var(--plove-stage-bg);
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4Ij48ZmlsdGVyIGlkPSJuIj48ZmVUdXJidWxlbmNlIHR5cGU9ImZyYWN0YWxOb2lzZSIgYmFzZUZyZXF1ZW5jeT0iMC45IiBudW1PY3RhdmVzPSIyIiBzZWVkPSI3IiBzdGl0Y2hUaWxlcz0ic3RpdGNoIi8+PGZlQ29sb3JNYXRyaXggdHlwZT0ibWF0cml4IiB2YWx1ZXM9IjAgMCAwIDAgMSAwIDAgMCAwIDEgMCAwIDAgMCAxIDAuMDYgMCAwIDAgMCIvPjwvZmlsdGVyPjxyZWN0IHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiBmaWx0ZXI9InVybCgjbikiLz48L3N2Zz4=");
+  background-size: 128px 128px;
+  transition: background-color 0.6s ease;
+}
+
+html {
+  --plove-stage-bg: rgba(22, 22, 24, 0.2);
+}
+
+html[data-theme="day"] {
+  --plove-stage-bg: rgba(226, 219, 208, 0.24);
 }
 
 /* 右上角日月切换：嵌进大窗右上角（本页样式后于布景样式加载，同特异性直接覆盖） */
@@ -355,7 +394,17 @@ html[data-theme="day"] {
     --plove-wall-bg: rgba(226, 219, 208, 0.82);
   }
 
-  .plove-board {
+  /* 取景框磨砂在窄机上同 board 一起弃：底色浓一档补偿（手机 GPU 不参与） */
+  html {
+    --plove-stage-bg: rgba(22, 22, 24, 0.4);
+  }
+
+  html[data-theme="day"] {
+    --plove-stage-bg: rgba(226, 219, 208, 0.45);
+  }
+
+  .plove-board,
+  .plove-stage {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
