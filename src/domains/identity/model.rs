@@ -7,6 +7,7 @@ pub struct PublicUser {
     pub id: String,
     pub username: String,
     pub created_at: String,
+    pub role: String,
 }
 
 impl PublicUser {
@@ -15,6 +16,7 @@ impl PublicUser {
             "id": self.id,
             "username": self.username,
             "createdAt": self.created_at,
+            "role": self.role,
         })
     }
 }

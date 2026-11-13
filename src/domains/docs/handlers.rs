@@ -2,15 +2,18 @@
 //! 管理面用 Admin 提取器（登录 + 管理员判定一处收口），读接口公开。
 
 use super::storage_error;
-use crate::app::AppState;
 use crate::app::Admin;
+use crate::app::AppState;
 use crate::app::CurrentUser;
 use crate::kernel::http::errors::ApiError;
-use crate::kernel::http::extract::json_payload;
+use crate::kernel::http::extract::{json_payload, json_payload_with_limit};
 use crate::kernel::http::Site;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+
+/// docs 正文字段上限 100,000 字节；JSON 转义最坏会翻几倍，给 1MB 请求体。
+const MAX_DOCS_BODY_BYTES: usize = 1024 * 1024;
 
 /// 获取中枢台栏目列表（公开可读，附带当前用户是否为管理员的权限指示）
 pub async fn docs_get_content(
@@ -18,8 +21,7 @@ pub async fn docs_get_content(
     user: Option<CurrentUser>,
 ) -> Response {
     let docs = state.docs.store.clone();
-    let sections =
-        tokio::task::spawn_blocking(move || docs.list_sections()).await;
+    let sections = tokio::task::spawn_blocking(move || docs.list_sections()).await;
     let sections = match sections {
         Ok(Ok(sections)) => sections,
         Ok(Err(error)) => return storage_error(error).into_response(),
@@ -40,7 +42,7 @@ pub async fn docs_get_content(
 
     Json(serde_json::json!({
         "sections": sections,
-        "can_edit": user.is_some(),
+        "can_edit": user.as_ref().is_some_and(|user| user.0.is_admin),
     }))
     .into_response()
 }
@@ -56,7 +58,7 @@ pub async fn docs_save_content(
         Some(site) => site,
         None => return crate::kernel::http::errors::internal_error().into_response(),
     };
-    let payload = match json_payload(request, &site.origin).await {
+    let payload = match json_payload_with_limit(request, &site.origin, MAX_DOCS_BODY_BYTES).await {
         Ok(payload) => payload,
         Err(error) => return error.into_response(),
     };
@@ -201,7 +203,10 @@ pub async fn docs_restore_section(
     else {
         return ApiError::new("缺少 id 字段", 400, "invalid_fields").into_response();
     };
-    let position = payload.get("position").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let position = payload
+        .get("position")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
 
     let docs = state.docs.store.clone();
     let restore_id = section_id.clone();

@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::sleep;
 
 use super::config::{build_config, server_domains};
-use super::fetcher;
+use super::fetcher::{self, FetchPolicy};
 use super::store::{MihomoStore, SubscriptionRow};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(15);
@@ -104,8 +104,13 @@ struct Runtime {
     applied: Option<Applied>,
     /// 已生效配置对应的订阅原文指纹：原文没变就不重建配置
     applied_raw: Option<String>,
-    /// 上次构建配置（含入口解析）的时刻：到期才重新解析节点入口
-    applied_at: Option<Instant>,
+    /// 已真正生效的订阅 id 与代次。巡测只认这组值，避免把旧配置结果
+    /// 记到刚切换的新订阅上。
+    applied_subscription_id: Option<String>,
+    applied_generation: u64,
+    /// 上次向宿主控制器解析节点入口的时刻。与健康心跳分离，
+    /// 否则 15s 心跳会把 30 分钟 TTL 永远重置。
+    hosts_resolved_at: Option<Instant>,
     subscription_id: Option<String>,
     subscription_name: Option<String>,
     error: Option<String>,
@@ -123,7 +128,9 @@ impl Runtime {
             controller: None,
             applied: None,
             applied_raw: None,
-            applied_at: None,
+            applied_subscription_id: None,
+            applied_generation: 0,
+            hosts_resolved_at: None,
             subscription_id: None,
             subscription_name: None,
             error: None,
@@ -143,6 +150,7 @@ pub struct CoreSupervisor {
     stopping: AtomicBool,
     client: reqwest::Client,
     enabled: bool,
+    fetch_policy: FetchPolicy,
 }
 
 impl CoreSupervisor {
@@ -181,6 +189,7 @@ impl CoreSupervisor {
             stopping: AtomicBool::new(false),
             client,
             enabled,
+            fetch_policy: FetchPolicy::from_env(),
         }
     }
 
@@ -217,6 +226,19 @@ impl CoreSupervisor {
     /// 控制器入口：只给本域内部消费者（延迟巡测）用，secret 不出后端。
     pub async fn controller_endpoint(&self) -> Option<(u16, String)> {
         self.current_controller().await
+    }
+
+    /// 已真正生效的订阅与代次。巡测开始/结束都比对，防止把旧配置结果
+    /// 记到刚切换的新订阅上。内核未 Running 时返回 None。
+    pub async fn applied_snapshot(&self) -> Option<(String, u64)> {
+        let runtime = self.runtime.lock().await;
+        if runtime.state != CoreState::Running {
+            return None;
+        }
+        runtime
+            .applied_subscription_id
+            .clone()
+            .map(|id| (id, runtime.applied_generation))
     }
 
     pub async fn shutdown(&self) {
@@ -316,10 +338,7 @@ impl CoreSupervisor {
         // 原文没变、内核健康、入口解析没到期：什么都不重建，只做心跳。
         // 兜底解析是串行十几个域名的控制器问答，解析抖一下还会把 hosts
         // 钉空、热重载成必失败的配置——不能每个 15s 心跳都跑一遍。
-        if alive
-            && self.applied_raw_matches(&raw_hash).await
-            && !self.hosts_refresh_due().await
-        {
+        if alive && self.applied_raw_matches(&raw_hash).await && !self.hosts_refresh_due().await {
             if let Some(version) = self.health_check().await {
                 self.mark_running(&row, &version, None, &raw_hash).await;
                 return;
@@ -362,6 +381,11 @@ impl CoreSupervisor {
 
         let interface = detect_interface();
         let hosts = self.resolve_node_hosts(&raw).await;
+        // 只在这里记录“入口解析时刻”；健康心跳不碰它。
+        {
+            let mut runtime = self.runtime.lock().await;
+            runtime.hosts_resolved_at = Some(Instant::now());
+        }
         let config_text = match build_config(&raw, port, &secret, interface.as_deref(), &hosts) {
             Ok(text) => text,
             Err(message) => {
@@ -376,7 +400,8 @@ impl CoreSupervisor {
         if alive {
             if self.applied_matches(&hash).await {
                 if let Some(version) = self.health_check().await {
-                    self.mark_running(&row, &version, Some(&hash), &raw_hash).await;
+                    self.mark_running(&row, &version, Some(&hash), &raw_hash)
+                        .await;
                     return;
                 }
                 let failures = {
@@ -394,7 +419,8 @@ impl CoreSupervisor {
                     && self.reload_config(port, &secret, &paths.config_path).await
                 {
                     if let Some(version) = self.health_check().await {
-                        self.mark_running(&row, &version, Some(&hash), &raw_hash).await;
+                        self.mark_running(&row, &version, Some(&hash), &raw_hash)
+                            .await;
                         return;
                     }
                 }
@@ -460,7 +486,7 @@ impl CoreSupervisor {
                 return Ok(raw.to_string());
             }
         }
-        let fetched = fetcher::fetch_subscription(&row.url)
+        let fetched = fetcher::fetch_subscription(&row.url, &self.fetch_policy)
             .await
             .map_err(|error| format!("订阅原文缺失，补抓失败：{}", error.message))?;
         let raw = String::from_utf8_lossy(&fetched.body).into_owned();
@@ -538,10 +564,9 @@ impl CoreSupervisor {
             return;
         };
         let store = self.store.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            store.set_setting(HOSTS_CACHE_KEY, Some(&payload))
-        })
-        .await;
+        let _ =
+            tokio::task::spawn_blocking(move || store.set_setting(HOSTS_CACHE_KEY, Some(&payload)))
+                .await;
     }
 
     /// 兜底解析源：settings 里的 fallback_dns_url / fallback_dns_secret
@@ -601,7 +626,8 @@ impl CoreSupervisor {
             runtime.pid = None;
             runtime.controller = None;
             runtime.applied = None;
-            runtime.applied_at = None;
+            runtime.hosts_resolved_at = None;
+            runtime.applied_subscription_id = None;
             runtime.health_failures = 0;
             if let Some(message) = exited {
                 runtime.error = Some(message);
@@ -636,7 +662,7 @@ impl CoreSupervisor {
     async fn hosts_refresh_due(&self) -> bool {
         let runtime = self.runtime.lock().await;
         runtime
-            .applied_at
+            .hosts_resolved_at
             .map_or(true, |at| at.elapsed() >= HOSTS_TTL)
     }
 
@@ -706,7 +732,8 @@ impl CoreSupervisor {
         }
     }
 
-    /// 标记内核在跑。`hash` 传 None 表示配置没动（心跳路径），只刷新版本。
+    /// 标记内核在跑。`hash` 传 None 表示配置没动（心跳路径），只刷新版本；
+    /// 只有真正应用了新配置才推进 generation，巡测据此判断结果是否过期。
     async fn mark_running(
         &self,
         row: &SubscriptionRow,
@@ -718,13 +745,20 @@ impl CoreSupervisor {
         if let Some(controller) = runtime.controller.as_mut() {
             controller.version = version.to_string();
         }
+        let new_apply = hash.is_some_and(|hash| {
+            runtime.applied.as_ref().map(|item| item.hash.as_str()) != Some(hash)
+                || runtime.applied_subscription_id.as_deref() != Some(row.id.as_str())
+        });
+        if new_apply {
+            runtime.applied_generation = runtime.applied_generation.saturating_add(1);
+        }
         if let Some(hash) = hash {
             runtime.applied = Some(Applied {
                 hash: hash.to_string(),
             });
         }
         runtime.applied_raw = Some(raw_hash.to_string());
-        runtime.applied_at = Some(Instant::now());
+        runtime.applied_subscription_id = Some(row.id.clone());
         runtime.subscription_id = Some(row.id.clone());
         runtime.subscription_name = Some(row.name.clone());
         runtime.state = CoreState::Running;
@@ -842,7 +876,8 @@ impl CoreSupervisor {
 
         match version {
             Some(version) => {
-                self.mark_running(row, &version, Some(&hash), raw_hash).await;
+                self.mark_running(row, &version, Some(&hash), raw_hash)
+                    .await;
                 tracing::info!(pid = ?pid, port, version = %version, "mihomo 内核已启动");
             }
             None => {
@@ -863,7 +898,8 @@ impl CoreSupervisor {
             let mut runtime = self.runtime.lock().await;
             runtime.controller = None;
             runtime.applied = None;
-            runtime.applied_at = None;
+            runtime.hosts_resolved_at = None;
+            runtime.applied_subscription_id = None;
             runtime.health_failures = 0;
             runtime.pid = None;
             if matches!(runtime.state, CoreState::Running | CoreState::Starting) {

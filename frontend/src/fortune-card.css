@@ -772,6 +772,13 @@ body.fortune-view {
     padding: 6px 8px;
     font-size: 12px;
     letter-spacing: 0.2em;
+    /* 与 shared/identity-badge.css 的全站角标同字体栈/行高：
+       .fortune-logout 挂在 body 上，不继承 .fortune-stage 的字体，
+       否则会落到 Tailwind preflight 的 --font-sans（"Noto Sans"），
+       中英混排和行盒与其他页面对不齐 */
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: normal;
 }
 
 .fortune-logout-action {
@@ -954,4 +961,46 @@ body.fortune-view {
     html {
         transition: none !important;
     }
+}
+
+.fortune-logout-error {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    margin-bottom: 6px;
+    color: #ffb4a8;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+}
+
+/* 浅色模式：卡面压暗更轻，次要文字提亮并加暗色投影/玻璃底，
+   避免白字直接落在浅色壁纸上。 */
+html[data-theme="day"] .fortune-stage .sign-sub,
+html[data-theme="day"] .fortune-stage .sign-exp-hint,
+html[data-theme="day"] .fortune-stage .user-title,
+html[data-theme="day"] .fortune-stage .copyright,
+html[data-theme="day"] .fortune-stage .asset-label {
+    color: rgba(255, 255, 255, 0.92);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+html[data-theme="day"] .fortune-stage .glass-card {
+    background: rgba(18, 22, 26, 0.3);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* 浅色模式：与全站 shared/identity-badge 角标同气质——纯文字、深色弱化，
+   不加玻璃底/胶囊（docs/mihomo/plove 都是这样落在浅色布景上） */
+html[data-theme="day"] .fortune-logout {
+    color: rgba(28, 28, 30, 0.72);
+}
+
+html[data-theme="day"] .fortune-logout-action:hover {
+    color: #1c1c1e;
+}
+
+html[data-theme="day"] .fortune-logout-error {
+    color: #ffd2ca;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }

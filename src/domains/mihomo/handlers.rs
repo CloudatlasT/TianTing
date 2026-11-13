@@ -2,8 +2,8 @@
 //! 接口一律登录（CurrentUser 提取器）；抓取、刷新按 IP 限流。
 
 use super::storage_error;
-use super::{fetcher, parse, SubscriptionRow, MihomoState};
-use crate::app::{AppState, CurrentUser};
+use super::{fetcher, parse, MihomoState, SubscriptionRow};
+use crate::app::{Admin, AppState};
 use crate::kernel::http::errors::{internal_error, ApiError};
 use crate::kernel::http::extract::{ClientAddress, JsonPayload};
 use axum::extract::{Path, State};
@@ -55,8 +55,14 @@ where
 fn host_label(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let authority = authority.rsplit_once('@').map(|(_, tail)| tail).unwrap_or(authority);
-    let host = authority.rsplit_once(':').map(|(host, _)| host).unwrap_or(authority);
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, tail)| tail)
+        .unwrap_or(authority);
+    let host = authority
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(authority);
     let host = host.trim_matches(|c| c == '[' || c == ']');
     let host = host.strip_prefix("www.").unwrap_or(host);
     if host.is_empty() {
@@ -67,7 +73,7 @@ fn host_label(url: &str) -> String {
 }
 
 /// 订阅列表 + 当前激活 id。
-pub async fn subs_list(State(state): State<AppState>, _user: CurrentUser) -> Response {
+pub async fn subs_list(State(state): State<AppState>, _admin: Admin) -> Response {
     let rows = match store_result({
         let store = state.mihomo.store.clone();
         move || store.list_subscriptions()
@@ -93,7 +99,7 @@ pub async fn subs_list(State(state): State<AppState>, _user: CurrentUser) -> Res
 /// 导入订阅：抓取 → 解析 → 落库（同 URL 幂等更新）。返回落库后的摘要。
 pub async fn subs_create(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     address: ClientAddress,
     JsonPayload(payload): JsonPayload,
 ) -> Response {
@@ -107,7 +113,7 @@ pub async fn subs_create(
         Ok(url) => url,
         Err(error) => return error.into_response(),
     };
-    let fetched = match fetcher::fetch_subscription(&url).await {
+    let fetched = match fetcher::fetch_subscription(&url, &state.mihomo.fetch_policy).await {
         Ok(fetched) => fetched,
         Err(error) => return error.into_response(),
     };
@@ -131,7 +137,18 @@ pub async fn subs_create(
     let raw_text = String::from_utf8_lossy(&fetched.body).into_owned();
     let row = match store_result({
         let store = state.mihomo.store.clone();
-        move || store.upsert_subscription(&id, &name, &url, userinfo.as_deref(), &payload_text, Some(&raw_text), node_count, group_count)
+        move || {
+            store.upsert_subscription(
+                &id,
+                &name,
+                &url,
+                userinfo.as_deref(),
+                &payload_text,
+                Some(&raw_text),
+                node_count,
+                group_count,
+            )
+        }
     })
     .await
     {
@@ -146,7 +163,7 @@ pub async fn subs_create(
 /// 某订阅的节点与分组（读缓存，不重新抓取）。
 pub async fn subs_nodes(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     Path(id): Path<String>,
 ) -> Response {
     let row = match store_result({
@@ -180,7 +197,7 @@ pub async fn subs_nodes(
 /// 切换激活订阅。
 pub async fn subs_select(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     Path(id): Path<String>,
 ) -> Response {
     let exists = match store_result({
@@ -213,7 +230,7 @@ pub async fn subs_select(
 /// 重新抓取：成功才覆盖 payload，失败保留旧内容。
 pub async fn subs_refresh(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     address: ClientAddress,
     Path(id): Path<String>,
 ) -> Response {
@@ -231,7 +248,7 @@ pub async fn subs_refresh(
         Ok(None) => return ApiError::new("订阅不存在", 404, "not_found").into_response(),
         Err(error) => return error.into_response(),
     };
-    let fetched = match fetcher::fetch_subscription(&row.url).await {
+    let fetched = match fetcher::fetch_subscription(&row.url, &state.mihomo.fetch_policy).await {
         Ok(fetched) => fetched,
         Err(error) => return error.into_response(),
     };
@@ -255,7 +272,18 @@ pub async fn subs_refresh(
     let updated = match store_result({
         let store = state.mihomo.store.clone();
         let id = id.clone();
-        move || store.upsert_subscription(&id, &name, &url, userinfo.as_deref(), &payload_text, Some(&raw_text), node_count, group_count)
+        move || {
+            store.upsert_subscription(
+                &id,
+                &name,
+                &url,
+                userinfo.as_deref(),
+                &payload_text,
+                Some(&raw_text),
+                node_count,
+                group_count,
+            )
+        }
     })
     .await
     {
@@ -270,7 +298,7 @@ pub async fn subs_refresh(
 /// 重命名订阅（导入后的「起个名吧」一步）。
 pub async fn subs_rename(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     Path(id): Path<String>,
     JsonPayload(payload): JsonPayload,
 ) -> Response {
@@ -299,7 +327,7 @@ pub async fn subs_rename(
 /// 删除订阅；删的是激活订阅时自动回落到剩下最新的。
 pub async fn subs_delete(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     Path(id): Path<String>,
 ) -> Response {
     let (deleted, active) = match store_result({
@@ -321,14 +349,14 @@ pub async fn subs_delete(
 }
 
 /// 受管 mihomo 内核状态：只回状态/版本/订阅名，secret 与端口不出后端。
-pub async fn core_status(State(state): State<AppState>, _user: CurrentUser) -> Response {
+pub async fn core_status(State(state): State<AppState>, _admin: Admin) -> Response {
     Json(state.mihomo.core.status().await).into_response()
 }
 
 /// 手动触发一轮全量巡测：同步跑完返回摘要（约 7–11s）。
 pub async fn probe_now(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     address: ClientAddress,
 ) -> Response {
     if let Some(error) = probe_limited(&state.mihomo, &address.0) {
@@ -345,7 +373,7 @@ pub async fn probe_now(
 /// 手动复测单个节点：同步 3 次采样，直接回填结果。
 pub async fn probe_node(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    _admin: Admin,
     address: ClientAddress,
     JsonPayload(payload): JsonPayload,
 ) -> Response {
@@ -384,7 +412,7 @@ pub async fn probe_node(
 }
 
 /// 激活订阅的最新延迟巡测结果（每节点一条；巡测侧 15 分钟一轮）。
-pub async fn metrics(State(state): State<AppState>, _user: CurrentUser) -> Response {
+pub async fn metrics(State(state): State<AppState>, _admin: Admin) -> Response {
     let active = match store_result({
         let store = state.mihomo.store.clone();
         move || store.active_id()

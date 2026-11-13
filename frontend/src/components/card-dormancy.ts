@@ -11,6 +11,7 @@ export interface DormancyDeps {
   stageRef: { current: HTMLElement | null };
   modeRef: { current: 'boot' | 'veiled' | 'active' | 'dormant' };
   veilRef: { current: { element: HTMLElement; dissolve: (onDone?: () => void) => void } | null };
+  veilKindRef: { current: 'sign' | 'dormant' | null };
   wakeRef: { current: () => void };
   restCardRef: { current: ((immediate?: boolean) => void) | null };
   frostUrlRef: { current: string | null }; // 烘焙待机磨砂
@@ -19,7 +20,7 @@ export interface DormancyDeps {
 }
 
 export function watchDormancy(deps: DormancyDeps): () => void {
-  const { signingRef, cardRef, stageRef, modeRef, veilRef, wakeRef, restCardRef, frostUrlRef, bgUrlRef, setVeilActive } = deps;
+  const { signingRef, cardRef, stageRef, modeRef, veilRef, veilKindRef, wakeRef, restCardRef, frostUrlRef, bgUrlRef, setVeilActive } = deps;
   const enterDormant = () => {
     if (signingRef.current) return;
     const card = cardRef.current;
@@ -39,6 +40,7 @@ export function watchDormancy(deps: DormancyDeps): () => void {
     veil.element.addEventListener('click', wakeOnce);
     veil.element.addEventListener('pointerup', wakeOnce);
     veilRef.current = veil;
+    veilKindRef.current = 'dormant';
     modeRef.current = 'veiled';
     setVeilActive(true);
     const setDormant = () => {

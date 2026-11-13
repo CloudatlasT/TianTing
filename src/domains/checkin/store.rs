@@ -33,8 +33,8 @@ impl CheckinStore {
     pub fn new(db_path: &Path, public_dir: &Path) -> Result<Self, CheckinInitError> {
         let events_raw = std::fs::read_to_string(public_dir.join("card/card-data/events.json"))
             .map_err(|e| CheckinInitError(format!("read events.json: {e}")))?;
-        let events_value: serde_json::Value =
-            serde_json::from_str(&events_raw).map_err(|e| CheckinInitError(format!("parse events.json: {e}")))?;
+        let events_value: serde_json::Value = serde_json::from_str(&events_raw)
+            .map_err(|e| CheckinInitError(format!("parse events.json: {e}")))?;
         let events: Vec<(String, String, String)> = events_value
             .as_array()
             .ok_or_else(|| CheckinInitError("events.json 应为数组".to_string()))?
@@ -42,8 +42,14 @@ impl CheckinStore {
             .filter_map(|item| {
                 Some((
                     item.get("name")?.as_str()?.to_string(),
-                    item.get("good").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    item.get("bad").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    item.get("good")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    item.get("bad")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 ))
             })
             .collect();
@@ -52,11 +58,15 @@ impl CheckinStore {
         }
         let settings_raw = std::fs::read_to_string(public_dir.join("card/card-data/settings.json"))
             .map_err(|e| CheckinInitError(format!("read settings.json: {e}")))?;
-        let settings: serde_json::Value =
-            serde_json::from_str(&settings_raw).map_err(|e| CheckinInitError(format!("parse settings.json: {e}")))?;
+        let settings: serde_json::Value = serde_json::from_str(&settings_raw)
+            .map_err(|e| CheckinInitError(format!("parse settings.json: {e}")))?;
         let levels = LevelTable::from_json(&settings)
             .ok_or_else(|| CheckinInitError("settings.json 缺 defaultLevelInfo".to_string()))?;
-        let store = Self { db_path: db_path.to_path_buf(), events, levels };
+        let store = Self {
+            db_path: db_path.to_path_buf(),
+            events,
+            levels,
+        };
         store.run_migrations()?;
         Ok(store)
     }
@@ -76,10 +86,6 @@ impl CheckinStore {
             .map_err(|e| CheckinInitError(format!("journal_mode: {e}")))?;
         let mut migrations = sqlite::Migrations::new(&mut connection, "checkin")
             .map_err(|e| CheckinInitError(format!("migrations table: {e}")))?;
-        let fresh = migrations
-            .current()
-            .map_err(|e| CheckinInitError(format!("migrations read: {e}")))?
-            == 0;
         migrations
             .step(
                 1,
@@ -132,31 +138,70 @@ impl CheckinStore {
                 );",
             )
             .map_err(|e| CheckinInitError(format!("migrate v1: {e}")))?;
-        if fresh {
-            self.migrate_from_legacy(&mut connection)?;
-        }
+        // v2：搬迁完成标记与日结幂等键。last_settled_day 独立于 last_update，
+        // 避免心跳/市场更新掩盖“今天是否已经结过息”。
+        migrations
+            .step(
+                2,
+                "CREATE TABLE IF NOT EXISTS checkin_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                 );
+                 ALTER TABLE market ADD COLUMN last_settled_day TEXT;
+                 UPDATE market SET last_settled_day = substr(last_update, 1, 10)
+                 WHERE last_settled_day IS NULL;",
+            )
+            .map_err(|e| CheckinInitError(format!("migrate v2: {e}")))?;
+        self.migrate_from_legacy(&mut connection)?;
         Ok(())
     }
 
-    /// 历史搬迁：sibling 的 avum.sqlite3 若有签到四表（身份域代建遗迹），
-    /// 全量搬入本库；搬前对老库做一致性快照备份。空表/无老库 = 无事发生。
+    /// 历史搬迁：只有 `checkin_meta.legacy_copy_done` 才能证明搬迁完成。
+    /// 复制与标记在同一事务里提交；失败不写标记，下次启动重试。
+    /// 老库备份用唯一时间戳文件名，已有备份不会再让 VACUUM INTO 失败。
     fn migrate_from_legacy(&self, connection: &mut Connection) -> Result<(), CheckinInitError> {
+        if self.meta_value(connection, "legacy_copy_done")?.as_deref() == Some("1") {
+            return Ok(());
+        }
         let parent = self.db_path.parent().unwrap_or_else(|| Path::new("."));
         let legacy_path = parent.join("avum.sqlite3");
         if !legacy_path.is_file() {
-            return Ok(());
+            self.mark_legacy_copy_done(connection)?;
+            return Ok(()); // 全新部署：没有老库
         }
-        let probe = Connection::open_with_flags(
-            &legacy_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|e| CheckinInitError(format!("probe legacy db: {e}")))?;
+        let probe =
+            Connection::open_with_flags(&legacy_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| CheckinInitError(format!("probe legacy db: {e}")))?;
         if !sqlite::has_table(&probe, "profiles")
             .map_err(|e| CheckinInitError(format!("probe legacy tables: {e}")))?
         {
-            return Ok(()); // 老库没有签到表（全新部署）：无事
+            self.mark_legacy_copy_done(connection)?;
+            return Ok(()); // 老库没有签到表
         }
-        let backup_path = parent.join("avum.sqlite3.bak-pre-split");
+
+        let tables = ["profiles", "checkins", "ledger", "market"];
+        let legacy_counts = table_counts(&probe, &tables)?;
+        let existing_counts = table_counts(connection, &tables)?;
+        if existing_counts.iter().any(|count| *count > 0) {
+            // 旧版本可能已经复制过。行数不少于老库才允许标记完成；
+            // 少于老库说明状态不自洽，拒绝继续（身份域 v5 也就不会清理老表）。
+            if existing_counts
+                .iter()
+                .zip(legacy_counts.iter())
+                .all(|(existing, legacy)| existing >= legacy)
+            {
+                self.mark_legacy_copy_done(connection)?;
+                return Ok(());
+            }
+            return Err(CheckinInitError(format!(
+                "签到库已有数据但少于老库，拒绝自动清理：new={existing_counts:?} legacy={legacy_counts:?}"
+            )));
+        }
+
+        let backup_path = parent.join(format!(
+            "avum.sqlite3.bak-pre-split-{}",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f")
+        ));
         let legacy_uri = legacy_path.to_string_lossy().replace('\\', "/");
         let sql_quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
         // ATTACH/VACUUM 不能在事务内：快照与搬运严格分步（ATTACH → 快照 →
@@ -167,35 +212,79 @@ impl CheckinStore {
                 sql_quote(&legacy_uri)
             ))
             .map_err(|e| CheckinInitError(format!("attach legacy: {e}")))?;
-        connection
-            .execute_batch(&format!(
-                "VACUUM legacy INTO {};",
-                sql_quote(&backup_path.to_string_lossy())
-            ))
-            .map_err(|e| CheckinInitError(format!("backup legacy: {e}")))?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| CheckinInitError(format!("begin legacy copy: {e}")))?;
-        transaction
-            .execute_batch(
-                "INSERT OR IGNORE INTO profiles SELECT * FROM legacy.profiles;
-                 INSERT OR IGNORE INTO checkins SELECT * FROM legacy.checkins;
-                 INSERT OR IGNORE INTO ledger (user_id, kind, amount, balance_after, source, day, created_at)
-                     SELECT user_id, kind, amount, balance_after, source, day, created_at FROM legacy.ledger;
-                 INSERT OR IGNORE INTO market SELECT * FROM legacy.market;",
-            )
-            .map_err(|e| CheckinInitError(format!("copy legacy rows: {e}")))?;
-        transaction
-            .commit()
-            .map_err(|e| CheckinInitError(format!("commit legacy copy: {e}")))?;
-        connection
-            .execute_batch("DETACH DATABASE legacy;")
-            .map_err(|e| CheckinInitError(format!("detach legacy: {e}")))?;
+        let copy_result = (|| -> Result<(), CheckinInitError> {
+            connection
+                .execute_batch(&format!(
+                    "VACUUM legacy INTO {};",
+                    sql_quote(&backup_path.to_string_lossy())
+                ))
+                .map_err(|e| CheckinInitError(format!("backup legacy: {e}")))?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| CheckinInitError(format!("begin legacy copy: {e}")))?;
+            transaction
+                .execute_batch(
+                    "INSERT OR IGNORE INTO profiles SELECT * FROM legacy.profiles;
+                     INSERT OR IGNORE INTO checkins SELECT * FROM legacy.checkins;
+                     INSERT INTO ledger (user_id, kind, amount, balance_after, source, day, created_at)
+                         SELECT user_id, kind, amount, balance_after, source, day, created_at FROM legacy.ledger;
+                     INSERT OR IGNORE INTO market (id, trend, base_rate, volatility, last_update, history)
+                         SELECT id, trend, base_rate, volatility, last_update, history FROM legacy.market;
+                     UPDATE market SET last_settled_day = substr(last_update, 1, 10)
+                         WHERE last_settled_day IS NULL;",
+                )
+                .map_err(|e| CheckinInitError(format!("copy legacy rows: {e}")))?;
+            let copied_counts = table_counts(&transaction, &tables)?;
+            if copied_counts != legacy_counts {
+                return Err(CheckinInitError(format!(
+                    "legacy copy count mismatch: new={copied_counts:?} legacy={legacy_counts:?}"
+                )));
+            }
+            transaction
+                .execute(
+                    "INSERT INTO checkin_meta (key, value) VALUES ('legacy_copy_done', '1')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [],
+                )
+                .map_err(|e| CheckinInitError(format!("mark legacy copy: {e}")))?;
+            transaction
+                .commit()
+                .map_err(|e| CheckinInitError(format!("commit legacy copy: {e}")))?;
+            Ok(())
+        })();
+        let _ = connection.execute_batch("DETACH DATABASE legacy;");
+        copy_result?;
         tracing::info!(
             legacy = %legacy_path.display(),
             backup = %backup_path.display(),
             "签到域：历史四表已从老库迁入 checkin.db"
         );
+        Ok(())
+    }
+
+    fn meta_value(
+        &self,
+        connection: &Connection,
+        key: &str,
+    ) -> Result<Option<String>, CheckinInitError> {
+        connection
+            .query_row(
+                "SELECT value FROM checkin_meta WHERE key = ?1",
+                rusqlite::params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| CheckinInitError(format!("read checkin meta {key}: {e}")))
+    }
+
+    fn mark_legacy_copy_done(&self, connection: &Connection) -> Result<(), CheckinInitError> {
+        connection
+            .execute(
+                "INSERT INTO checkin_meta (key, value) VALUES ('legacy_copy_done', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .map_err(|e| CheckinInitError(format!("mark legacy copy done: {e}")))?;
         Ok(())
     }
 
@@ -206,8 +295,11 @@ impl CheckinStore {
         username: &str,
         today: &str,
     ) -> Result<serde_json::Value, rusqlite::Error> {
-        let connection = self.connect()?;
-        snapshot_on(&connection, user_id, username, today)
+        let mut connection = self.connect()?;
+        let tx = connection.transaction()?;
+        let snapshot = snapshot_on(&tx, user_id, username, today)?;
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     /// 签到：幂等（同日同人以已签到返回）。奖励随当前等级与运势即时结算，
@@ -237,14 +329,15 @@ impl CheckinStore {
             .optional()?;
         if existing.is_some() {
             let snapshot = snapshot_on(&tx, user_id, username, today)?;
+            tx.commit()?;
             return Ok((snapshot, true));
         }
         let (total_exp, prev_streak, last_sign_day, wallet): (i64, i64, Option<String>, i64) = tx
             .query_row(
-                "SELECT total_exp, streak, last_sign_day, wallet FROM profiles WHERE user_id = ?1",
-                rusqlite::params![user_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+            "SELECT total_exp, streak, last_sign_day, wallet FROM profiles WHERE user_id = ?1",
+            rusqlite::params![user_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
         let level = self.levels.level_of(total_exp as f64);
         let (exp_gained, coin_gained) = roll_rewards(level, luck);
         let streak = match last_sign_day.as_deref() {
@@ -284,8 +377,10 @@ impl CheckinStore {
             "UPDATE profiles SET interest_unseen_demand = 0, interest_unseen_fixed = 0 WHERE user_id = ?1",
             rusqlite::params![user_id],
         )?;
+        // 快照在同一个写事务里生成，提交后不再另开连接重读——
+        // 否则并发结算/签到会让返回值自相矛盾。
+        let snapshot = snapshot_on(&tx, user_id, username, today)?;
         tx.commit()?;
-        let snapshot = self.snapshot(user_id, username, today)?;
         Ok((snapshot, false))
     }
 
@@ -296,9 +391,23 @@ impl CheckinStore {
     pub fn daily_settlement(&self, now: &str) -> Result<usize, rusqlite::Error> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let today = now.get(0..10).unwrap_or("");
+        // 同日幂等：日期检查必须在写事务内。多实例同时启动/跨零点时，
+        // 后拿到写锁的实例会看到 today 已写入并直接跳过。
+        let last_settled: Option<String> = tx
+            .query_row(
+                "SELECT last_settled_day FROM market WHERE id = 1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if last_settled.as_deref().is_some_and(|day| day >= today) {
+            return Ok(0);
+        }
         tx.execute(
-            "INSERT OR IGNORE INTO market (id, trend, base_rate, volatility, last_update, history)
-             VALUES (1, 'flat', 0.03, 0.05, ?1, '[]')",
+            "INSERT OR IGNORE INTO market (id, trend, base_rate, volatility, last_update, history, last_settled_day)
+             VALUES (1, 'flat', 0.03, 0.05, ?1, '[]', NULL)",
             rusqlite::params![now],
         )?;
         let (trend, rate, history): (String, f64, String) = tx.query_row(
@@ -313,10 +422,17 @@ impl CheckinStore {
             rates.remove(0);
         }
         tx.execute(
-            "UPDATE market SET trend = ?2, base_rate = ?3, volatility = ?4, last_update = ?1, history = ?5
+            "UPDATE market SET trend = ?2, base_rate = ?3, volatility = ?4, last_update = ?1,
+                history = ?5, last_settled_day = ?6
              WHERE id = 1",
-            rusqlite::params![now, step.trend, step.base_rate, step.volatility,
-                serde_json::to_string(&rates).unwrap_or_else(|_| "[]".to_string())],
+            rusqlite::params![
+                now,
+                step.trend,
+                step.base_rate,
+                step.volatility,
+                serde_json::to_string(&rates).unwrap_or_else(|_| "[]".to_string()),
+                today
+            ],
         )?;
         let accounts: Vec<(String, i64, i64, f64)> = {
             let mut stmt = tx.prepare(
@@ -334,8 +450,12 @@ impl CheckinStore {
         for (user_id, demand, fixed, fixed_rate) in accounts {
             let demand_interest = (demand as f64 * step.base_rate).floor() as i64;
             let fixed_interest = (fixed as f64
-                * if fixed_rate > 0.0 { fixed_rate } else { step.base_rate })
-                .floor() as i64;
+                * if fixed_rate > 0.0 {
+                    fixed_rate
+                } else {
+                    step.base_rate
+                })
+            .floor() as i64;
             let total = demand_interest + fixed_interest;
             if total > 0 {
                 tx.execute(
@@ -352,29 +472,43 @@ impl CheckinStore {
         Ok(settled)
     }
 
-    /// 启动补偿：市场最后更新日早于今天（服务跨天没开）就补跑一次日结算。
-    /// 原身常驻运行从不缺天；补一步而非逐日重放，最贴近"错过即错过"的原语义。
+    /// 启动补偿：最后结算日早于今天（服务跨天没开）就补跑一次日结算。
+    /// 预检只是省一次写锁；真正的同日幂等由 daily_settlement 在事务内保证。
     pub fn catch_up_if_needed(&self, today: &str, now: &str) -> Result<bool, rusqlite::Error> {
-        {
-            let connection = self.connect()?;
-            connection.execute(
-                "INSERT OR IGNORE INTO market (id, trend, base_rate, volatility, last_update, history)
-                 VALUES (1, 'flat', 0.03, 0.05, ?1, '[]')",
-                rusqlite::params![now],
-            )?;
-            let last_update: String = connection.query_row(
-                "SELECT last_update FROM market WHERE id = 1",
+        let connection = self.connect()?;
+        connection.execute(
+            "INSERT OR IGNORE INTO market (id, trend, base_rate, volatility, last_update, history, last_settled_day)
+             VALUES (1, 'flat', 0.03, 0.05, ?1, '[]', NULL)",
+            rusqlite::params![now],
+        )?;
+        let last_settled: Option<String> = connection
+            .query_row(
+                "SELECT last_settled_day FROM market WHERE id = 1",
                 [],
-                |row| row.get(0),
-            )?;
-            let last_day = last_update.get(0..10).unwrap_or_default().to_string();
-            if last_day.as_str() >= today {
-                return Ok(false);
-            }
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if last_settled.as_deref().is_some_and(|day| day >= today) {
+            return Ok(false);
         }
         self.daily_settlement(now)?;
         Ok(true)
     }
+}
+
+/// 四表行数快照：搬迁前后必须完全一致才允许标记完成。
+fn table_counts(connection: &Connection, tables: &[&str]) -> Result<Vec<i64>, CheckinInitError> {
+    let mut counts = Vec::with_capacity(tables.len());
+    for table in tables {
+        let count: i64 = connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| CheckinInitError(format!("count {table}: {e}")))?;
+        counts.push(count);
+    }
+    Ok(counts)
 }
 
 /// 快照读取（连接上直接算，事务内外皆可用）。
@@ -403,8 +537,7 @@ fn snapshot_on(
         rusqlite::params![user_id, today],
         |row| row.get(0),
     )?;
-    let (wallet, bank_demand, bank_fixed, total_exp, title) = profile
-        .unwrap_or((0, 0, 0, 0, None));
+    let (wallet, bank_demand, bank_fixed, total_exp, title) = profile.unwrap_or((0, 0, 0, 0, None));
     let (signed_in, sign_time, luck, event_name, event_desc) = match sign {
         Some((signed_at, luck, name, desc)) => {
             (true, Some(signed_at), Some(luck), Some(name), Some(desc))
@@ -423,5 +556,6 @@ fn snapshot_on(
         "eventName": event_name,
         "eventDescription": event_desc,
         "luck": luck,
+        "businessDay": today,
     }))
 }

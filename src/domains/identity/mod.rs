@@ -56,13 +56,12 @@ impl IdentityState {
 /// 会话权威端口实现：别的域由此问询登录态，永远摸不到本域 store。
 impl SessionAuthority for IdentityStore {
     fn user_by_token(&self, token: &str) -> Result<Option<Principal>, ApiError> {
-        Ok(self
-            .get_user(token)?
-            .map(|user| Principal {
-                id: user.id,
-                username: user.username,
-                created_at: user.created_at,
-            }))
+        Ok(self.get_user(token)?.map(|user| Principal {
+            id: user.id,
+            username: user.username,
+            created_at: user.created_at,
+            is_admin: user.role == "admin",
+        }))
     }
 }
 
@@ -84,7 +83,10 @@ pub fn router() -> Router<AppState> {
             "/api/auth/login",
             post(handlers::login).fallback(method_not_allowed),
         )
-        .route("/api/auth/me", get(handlers::me).fallback(method_not_allowed))
+        .route(
+            "/api/auth/me",
+            get(handlers::me).fallback(method_not_allowed),
+        )
         .route(
             "/api/auth/logout",
             post(handlers::logout).fallback(method_not_allowed),

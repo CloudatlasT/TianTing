@@ -31,13 +31,15 @@ console.info('[mihomo] 资产版本 20261111f（全局延迟回填·数字三段
   const importVeil = document.getElementById('mihomo-empty-veil');
   const emptyPrompt = document.getElementById('mihomo-empty-prompt');
   const importButton = document.getElementById('mihomo-import-open');
+  const accessNote = document.getElementById('mihomo-access-note');
   if (!list || !addButton || !form || !input || !selectedRow || !selectedLine || !subDelete
       || !groupsRail || !groupsScroll || !groupPreview || !groupPreviewGlyph || !groupPreviewName
       || !subPreview || !subPreviewGlyph || !subPreviewName
       || !card || !selectVeil
       || !formError || !demo || !demoTrack
       || !liveScroll || !liveScrollThumb
-      || !importPanel || !importVeil || !emptyPrompt || !importButton) return;
+      || !importPanel || !importVeil || !emptyPrompt || !importButton || !accessNote) return;
+  let accessDenied = false;
   const rail = list.parentElement; // 左列滚动容器（.mihomo-rail）
   // 两端渐隐曲线：透明度 = 可见比例 ^ FADE_POWER。
   // 指数越大越早消散：4 时字形刚被裁掉一点就只剩两三成，裁切边基本看不见。
@@ -2004,6 +2006,16 @@ console.info('[mihomo] 资产版本 20261111f（全局延迟回填·数字三段
         credentials: 'same-origin',
         signal: AbortSignal.timeout(10000),
       });
+      if (response.status === 403) {
+        showAccessNote('订阅管理仅管理员可用，当前为演示模式。');
+        syncDemo();
+        return;
+      }
+      if (response.status === 401) {
+        showAccessNote('请先登录后再使用订阅管理。');
+        syncDemo();
+        return;
+      }
       if (!response.ok) return;
       data = await response.json();
     } catch {
@@ -2046,6 +2058,7 @@ console.info('[mihomo] 资产版本 20261111f（全局延迟回填·数字三段
     }
   };
   const openForm = () => {
+    if (accessDenied) return;
     if (formOpening || !form.hidden) {
       input.focus();
       return;
@@ -2093,6 +2106,18 @@ console.info('[mihomo] 资产版本 20261111f（全局延迟回填·数字三段
     formError.hidden = false;
   };
 
+  const showAccessNote = (text) => {
+    accessDenied = true;
+    accessNote.textContent = text;
+    accessNote.hidden = false;
+    addButton.disabled = true;
+    addButton.setAttribute('aria-disabled', 'true');
+    importButton.disabled = true;
+    importButton.setAttribute('aria-disabled', 'true');
+    input.disabled = true;
+    form.hidden = true;
+  };
+
   const exitNaming = () => {
     namingSub = null;
     input.placeholder = '粘贴订阅链接';
@@ -2100,6 +2125,7 @@ console.info('[mihomo] 资产版本 20261111f（全局延迟回填·数字三段
   };
 
   const submitSubscription = async () => {
+    if (accessDenied) return;
     // 命名阶段：同一个输入框、同一个回车，语义换成确认名字。
     if (namingSub) {
       const sub = namingSub;

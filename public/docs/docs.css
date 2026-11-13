@@ -23,7 +23,7 @@ html[data-theme="day"] {
   --docs-pane-border: rgba(28, 28, 30, 0.1);
   --docs-pane-shadow: 0 12px 32px rgba(48, 40, 26, 0.14);
   --docs-text: #1c1c1e;
-  --docs-text-muted: rgba(28, 28, 30, 0.6);
+  --docs-text-muted: rgba(28, 28, 30, 0.72);
 }
 
 .docs-layout {
@@ -525,9 +525,34 @@ html[data-theme="day"] .docs-spoiler[data-revealed="true"] {
   box-sizing: border-box;
   padding: 2px 20px 4px;
   justify-content: flex-end;
+  border: 0;
+  background: none;
+  font-family: inherit;
   font-size: 11px;
   color: var(--docs-text-muted);
+  cursor: pointer;
   user-select: none;
+}
+
+.docs-sync-badge:focus-visible {
+  outline: 2px solid var(--docs-text);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.docs-sync-badge.is-blocked { color: #ff9f0a; }
+.docs-sync-badge.is-blocked .docs-sync-dot { background: #ff453a; }
+
+.docs-sync-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .docs-sync-dot {

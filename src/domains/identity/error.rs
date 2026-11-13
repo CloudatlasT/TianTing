@@ -24,6 +24,10 @@ pub enum IdentityFailure {
     EmailTaken,
     /// “该用户名已被使用。”
     UsernameTaken,
+    /// “该用户名为保留名称，请换一个。”
+    UsernameReserved,
+    /// “性别选项不合法。”
+    GenderInvalid,
     /// “用户名、邮箱或密码不正确。”
     InvalidCredentials,
     /// “验证码发送过于频繁，请稍后再试。”
@@ -33,7 +37,7 @@ pub enum IdentityFailure {
 impl IdentityFailure {
     pub fn status(&self) -> u16 {
         match self {
-            Self::EmailTaken | Self::UsernameTaken => 409,
+            Self::EmailTaken | Self::UsernameTaken | Self::UsernameReserved => 409,
             Self::InvalidCredentials => 401,
             Self::EmailRateLimited { .. } => 429,
             _ => 400,
@@ -48,6 +52,8 @@ impl IdentityFailure {
             Self::CodeMissing | Self::CodeInvalidOrExpired | Self::CodeMismatch => "invalid_code",
             Self::EmailTaken => "email_taken",
             Self::UsernameTaken => "username_taken",
+            Self::UsernameReserved => "username_reserved",
+            Self::GenderInvalid => "invalid_gender",
             Self::InvalidCredentials => "invalid_credentials",
             Self::EmailRateLimited { .. } => "email_rate_limited",
         }
@@ -65,6 +71,8 @@ impl IdentityFailure {
             Self::CodeMismatch => "验证码不正确。",
             Self::EmailTaken => "该 QQ 邮箱已被使用。",
             Self::UsernameTaken => "该用户名已被使用。",
+            Self::UsernameReserved => "该用户名为保留名称，请换一个。",
+            Self::GenderInvalid => "性别选项不合法。",
             Self::InvalidCredentials => "用户名、邮箱或密码不正确。",
             Self::EmailRateLimited { .. } => "验证码发送过于频繁，请稍后再试。",
         }

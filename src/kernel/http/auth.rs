@@ -13,6 +13,8 @@ pub struct Principal {
     pub id: String,
     pub username: String,
     pub created_at: String,
+    /// 是否管理员。来源是身份域 users.role，不再看用户名。
+    pub is_admin: bool,
 }
 
 /// 会话权威端口：由身份域实现，其余域只认这个接口。

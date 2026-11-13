@@ -34,6 +34,7 @@ type View = 'login' | 'card';
 
 function App() {
   const [view, setView] = useState<View | null>(null);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   // 遮罩句柄跨渲染传递：登录页挂载即消散；卡片页接管到数据就绪
   const overlayRef = useRef<OverlayHandle | null>(bootOverlay);
 
@@ -92,24 +93,28 @@ function App() {
     }
   };
 
-  const goLogin = () => {
-    fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-      signal: AbortSignal.timeout(10000),
-    })
-      .catch(() => {})
-      .finally(() => {
-        history.pushState(null, '', '/login');
-        setView('login');
+  const goLogin = async () => {
+    setLogoutError(null);
+    try {
+      const response = await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(10000),
       });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      history.pushState(null, '', '/login');
+      setView('login');
+    } catch {
+      // 注销失败不切页：原会话可能仍有效，留在卡片页允许重试
+      setLogoutError('退出失败，请重试');
+    }
   };
 
   if (view === null) return null;
   if (view === 'card') {
-    return <FortuneCardPage bootOverlay={overlayRef.current} onLogout={goLogin} />;
+    return <FortuneCardPage bootOverlay={overlayRef.current} onLogout={goLogin} logoutError={logoutError} />;
   }
   return (
     <CenteredCard>

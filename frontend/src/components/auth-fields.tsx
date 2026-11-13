@@ -491,7 +491,13 @@ export function useAuthForm() {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password: values.password, ...(mode === 'register' ? { email, code } : {}) }),
+        body: JSON.stringify({
+          username,
+          password: values.password,
+          ...(mode === 'register'
+            ? { email, code, gender: values.gender, customGender: values.customGender }
+            : {}),
+        }),
         signal: AbortSignal.timeout(20000),
       });
       const result = await response.json().catch(() => { throw new Error('暂时无法完成，请稍后再试。'); });
@@ -721,7 +727,7 @@ export function AuthFields({ auth }: { auth: ReturnType<typeof useAuthForm> }) {
                   </div>
                 </div>
                 <div className="auth-gender-help" data-dragging={genderDragOffset !== null} style={{ left: genderLayout.helpLeft, transform: `translate(${genderOffset}px, -50%)` }}>
-                  <AuthTip label="影响全局称谓与头像分配 (左滑有惊喜)">
+                  <AuthTip label="仅作为注册资料记录">
                     <button type="button" className="auth-gender-hint" aria-label="性别说明">
                       <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
                         <circle cx="6" cy="6" r="4.75" />

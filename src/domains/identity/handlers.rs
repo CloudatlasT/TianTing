@@ -42,7 +42,9 @@ impl From<&AppState> for Session {
 fn set_session_cookie(site: &Site, token: &str) -> HeaderValue {
     let mut value = format!(
         "{}={}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax",
-        site.cookie, token, super::store::SESSION_TTL as u64
+        site.cookie,
+        token,
+        super::store::SESSION_TTL as u64
     );
     if site.secure {
         value.push_str("; Secure");
@@ -77,7 +79,7 @@ async fn authenticate(
 ) -> Response {
     let client = client.0;
     let payload = payload.0;
-    let expected: HashSet<String> = if email_required {
+    let required: HashSet<String> = if email_required {
         ["username", "password", "email", "code"]
             .into_iter()
             .map(String::from)
@@ -88,11 +90,26 @@ async fn authenticate(
             .map(String::from)
             .collect()
     };
+    let allowed: HashSet<String> = if email_required {
+        [
+            "username",
+            "password",
+            "email",
+            "code",
+            "gender",
+            "customGender",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    } else {
+        required.clone()
+    };
     let provided: HashSet<String> = payload
         .as_object()
         .map(|object| object.keys().cloned().collect())
         .unwrap_or_default();
-    if provided != expected {
+    if !required.is_subset(&provided) || !provided.is_subset(&allowed) {
         let message = if email_required {
             "请提供用户名、QQ 邮箱、验证码和密码"
         } else {
@@ -117,9 +134,27 @@ async fn authenticate(
     let code_value = payload.get("code").cloned().unwrap_or(null.clone());
     let username_value = payload.get("username").cloned().unwrap_or(null.clone());
     let password_value = payload.get("password").cloned().unwrap_or(null);
+    let gender_value = payload
+        .get("gender")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let custom_gender_value = payload
+        .get("customGender")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let outcome = tokio::task::spawn_blocking(move || -> Result<AuthSuccess, ApiError> {
+        // 许可住进阻塞任务：请求 future 被客户端断连取消时，scrypt 仍会跑完，
+        // 但槽位要等它跑完才释放，不能被取消路径提前回收。
+        let _slot = slot;
         let result = if email_required {
-            store.register(&username_value, &password_value, &email_value, &code_value)
+            store.register_with_gender(
+                &username_value,
+                &password_value,
+                &email_value,
+                &code_value,
+                &gender_value,
+                &custom_gender_value,
+            )
         } else {
             store.login(&username_value, &password_value)
         };
@@ -130,7 +165,6 @@ async fn authenticate(
         Ok(success)
     })
     .await;
-    drop(slot);
     match outcome {
         Ok(Ok(success)) => {
             let AuthSuccess { user, token } = success;
@@ -172,7 +206,16 @@ pub async fn login(
     token: CookieToken,
     payload: JsonPayload,
 ) -> Response {
-    authenticate(Session::from(&state), site, client, token, payload, false, StatusCode::OK).await
+    authenticate(
+        Session::from(&state),
+        site,
+        client,
+        token,
+        payload,
+        false,
+        StatusCode::OK,
+    )
+    .await
 }
 
 enum DeliveryFailure {
@@ -224,19 +267,23 @@ pub async fn email_code(
     };
     let store = session.store.clone();
     let mailer = session.mailer.clone();
-    let email_value = payload.get("email").cloned().unwrap_or(serde_json::Value::Null);
+    let email_value = payload
+        .get("email")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let username_value = payload
         .get("username")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
     let delivery = tokio::task::spawn_blocking(move || {
+        // 发信槽位同样跟随阻塞任务，断连取消不提前释放。
+        let _slot = slot;
         if !mailer.ready() {
             return Err(DeliveryFailure::Mail(MailDeliveryError::default()));
         }
         let issued = store.issue_email_code(&email_value, &client)?;
         let issued_email = issued["email"].as_str().unwrap_or_default().to_string();
-        let display_name =
-            resolve_display_name(username_value.as_deref(), &issued_email);
+        let display_name = resolve_display_name(username_value.as_deref(), &issued_email);
         mailer.send_code(
             &issued_email,
             issued["code"].as_str().unwrap_or_default(),
@@ -246,7 +293,6 @@ pub async fn email_code(
         Ok(())
     })
     .await;
-    drop(slot);
     match delivery {
         Ok(Ok(())) => Json(serde_json::json!({
             "ok": true,
@@ -254,9 +300,11 @@ pub async fn email_code(
             "expiresIn": EMAIL_CODE_TTL as u64,
         }))
         .into_response(),
-        Ok(Err(DeliveryFailure::Mail(error))) => ApiError::new(&error.to_string(), 503, "email_unavailable")
-            .with_header("Retry-After", error.retry_after.to_string())
-            .into_response(),
+        Ok(Err(DeliveryFailure::Mail(error))) => {
+            ApiError::new(&error.to_string(), 503, "email_unavailable")
+                .with_header("Retry-After", error.retry_after.to_string())
+                .into_response()
+        }
         Ok(Err(DeliveryFailure::Store(error))) => ApiError::from(error).into_response(),
         Err(_) => internal_error().into_response(),
     }
@@ -284,11 +332,17 @@ pub async fn username_check(
     }
     let candidate = serde_json::Value::String(raw.to_string());
     let (available, reason) = match Username::parse(&candidate) {
-        Ok(username) => match state.identity.store.username_taken(username.key()) {
-            Ok(true) => (false, Some("该用户名已被使用。")),
-            Ok(false) => (true, None),
-            Err(error) => return ApiError::from(error).into_response(),
-        },
+        Ok(username) => {
+            if username.display() == crate::kernel::config::ADMIN_USERNAME {
+                (false, Some("该用户名为保留名称。"))
+            } else {
+                match state.identity.store.username_taken(username.key()) {
+                    Ok(true) => (false, Some("该用户名已被使用。")),
+                    Ok(false) => (true, None),
+                    Err(error) => return ApiError::from(error).into_response(),
+                }
+            }
+        }
         Err(_) => (true, None),
     };
     let mut body = serde_json::json!({ "ok": true, "available": available });

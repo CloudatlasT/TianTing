@@ -19,6 +19,7 @@ export type CardSnapshot = {
   luck: number | null;
   fortuneText: string | null;
   hitokoto: string | null;
+  businessDay: string | null;
 };
 
 export type TimeGreeting = { range: [number, number]; period: string; messages: string[] };
@@ -63,6 +64,13 @@ export function cardDate(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+/// 后端业务日：只认 YYYY-MM-DD，非法值按缺失处理。
+export function cardDay(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00+08:00`);
+  return Number.isNaN(date.getTime()) ? null : value;
+}
+
 export function normalizeCardData(data: Record<string, unknown>): CardSnapshot {
   const luck = cardNumber(data.luck);
   return {
@@ -79,6 +87,7 @@ export function normalizeCardData(data: Record<string, unknown>): CardSnapshot {
     luck: Number.isInteger(luck) && luck <= 100 ? luck : null,
     fortuneText: cardText(data.fortuneText),
     hitokoto: cardText(data.hitokoto),
+    businessDay: cardDay(data.businessDay),
   };
 }
 

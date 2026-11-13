@@ -4,9 +4,15 @@
 
 use std::path::PathBuf;
 
-/// 全站管理员用户名（docs 编辑、图片上传等管理面的唯一钥匙）。
-/// 单人站点，硬编码即部署事实；要变只改这一处。
+/// 历史管理员用户名：只用于公开注册保留名与老库一次性回填。
+/// 管理员鉴权已改走不可变用户 ID + role，不再比较用户名。
 pub const ADMIN_USERNAME: &str = "苏迁安";
+
+/// 管理员账号的不可变用户 ID。暂时没有后台管理窗口，换管理员就手动改这里，
+/// 重启后会把该账号的 role 提升为 admin（不会自动降级其他账号）。
+/// 查 ID：`sqlite3 data/avum.sqlite3 "select id, username from users;"`。
+/// 留空则只认数据库里已有的 role='admin'。
+pub const ADMIN_USER_ID: &str = "c52ef58d-1728-4c04-a0c2-5eeba32a5506";
 
 /// 三方凭证文件路径：`<stem>.json`。
 /// 环境变量 `AVUM_<STEM 大写>_CONFIG` 优先（沿袭 AVUM_MAIL_CONFIG 旧约），

@@ -25,18 +25,30 @@
       location.href = '/login';
       return;
     }
+    if (actionEl.disabled) return;
+    const label = actionEl.textContent;
+    actionEl.disabled = true;
+    actionEl.setAttribute('aria-busy', 'true');
     try {
-      await fetch('/api/auth/logout', {
+      const response = await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
         signal: AbortSignal.timeout(10000),
       });
-    } catch (e) {
-      // 网络失败也按已退出处理：会话态以服务端为准
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      location.reload(); // 只在服务端确认注销后离开
+    } catch {
+      actionEl.disabled = false;
+      actionEl.removeAttribute('aria-busy');
+      actionEl.textContent = '退出失败，重试';
+      actionEl.setAttribute('title', '退出失败，请重试');
+      window.setTimeout(() => {
+        actionEl.textContent = label;
+        actionEl.removeAttribute('title');
+      }, 4000);
     }
-    location.reload(); // 留在本页变回「过路人 · 登录」
   });
 
   fetch('/api/auth/me', { credentials: 'same-origin', signal: AbortSignal.timeout(10000) })

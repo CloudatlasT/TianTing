@@ -17,13 +17,16 @@ use http_body_util::BodyExt;
 /// 图片上传单图上限 8MB（登录管理员，服务端转传图床，浏览器不直连）
 const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// 魔数校验：png / jpeg / gif / webp 四种，不信请求头自报的 Content-Type
+/// 魔数校验：png / jpeg / gif / webp 四种，不信请求头自报的 Content-Type。
+/// WebP 是 RIFF 容器：偏移 8..12 必须是 "WEBP"，不是文件末尾。
 fn sniff_image_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("image/webp", "webp"));
+    }
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(("image/png", "png")),
         [0xFF, 0xD8, 0xFF, ..] => Some(("image/jpeg", "jpg")),
         [b'G', b'I', b'F', b'8', ..] => Some(("image/gif", "gif")),
-        [b'R', b'I', b'F', b'F', .., b'W', b'E', b'B', b'P'] => Some(("image/webp", "webp")),
         _ => None,
     }
 }
@@ -155,7 +158,8 @@ pub async fn docs_upload_image(
     };
 
     let Some((sniffed_mime, ext)) = sniff_image_mime(&image_bytes) else {
-        return ApiError::new("只支持 PNG/JPEG/GIF/WebP 图片", 400, "invalid_image").into_response();
+        return ApiError::new("只支持 PNG/JPEG/GIF/WebP 图片", 400, "invalid_image")
+            .into_response();
     };
     if !content_type.is_empty()
         && !content_type
@@ -179,7 +183,11 @@ pub async fn docs_upload_image(
     {
         let docs = state.docs.store.clone();
         let digest_hex = sha256_hex.clone();
-        let reused = match tokio::task::spawn_blocking(move || docs.find_active_by_sha256(&digest_hex)).await {
+        let reused = match tokio::task::spawn_blocking(move || {
+            docs.find_active_by_sha256(&digest_hex)
+        })
+        .await
+        {
             Ok(Ok(Some(record))) => Some(record),
             _ => None,
         };
@@ -216,8 +224,12 @@ pub async fn docs_upload_image(
     let Some(config) = state.docs.picgo.clone() else {
         let docs = state.docs.store.clone();
         let _ = tokio::task::spawn_blocking(move || docs.mark_image_failed(&record_id)).await;
-        return ApiError::new("图床未配置（secrets/picgo.json）", 503, "picgo_unconfigured")
-            .into_response();
+        return ApiError::new(
+            "图床未配置（secrets/picgo.json）",
+            503,
+            "picgo_unconfigured",
+        )
+        .into_response();
     };
     let direct_url = match picgo::upload_to_picgo(
         &config,
@@ -297,9 +309,10 @@ pub async fn docs_image_redirect(
     if let Ok(value) = header::HeaderValue::from_str(&record.direct_url) {
         response.headers_mut().insert(header::LOCATION, value);
     }
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
@@ -346,5 +359,30 @@ async fn authenticated_masked(state: &AppState, token: Option<String>) -> Result
             .user_by_token(&token)
             .map(|found| found.is_some()),
         None => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sniff_image_mime;
+
+    #[test]
+    fn webp_is_detected_by_riff_header_not_file_tail() {
+        let real = include_bytes!("../../../public/card/comet-day.webp");
+        assert_eq!(sniff_image_mime(real), Some(("image/webp", "webp")));
+        let minimal = b"RIFF\x00\x00\x00\x00WEBPVP8 ";
+        assert_eq!(sniff_image_mime(minimal), Some(("image/webp", "webp")));
+    }
+
+    #[test]
+    fn png_and_jpeg_still_sniff() {
+        assert_eq!(
+            sniff_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A]),
+            Some(("image/png", "png"))
+        );
+        assert_eq!(
+            sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(("image/jpeg", "jpg"))
+        );
     }
 }

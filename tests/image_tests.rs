@@ -38,10 +38,11 @@ impl Mailer for RecordingMailer {
         code: &str,
         display_name: &str,
     ) -> Result<(), MailDeliveryError> {
-        self.sent
-            .lock()
-            .expect("test mailer lock")
-            .push((email.to_string(), code.to_string(), display_name.to_string()));
+        self.sent.lock().expect("test mailer lock").push((
+            email.to_string(),
+            code.to_string(),
+            display_name.to_string(),
+        ));
         Ok(())
     }
 }
@@ -65,7 +66,11 @@ impl Reply {
 }
 
 pub async fn send(router: &axum::Router, request: Request) -> Reply {
-    let response = router.clone().oneshot(request).await.expect("router responds");
+    let response = router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router responds");
     let status = response.status();
     let headers = response.headers().clone();
     let body = response
@@ -102,8 +107,7 @@ impl MockPicgo {
         self.log.lock().expect("mock log").api_key.clone()
     }
     fn set_fail(&self, value: bool) {
-        self.fail
-            .store(value, std::sync::atomic::Ordering::Relaxed);
+        self.fail.store(value, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -140,7 +144,9 @@ async fn spawn_mock_picgo() -> MockPicgo {
             },
         ),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let address = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         axum::serve(listener, app).await.expect("mock serve");
@@ -158,6 +164,7 @@ struct Harness {
     router: axum::Router,
     mailer: Arc<RecordingMailer>,
     cookie: Option<String>,
+    db_path: std::path::PathBuf,
     _directory: tempfile::TempDir,
 }
 
@@ -178,10 +185,8 @@ fn build_router(
         Arc::new(DocsStore::new(&db_path.with_extension("docs.sqlite3")).expect("docs")),
         picgo.map(Arc::new),
         Arc::new(
-            tianting::domains::mihomo::MihomoStore::new(
-                &db_path.with_extension("mihomo.sqlite3"),
-            )
-            .expect("mihomo store"),
+            tianting::domains::mihomo::MihomoStore::new(&db_path.with_extension("mihomo.sqlite3"))
+                .expect("mihomo store"),
         ),
         "avum.cc",
         Path::new("public").to_path_buf(),
@@ -189,17 +194,37 @@ fn build_router(
     create_router(state)
 }
 
-/// admin=true 注册"苏迁安"（管理员），否则普通用户 alice
+/// 测试里没有后台窗口：直接改 role 模拟“管理员已指定”。
+fn promote_admin(db_path: &Path, username: &str) {
+    let connection = rusqlite::Connection::open(db_path).expect("fixture db");
+    let changed = connection
+        .execute(
+            "UPDATE users SET role = 'admin' WHERE username = ?1",
+            rusqlite::params![username],
+        )
+        .expect("promote admin");
+    assert_eq!(changed, 1, "admin user {username} should exist");
+}
+
+/// admin=true 注册“站务管理员”并提升 role，否则普通用户 alice
 async fn harness(admin: bool) -> (Harness, MockPicgo) {
     let directory = tempfile::tempdir().expect("temp dir");
     let db_path = directory.path().join("test.sqlite3");
     let mailer = RecordingMailer::new();
     let mock = spawn_mock_picgo().await;
-    let router = build_router(&db_path, Some(PicgoConfig::new("test-key-123".to_string(), mock.url.clone())), mailer.clone());
+    let router = build_router(
+        &db_path,
+        Some(PicgoConfig::new(
+            "test-key-123".to_string(),
+            mock.url.clone(),
+        )),
+        mailer.clone(),
+    );
     let mut harness = Harness {
         router,
         mailer,
         cookie: None,
+        db_path,
         _directory: directory,
     };
     harness.cookie = register_and_login(&harness, admin).await;
@@ -227,7 +252,7 @@ impl Harness {
 /// 真实注册流程（注册即发会话 cookie），返回 __Host-avum_session=... 整串
 async fn register_and_login(harness: &Harness, admin: bool) -> Option<String> {
     let (username, email) = if admin {
-        ("苏迁安", "admin@qq.com")
+        ("站务管理员", "admin@qq.com")
     } else {
         ("alice", "alice@qq.com")
     };
@@ -245,6 +270,9 @@ async fn register_and_login(harness: &Harness, admin: bool) -> Option<String> {
         .unwrap();
     let reply = send(&harness.router, request).await;
     assert_eq!(reply.status, 201, "{:?}", reply.body);
+    if admin {
+        promote_admin(&harness.db_path, username);
+    }
     reply.header("set-cookie").map(|cookie| {
         cookie
             .split(';')
@@ -260,8 +288,7 @@ async fn register_and_login(harness: &Harness, admin: bool) -> Option<String> {
 #[test]
 fn register_dedupes_names_with_suffix() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store =
-        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
+    let store = DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (_, first) = store
         .register_image("猫", 100, 50, 1024, "image/png", "picgo", "abc")
         .expect("register first");
@@ -279,8 +306,7 @@ fn register_dedupes_names_with_suffix() {
 #[test]
 fn link_activates_and_lookup_reads_metadata() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store =
-        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
+    let store = DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (id, name) = store
         .register_image("图", 800, 600, 2048, "image/jpeg", "picgo", "def")
         .expect("register");
@@ -290,10 +316,7 @@ fn link_activates_and_lookup_reads_metadata() {
             .expect("link"),
         true
     );
-    let record = store
-        .lookup_image(&name)
-        .expect("lookup")
-        .expect("exists");
+    let record = store.lookup_image(&name).expect("lookup").expect("exists");
     assert_eq!(record.status, "active");
     assert_eq!(record.width, 800);
     assert_eq!(record.height, 600);
@@ -304,24 +327,19 @@ fn link_activates_and_lookup_reads_metadata() {
 #[test]
 fn failed_records_stay_lookupable_but_not_active() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store =
-        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
+    let store = DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (id, name) = store
         .register_image("败", 10, 10, 8, "image/png", "picgo", "ghi")
         .expect("register");
     store.mark_image_failed(&id).expect("mark failed");
-    let record = store
-        .lookup_image(&name)
-        .expect("lookup")
-        .expect("exists");
+    let record = store.lookup_image(&name).expect("lookup").expect("exists");
     assert_eq!(record.status, "failed");
 }
 
 #[test]
 fn orphan_scan_uses_img_marker_reference() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store =
-        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
+    let store = DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     store
         .register_image("被引用", 1, 1, 1, "image/png", "picgo", "a")
         .expect("register referenced");
@@ -339,6 +357,9 @@ const PNG_BYTES: &[u8] = &[
     0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, b't', b'e', b's', b't',
 ];
 
+/// 仓库里真实 WebP：RIFF 头 + 偏移 8 的 WEBP，文件末尾不是 WEBP。
+const WEBP_BYTES: &[u8] = include_bytes!("../public/card/comet-day.webp");
+
 fn upload_request(cookie: Option<&str>, query: &str, body: &[u8]) -> Request {
     let mut builder = Request::builder()
         .method("POST")
@@ -352,6 +373,24 @@ fn upload_request(cookie: Option<&str>, query: &str, body: &[u8]) -> Request {
     builder
         .body(Body::from(body.to_vec()))
         .expect("request builds")
+}
+
+#[tokio::test]
+async fn upload_accepts_real_webp() {
+    let (harness, _mock) = harness(true).await;
+    let cookie = harness.cookie.clone().expect("admin cookie");
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/docs/img?name=webp&width=100&height=100")
+        .header("host", "avum.cc")
+        .header("origin", "https://avum.cc")
+        .header("content-type", "image/webp")
+        .header("cookie", &cookie)
+        .body(Body::from(WEBP_BYTES.to_vec()))
+        .expect("request builds");
+    let reply = send(&harness.router, request).await;
+    assert_eq!(reply.status, 200, "webp upload: {:?}", reply.body);
+    assert_eq!(reply.json()["name"], "webp");
 }
 
 #[tokio::test]
@@ -371,7 +410,11 @@ async fn upload_rejects_non_admin() {
     let cookie = harness.cookie.clone().expect("alice cookie");
     let reply = send(
         &harness.router,
-        upload_request(Some(&cookie), "name=%E7%8C%AB&width=100&height=50", PNG_BYTES),
+        upload_request(
+            Some(&cookie),
+            "name=%E7%8C%AB&width=100&height=50",
+            PNG_BYTES,
+        ),
     )
     .await;
     assert_eq!(reply.status, 403);
@@ -383,7 +426,11 @@ async fn upload_full_flow_returns_name_and_short_url() {
     let cookie = harness.cookie.clone().expect("admin cookie");
     let reply = send(
         &harness.router,
-        upload_request(Some(&cookie), "name=%E7%8C%AB&width=100&height=50", PNG_BYTES),
+        upload_request(
+            Some(&cookie),
+            "name=%E7%8C%AB&width=100&height=50",
+            PNG_BYTES,
+        ),
     )
     .await;
     assert_eq!(reply.status, 200, "{:?}", reply.body);
@@ -412,7 +459,11 @@ async fn upload_marks_failed_when_picgo_rejects() {
     let cookie = harness.cookie.clone().expect("admin cookie");
     let reply = send(
         &harness.router,
-        upload_request(Some(&cookie), "name=%E8%B4%A5%E5%9B%BE&width=10&height=10", PNG_BYTES),
+        upload_request(
+            Some(&cookie),
+            "name=%E8%B4%A5%E5%9B%BE&width=10&height=10",
+            PNG_BYTES,
+        ),
     )
     .await;
     assert_eq!(reply.status, 502);
@@ -435,6 +486,7 @@ async fn upload_with_unconfigured_picgo_is_503() {
         router,
         mailer,
         cookie: None,
+        db_path,
         _directory: directory,
     };
     let cookie = register_and_login(&harness, true)
@@ -467,7 +519,11 @@ async fn redirect_follows_full_upload() {
     let cookie = harness.cookie.clone().expect("admin cookie");
     let upload = send(
         &harness.router,
-        upload_request(Some(&cookie), "name=%E9%80%9A%E8%B7%AF&width=4&height=3", PNG_BYTES),
+        upload_request(
+            Some(&cookie),
+            "name=%E9%80%9A%E8%B7%AF&width=4&height=3",
+            PNG_BYTES,
+        ),
     )
     .await;
     assert_eq!(upload.status, 200, "{:?}", upload.body);
@@ -491,7 +547,11 @@ async fn redirect_blocks_address_bar_and_anonymous() {
     let cookie = harness.cookie.clone().expect("admin cookie");
     let upload = send(
         &harness.router,
-        upload_request(Some(&cookie), "name=%E5%AE%88%E9%97%A8&width=4&height=3", PNG_BYTES),
+        upload_request(
+            Some(&cookie),
+            "name=%E5%AE%88%E9%97%A8&width=4&height=3",
+            PNG_BYTES,
+        ),
     )
     .await;
     assert_eq!(upload.status, 200);
@@ -523,7 +583,11 @@ async fn meta_endpoint_serves_logged_in_and_404s_others() {
     let cookie = harness.cookie.clone().expect("admin cookie");
     let upload = send(
         &harness.router,
-        upload_request(Some(&cookie), "name=%E5%85%83%E6%95%B0%E6%8D%AE&width=64&height=48", PNG_BYTES),
+        upload_request(
+            Some(&cookie),
+            "name=%E5%85%83%E6%95%B0%E6%8D%AE&width=64&height=48",
+            PNG_BYTES,
+        ),
     )
     .await;
     assert_eq!(upload.status, 200);
@@ -553,12 +617,13 @@ async fn meta_endpoint_serves_logged_in_and_404s_others() {
 #[test]
 fn sha256_dedup_reuses_active_record() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store =
-        DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
+    let store = DocsStore::new(&directory.path().join("p.sqlite3")).expect("docs store");
     let (id, name) = store
         .register_image("首传", 10, 10, 8, "image/png", "picgo", "same-hash")
         .expect("register first");
-    store.link_image(&id, "https://origin.picgo.net/first.jpg").expect("link");
+    store
+        .link_image(&id, "https://origin.picgo.net/first.jpg")
+        .expect("link");
     // 同指纹再查：命中 active 记录，直接复用（第二次粘贴不上传图床）
     let reused = store
         .find_active_by_sha256("same-hash")

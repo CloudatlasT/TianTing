@@ -94,7 +94,7 @@ html {
   --mica-border: rgb(255 255 255 / 70%);
   --mica-line: rgb(42 69 86 / 16%);
   --mica-text: #203442;
-  --mica-muted: #546b7b;
+  --mica-muted: #3f5566;
   --tooltip-background: #f5f8fb;
   --gender-selection-background: rgb(255 255 255 / 70%);
   --focus-border: rgb(69 116 144 / 70%);
@@ -282,7 +282,7 @@ html {
 }
 .auth-field input::placeholder {
   color: var(--mica-muted);
-  opacity: 0.9;
+  opacity: 1;
   font-size: 12px;
   letter-spacing: normal;
 }

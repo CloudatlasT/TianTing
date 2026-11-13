@@ -157,6 +157,19 @@ impl ProbeScheduler {
                 return Err(message);
             }
         };
+        // 只测内核已真正应用的那套配置。数据库 active 已经切到新订阅、
+        // 内核还在旧配置时，整轮跳过，绝不把旧结果记到新订阅。
+        let Some((applied_id, generation)) = self.core.applied_snapshot().await else {
+            return Err("mihomo 内核未应用配置".to_string());
+        };
+        if applied_id != subscription_id {
+            tracing::info!(
+                active = %subscription_id,
+                applied = %applied_id,
+                "mihomo 延迟巡测跳过：内核尚未应用当前订阅"
+            );
+            return Ok(ProbeRoundSummary { nodes: 0, ok: 0 });
+        }
         if names.is_empty() {
             return Ok(ProbeRoundSummary { nodes: 0, ok: 0 });
         }
@@ -190,6 +203,14 @@ impl ProbeScheduler {
             .filter(|item| item.delay_ms.is_some())
             .count();
         let node_count = results.len();
+        // 探测期间订阅/内核代次变了：这轮结果已经失去归属，丢弃不落库。
+        if self.core.applied_snapshot().await != Some((subscription_id.clone(), generation)) {
+            tracing::warn!(
+                subscription = %subscription_id,
+                "mihomo 延迟巡测结果已过期（订阅/配置代次变化），丢弃"
+            );
+            return Ok(ProbeRoundSummary { nodes: 0, ok: 0 });
+        }
         let ts = chrono::Utc::now().timestamp();
         let store = self.store.clone();
         let sub = subscription_id;
@@ -240,7 +261,16 @@ impl ProbeScheduler {
         let Some((port, secret)) = self.core.controller_endpoint().await else {
             return Err("mihomo 内核未运行".to_string());
         };
+        let Some((applied_id, generation)) = self.core.applied_snapshot().await else {
+            return Err("mihomo 内核未应用配置".to_string());
+        };
+        if applied_id != subscription_id {
+            return Err("订阅正在切换，请稍后重试".to_string());
+        }
         let outcome = probe_node(&self.client, port, &secret, name).await;
+        if self.core.applied_snapshot().await != Some((subscription_id.clone(), generation)) {
+            return Err("订阅正在切换，复测结果已丢弃".to_string());
+        }
         let ts = chrono::Utc::now().timestamp();
         let store = self.store.clone();
         let sub = subscription_id;

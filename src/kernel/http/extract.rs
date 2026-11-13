@@ -12,8 +12,17 @@ const MAX_BODY_BYTES: usize = 4096;
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn json_payload(
+    request: Request,
+    site_origin: &str,
+) -> Result<serde_json::Value, ApiError> {
+    json_payload_with_limit(request, site_origin, MAX_BODY_BYTES).await
+}
+
+/// 带独立上限的 JSON 解析：docs 正文允许 100KB，不能卡在通用 4KB 上。
+pub async fn json_payload_with_limit(
     mut request: Request,
     site_origin: &str,
+    max_bytes: usize,
 ) -> Result<serde_json::Value, ApiError> {
     let origin_ok = request
         .headers()
@@ -53,7 +62,7 @@ pub async fn json_payload(
         if value < 0 {
             return Err(ApiError::new("无效的请求长度", 400, "invalid_request"));
         }
-        if value as usize > MAX_BODY_BYTES {
+        if value as usize > max_bytes {
             return Err(ApiError::new("请求内容过大", 413, "payload_too_large"));
         }
     }
@@ -62,14 +71,12 @@ pub async fn json_payload(
     let collect = async {
         while let Some(frame) = body.frame().await {
             let bytes = frame
-                .map_err(|_| {
-                    ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error")
-                })?
+                .map_err(|_| ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error"))?
                 .into_data()
                 .map_err(|_| {
                     ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error")
                 })?;
-            if buffered.len() + bytes.len() > MAX_BODY_BYTES {
+            if buffered.len() + bytes.len() > max_bytes {
                 return Err(ApiError::new("请求内容过大", 413, "payload_too_large"));
             }
             buffered.extend_from_slice(&bytes);

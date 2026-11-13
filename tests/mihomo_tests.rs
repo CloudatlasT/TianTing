@@ -53,15 +53,21 @@ struct TestHarness {
     _directory: tempfile::TempDir,
     router: axum::Router,
     mailer: Arc<RecordingMailer>,
+    db_path: PathBuf,
 }
 
 fn harness(auth_limit: usize) -> TestHarness {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store = IdentityStore::new(&directory.path().join("test.sqlite3")).expect("store");
+    let db_path = directory.path().join("test.sqlite3");
+    // mock 订阅源跑在 127.0.0.1；显式白名单放行，生产默认不放行。
+    std::env::set_var("TIANTING_MIHOMO_PRIVATE_HOSTS", "127.0.0.1");
+    let store = IdentityStore::new(&db_path).expect("store");
     let docs_store = DocsStore::new(&directory.path().join("test_docs.sqlite3")).expect("docs");
-    let checkin_store =
-        CheckinStore::new(&directory.path().join("test_checkin.sqlite3"), Path::new("public"))
-            .expect("checkin");
+    let checkin_store = CheckinStore::new(
+        &directory.path().join("test_checkin.sqlite3"),
+        Path::new("public"),
+    )
+    .expect("checkin");
     let mihomo_store =
         MihomoStore::new(&directory.path().join("test_mihomo.sqlite3")).expect("mihomo");
     let mailer = RecordingMailer::new();
@@ -80,7 +86,20 @@ fn harness(auth_limit: usize) -> TestHarness {
         _directory: directory,
         router: create_router(state),
         mailer,
+        db_path,
     }
+}
+
+/// 测试里没有后台窗口：直接改 role 模拟“管理员已指定”。
+fn promote_admin(db_path: &Path, username: &str) {
+    let connection = rusqlite::Connection::open(db_path).expect("fixture db");
+    let changed = connection
+        .execute(
+            "UPDATE users SET role = 'admin' WHERE username = ?1",
+            rusqlite::params![username],
+        )
+        .expect("promote admin");
+    assert_eq!(changed, 1, "admin user {username} should exist");
 }
 
 struct Reply {
@@ -157,7 +176,10 @@ fn empty_post(path: &str, token: &str) -> Request {
 }
 
 fn get(path: &str, token: Option<&str>) -> Request {
-    let mut builder = Request::builder().method("GET").uri(path).header("host", "avum.cc");
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", "avum.cc");
     if let Some(token) = token {
         builder = builder.header("cookie", format!("__Host-avum_session={token}"));
     }
@@ -175,10 +197,10 @@ fn delete(path: &str, token: &str) -> Request {
 }
 
 /// 注册一个用户并返回会话 cookie token。
-async fn login_user(harness: &TestHarness) -> String {
+async fn register_user(harness: &TestHarness, username: &str, email: &str) -> String {
     let request = json_post(
         "/api/auth/email-code",
-        r#"{"email":"12345678@qq.com"}"#,
+        &format!(r#"{{"email":"{email}"}}"#),
         None,
     );
     let reply = send(&harness.router, request).await;
@@ -194,7 +216,7 @@ async fn login_user(harness: &TestHarness) -> String {
     let request = json_post(
         "/api/auth/register",
         &format!(
-            r#"{{"username":"路人甲","password":"correct-horse","email":"12345678@qq.com","code":"{code}"}}"#
+            r#"{{"username":"{username}","password":"correct-horse","email":"{email}","code":"{code}"}}"#
         ),
         None,
     );
@@ -215,24 +237,36 @@ async fn login_user(harness: &TestHarness) -> String {
         .to_string()
 }
 
+/// 管理员会话：mihomo 现在整域 Admin。
+async fn login_user(harness: &TestHarness) -> String {
+    let token = register_user(harness, "路人甲", "12345678@qq.com").await;
+    promote_admin(&harness.db_path, "路人甲");
+    token
+}
+
+/// 普通登录用户：只用于验证 403，不给任何 mihomo 权限。
+async fn login_normal_user(harness: &TestHarness) -> String {
+    register_user(harness, "路人乙", "87654321@qq.com").await
+}
+
 /// 本地 mock 订阅源：任意路径都返回共享缓冲里的当前内容，
 /// 附带 subscription-userinfo 头。
 async fn spawn_mock_subscription(body: Arc<Mutex<String>>) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let address = listener.local_addr().expect("addr");
     let app = axum::Router::new().fallback(move || {
         let body = body.clone();
         async move {
             let text = body.lock().expect("mock body lock").clone();
             (
-                [
-                    (
-                        axum::http::header::HeaderName::from_static("subscription-userinfo"),
-                        axum::http::header::HeaderValue::from_static(
-                            "upload=1024; download=2048; total=1073741824000; expire=1798761600",
-                        ),
+                [(
+                    axum::http::header::HeaderName::from_static("subscription-userinfo"),
+                    axum::http::header::HeaderValue::from_static(
+                        "upload=1024; download=2048; total=1073741824000; expire=1798761600",
                     ),
-                ],
+                )],
                 text,
             )
         }
@@ -263,13 +297,48 @@ rules:
     - 'DOMAIN-SUFFIX,example.com,DIRECT'"#;
 
 #[tokio::test]
+async fn mihomo_endpoints_require_admin() {
+    let harness = harness(100);
+    let token = login_normal_user(&harness).await;
+    for reply in [
+        send(&harness.router, get("/api/mihomo/subs", Some(&token))).await,
+        send(&harness.router, get("/api/mihomo/core", Some(&token))).await,
+        send(&harness.router, get("/api/mihomo/metrics", Some(&token))).await,
+        send(
+            &harness.router,
+            json_post(
+                "/api/mihomo/subs",
+                r#"{"url":"https://example.com/sub"}"#,
+                Some(&token),
+            ),
+        )
+        .await,
+        send(
+            &harness.router,
+            json_post("/api/mihomo/probe", r#"{}"#, Some(&token)),
+        )
+        .await,
+    ] {
+        assert_eq!(
+            reply.status, 403,
+            "normal user must be forbidden: {:?}",
+            reply.body
+        );
+    }
+}
+
+#[tokio::test]
 async fn mihomo_endpoints_require_authentication() {
     let harness = harness(100);
     let reply = send(&harness.router, get("/api/mihomo/subs", None)).await;
     assert_eq!(reply.status, 401);
     let reply = send(
         &harness.router,
-        json_post("/api/mihomo/subs", r#"{"url":"https://example.com/sub"}"#, None),
+        json_post(
+            "/api/mihomo/subs",
+            r#"{"url":"https://example.com/sub"}"#,
+            None,
+        ),
     )
     .await;
     assert_eq!(reply.status, 401);
@@ -277,7 +346,11 @@ async fn mihomo_endpoints_require_authentication() {
     assert_eq!(reply.status, 401);
     let reply = send(&harness.router, get("/api/mihomo/metrics", None)).await;
     assert_eq!(reply.status, 401);
-    let reply = send(&harness.router, json_post("/api/mihomo/probe", r#"{}"#, None)).await;
+    let reply = send(
+        &harness.router,
+        json_post("/api/mihomo/probe", r#"{}"#, None),
+    )
+    .await;
     assert_eq!(reply.status, 401);
     let reply = send(
         &harness.router,
@@ -293,7 +366,11 @@ async fn probe_node_unknown_returns_404() {
     let token = login_user(&harness).await;
     let reply = send(
         &harness.router,
-        json_post("/api/mihomo/probe/node", r#"{"name":"不存在的节点"}"#, Some(&token)),
+        json_post(
+            "/api/mihomo/probe/node",
+            r#"{"name":"不存在的节点"}"#,
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(reply.status, 404, "probe node: {:?}", reply.body);
@@ -313,8 +390,7 @@ async fn metrics_without_subscription_returns_empty() {
 #[test]
 fn probe_results_latest_and_prune() {
     let directory = tempfile::tempdir().expect("temp dir");
-    let store =
-        MihomoStore::new(&directory.path().join("probe.sqlite3")).expect("mihomo store");
+    let store = MihomoStore::new(&directory.path().join("probe.sqlite3")).expect("mihomo store");
     let sample = |name: &str, delay: Option<i64>| ProbeOutcome {
         node: name.to_string(),
         delay_ms: delay,
@@ -354,7 +430,11 @@ async fn subscription_round_trip() {
     // 导入 → 摘要与解析结果
     let reply = send(
         &harness.router,
-        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}"}}"#), Some(&token)),
+        json_post(
+            "/api/mihomo/subs",
+            &format!(r#"{{"url":"{url}"}}"#),
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(reply.status, 200, "create: {:?}", reply.body);
@@ -437,11 +517,19 @@ async fn duplicate_url_upserts_instead_of_duplicating() {
     let url = spawn_mock_subscription(body.clone()).await;
 
     let payload = format!(r#"{{"url":"{url}"}}"#);
-    let first = send(&harness.router, json_post("/api/mihomo/subs", &payload, Some(&token))).await;
+    let first = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", &payload, Some(&token)),
+    )
+    .await;
     assert_eq!(first.status, 200);
     let first_id = first.json()["sub"]["id"].as_str().unwrap().to_string();
 
-    let second = send(&harness.router, json_post("/api/mihomo/subs", &payload, Some(&token))).await;
+    let second = send(
+        &harness.router,
+        json_post("/api/mihomo/subs", &payload, Some(&token)),
+    )
+    .await;
     assert_eq!(second.status, 200);
     let second_id = second.json()["sub"]["id"].as_str().unwrap().to_string();
     assert_eq!(first_id, second_id, "same URL should keep the same row");
@@ -457,7 +545,11 @@ async fn invalid_url_is_rejected() {
     for url in ["ftp://example.com/sub", "not a url", ""] {
         let reply = send(
             &harness.router,
-            json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}"}}"#), Some(&token)),
+            json_post(
+                "/api/mihomo/subs",
+                &format!(r#"{{"url":"{url}"}}"#),
+                Some(&token),
+            ),
         )
         .await;
         assert_eq!(reply.status, 400, "url {url:?}: {:?}", reply.body);
@@ -492,25 +584,41 @@ async fn delete_repoints_active_to_newest_remaining() {
 
     let first = send(
         &harness.router,
-        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}/one"}}"#), Some(&token)),
+        json_post(
+            "/api/mihomo/subs",
+            &format!(r#"{{"url":"{url}/one"}}"#),
+            Some(&token),
+        ),
     )
     .await;
     let second = send(
         &harness.router,
-        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}/two"}}"#), Some(&token)),
+        json_post(
+            "/api/mihomo/subs",
+            &format!(r#"{{"url":"{url}/two"}}"#),
+            Some(&token),
+        ),
     )
     .await;
     let first_id = first.json()["sub"]["id"].as_str().unwrap().to_string();
     let second_id = second.json()["sub"]["id"].as_str().unwrap().to_string();
 
-    send(&harness.router, empty_post(&format!("/api/mihomo/subs/{second_id}/select"), &token)).await;
+    send(
+        &harness.router,
+        empty_post(&format!("/api/mihomo/subs/{second_id}/select"), &token),
+    )
+    .await;
     let reply = send(
         &harness.router,
         delete(&format!("/api/mihomo/subs/{second_id}"), &token),
     )
     .await;
     assert_eq!(reply.status, 200);
-    assert_eq!(reply.json()["activeId"], first_id, "active should fall back to remaining sub");
+    assert_eq!(
+        reply.json()["activeId"],
+        first_id,
+        "active should fall back to remaining sub"
+    );
 }
 
 #[tokio::test]
@@ -521,7 +629,11 @@ async fn rename_subscription_updates_name() {
     let url = spawn_mock_subscription(body.clone()).await;
     let reply = send(
         &harness.router,
-        json_post("/api/mihomo/subs", &format!(r#"{{"url":"{url}"}}"#), Some(&token)),
+        json_post(
+            "/api/mihomo/subs",
+            &format!(r#"{{"url":"{url}"}}"#),
+            Some(&token),
+        ),
     )
     .await;
     let id = reply.json()["sub"]["id"].as_str().unwrap().to_string();
@@ -545,14 +657,22 @@ async fn rename_subscription_updates_name() {
     for payload in [r#"{"name":"  "}"#, r#"{"name":""}"#] {
         let reply = send(
             &harness.router,
-            json_post(&format!("/api/mihomo/subs/{id}/rename"), payload, Some(&token)),
+            json_post(
+                &format!("/api/mihomo/subs/{id}/rename"),
+                payload,
+                Some(&token),
+            ),
         )
         .await;
         assert_eq!(reply.status, 400, "payload {payload}: {:?}", reply.body);
     }
     let reply = send(
         &harness.router,
-        json_post("/api/mihomo/subs/no-such/rename", r#"{"name":"x"}"#, Some(&token)),
+        json_post(
+            "/api/mihomo/subs/no-such/rename",
+            r#"{"name":"x"}"#,
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(reply.status, 404);

@@ -240,6 +240,32 @@ html[data-theme="day"] .mihomo-import-open {
   color: inherit;
 }
 
+/* 普通用户打开页面时的只读提示：mihomo 整域现在是管理员专属。 */
+.mihomo-access-note {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: calc(100vw - 32px);
+  margin: 0;
+  padding: 9px 14px;
+  border: 1px solid var(--shell-line);
+  border-radius: 10px;
+  background: var(--shell-card-bg-strong);
+  color: var(--shell-text);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.mihomo-access-note[hidden] {
+  display: none;
+}
+
 .mihomo-demo-viewport {
   position: relative;
   width: 100%;

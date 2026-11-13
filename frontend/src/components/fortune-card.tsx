@@ -46,13 +46,43 @@ declare global {
 }
 
 const EMPTY_SNAPSHOT = normalizeCardData({});
+const WEEK_DAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/// 北京业务日 YYYY-MM-DD（与服务端签到日同源）。
+function beijingToday(now = Date.now()): string {
+  const shifted = new Date(now + BEIJING_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/// 距下一个北京零点的毫秒数（页面跨天自动刷新用）。
+function nextBeijingMidnightDelay(now = Date.now()): number {
+  const shifted = new Date(now + BEIJING_OFFSET_MS);
+  const next = Date.UTC(
+    shifted.getUTCFullYear(),
+    shifted.getUTCMonth(),
+    shifted.getUTCDate() + 1,
+  ) - BEIJING_OFFSET_MS;
+  return Math.max(1000, next - now);
+}
+
+function weekdayForBusinessDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  const index = new Date(Date.UTC(year, month - 1, date)).getUTCDay();
+  return WEEK_DAYS[index] ?? '';
+}
 
 export default function FortuneCardPage({
   bootOverlay,
   onLogout,
+  logoutError = null,
 }: {
   bootOverlay?: OverlayHandle | null;
   onLogout: () => void;
+  logoutError?: string | null;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -60,6 +90,9 @@ export default function FortuneCardPage({
   const bgRef = useRef<HTMLDivElement>(null);
   const signRef = useRef<() => void>(() => {});
   const veilRef = useRef<VeilHandle | null>(null);
+  const veilKindRef = useRef<'sign' | 'dormant' | null>(null);
+  const snapshotRef = useRef<CardSnapshot | null>(null);
+  const lastRefreshRef = useRef(0);
   // 卡面权威模式（命令式侧的唯一状态源）：boot 数据未定 / veiled 磨砂盖卡
   // （开机待机+签到+休眠共用）/ active 跟随中 / dormant 盖严定格。
   // veiled/dormant 都冻结倾斜跟随——整面卡是点击区，不许在光标下飘
@@ -95,11 +128,70 @@ export default function FortuneCardPage({
     observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
   }, []);
-  // 卡面压暗档：夜晚维持原版 0.35，白天减到 0.12（浅色布景下整卡显得死黑）。
+  // 卡面压暗档：夜晚维持原版 0.35，白天减到 0.24（浅色布景下整卡显得死黑，
+  // 同时给次要文字留足对比度）。
   // 压暗走 --face-dim + multiply 混合（见 .card-bg 注释），图片层永不变——
   // 昼夜切换是纯颜色过渡，磨砂窗不再整图重栅格化
-  const faceDim = theme === 'day' ? 0.12 : 0.35;
+  const faceDim = theme === 'day' ? 0.24 : 0.35;
   const cardFaceImage = bgUrl ? `url('${bgUrl}')` : undefined;
+
+  const applySnapshot = (next: CardSnapshot) => {
+    snapshotRef.current = next;
+    setSnapshot(next);
+  };
+
+  // 未签待机：整面卡可点（毛玻璃层本身是点击区），中央一行轻触提示。
+  const createSignVeil = (): VeilHandle | null => {
+    if (veilRef.current) return null;
+    const card = cardRef.current;
+    if (!card || !window.LoadingOverlay) return null;
+    const hint = document.createElement('div');
+    hint.className = 'sign-text';
+    hint.textContent = '-- 轻触签到 --';
+    const veil = window.LoadingOverlay.veil(card, { button: hint });
+    applyFrostOrBake(veil, frostUrlRef.current, bgUrlRef.current);
+    // 签到双通道：click + pointerup（触屏轻点常被 touchmove 的
+    // preventDefault 掐掉 click 合成；sign 内部有 signing 守卫，幂等）
+    veil.element.addEventListener('click', () => signRef.current());
+    veil.element.addEventListener('pointerup', () => signRef.current());
+    veilRef.current = veil;
+    veilKindRef.current = 'sign';
+    modeRef.current = 'veiled';
+    setVeilActive(true);
+    return veil;
+  };
+
+  const hideSignVeil = () => {
+    const veil = veilRef.current;
+    if (!veil) return;
+    veilRef.current = null;
+    veilKindRef.current = null;
+    setVeilActive(false);
+    veil.dissolve(() => {
+      if (modeRef.current === 'veiled') modeRef.current = 'active';
+      catchUpRef.current?.();
+    });
+  };
+
+  // 跨天/回前台刷新：签到状态与日期都以服务端业务日为准。
+  const refreshSnapshot = async (force = false) => {
+    if (signingRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastRefreshRef.current < 15000) return;
+    lastRefreshRef.current = now;
+    const next = await fetchCardSnapshot();
+    const previous = snapshotRef.current;
+    applySnapshot(next);
+    if (previous?.businessDay && next.businessDay
+      && previous.businessDay !== next.businessDay) {
+      setJustSigned(false);
+    }
+    if (next.signedIn !== true) {
+      if (!veilRef.current) createSignVeil();
+    } else if (veilKindRef.current === 'sign') {
+      hideSignVeil();
+    }
+  };
 
   // 布局引擎 + 3D 透视引擎：原版逐行移植（实体住 card-engine.ts，纯 DOM 零 React）；
   // 这里只把 refs 递过去并取回清理函数
@@ -151,7 +243,7 @@ export default function FortuneCardPage({
       if (veilRef.current) {
         applyFrostOrBake(veilRef.current, frostUrlRef.current, bgUrlRef.current);
       }
-      setSnapshot(snap);
+      applySnapshot(snap);
       setFiles(dataFiles);
       // 窄屏（size-tall）只抽 18 等宽字符内的短一言（用户钦定）；宽屏池子全开。
       // 快照自带的一言（后端下发）不在此限——那是另一条来源
@@ -160,22 +252,8 @@ export default function FortuneCardPage({
           ? getLocalHitokoto(dataFiles.corpus)
           : getLocalHitokoto(filterHitokotoForTall(dataFiles.corpus)),
       );
-      const unsigned = snap.signedIn !== true;
-      if (unsigned && cardRef.current && window.LoadingOverlay) {
-        // 未签待机：整面卡可点（修"按钮难点"），中央一行轻触提示（文案用户定稿）。
-        // is-veiled 同时把卡面内衬环临时藏起，防止毛玻璃把这条线糊成晕边
-        const hint = document.createElement('div');
-        hint.className = 'sign-text';
-        hint.textContent = '-- 轻触签到 --';
-        const veil = window.LoadingOverlay.veil(cardRef.current, { button: hint });
-        applyFrostOrBake(veil, frostUrlRef.current, bgUrlRef.current);
-        // 签到双通道：click + pointerup（触屏轻点常被 touchmove 的
-        // preventDefault 掐掉 click 合成；sign 内部有 signing 守卫，幂等）
-        veil.element.addEventListener('click', () => signRef.current());
-        veil.element.addEventListener('pointerup', () => signRef.current());
-        veilRef.current = veil;
-        modeRef.current = 'veiled';
-        setVeilActive(true);
+      if (snap.signedIn !== true) {
+        createSignVeil();
       }
       overlay?.dissolve(undefined, () => {
         setStageVisible(true);
@@ -194,6 +272,33 @@ export default function FortuneCardPage({
     return () => {
       cancelled = true;
       if (stageClearTimer !== null) clearTimeout(stageClearTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 跨天/回前台刷新：休眠唤醒、标签页切回、bfcache 恢复、北京零点都要重取。
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onVisible = () => {
+      if (!document.hidden) void refreshSnapshot();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onVisible);
+    window.addEventListener('focus', onVisible);
+    const scheduleMidnight = () => {
+      timer = setTimeout(async () => {
+        await refreshSnapshot(true);
+        if (!stopped) scheduleMidnight();
+      }, nextBeijingMidnightDelay());
+    };
+    scheduleMidnight();
+    return () => {
+      stopped = true;
+      if (timer !== null) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onVisible);
+      window.removeEventListener('focus', onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -224,6 +329,7 @@ export default function FortuneCardPage({
         stageRef,
         modeRef,
         veilRef,
+        veilKindRef,
         wakeRef,
         restCardRef,
         frostUrlRef,
@@ -248,10 +354,11 @@ export default function FortuneCardPage({
         signingRef.current = false;
         return;
       }
-      setSnapshot(snapshot);
+      applySnapshot(snapshot);
       setJustSigned(true);
       const veil = veilRef.current;
       veilRef.current = null;
+      veilKindRef.current = null;
       if (veil) {
         // 摘掉 is-veiled：内衬环此刻随 2.5s 过渡淡回，前 0.8s 藏在正在消散的磨砂后面，
         // 散尽时用户看到的卡面与原版无差。消散走遮罩资产的转场（transitionend 收场），
@@ -279,6 +386,7 @@ export default function FortuneCardPage({
     const veil = veilRef.current;
     if (!veil) return;
     veilRef.current = null;
+    veilKindRef.current = null;
     restCardRef.current?.();
     // 摘 dormant：磨砂还在消散，模式退回 veiled（跟随仍冻结），散尽才 active
     stageRef.current?.classList.remove('dormant');
@@ -287,14 +395,19 @@ export default function FortuneCardPage({
     veil.dissolve(() => {
       modeRef.current = 'active';
       catchUpRef.current?.();
+      // 跨天/他处已签到等情况：唤醒后若仍未签到，重新挂签到待机。
+      if (snapshotRef.current && snapshotRef.current.signedIn !== true) {
+        createSignVeil();
+      }
     });
   };
   wakeRef.current = wake;
 
   const data = snapshot ?? EMPTY_SNAPSHOT;
   const now = new Date();
-  const weekDays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  const dateText = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')} ${weekDays[now.getDay()]}`;
+  const todayBusiness = data.businessDay ?? beijingToday();
+  const [businessYear, businessMonth, businessDate] = todayBusiness.split('-').map(Number);
+  const dateText = `${businessYear}/${String(businessMonth).padStart(2, '0')}/${String(businessDate).padStart(2, '0')} ${weekdayForBusinessDay(todayBusiness)}`;
   const displayName = data.name ?? '陌路人';
   const greeting = getLocalGreeting(now.getHours(), files?.settings ?? null);
   const quote = data.hitokoto ?? pickedHitokoto;
@@ -303,8 +416,10 @@ export default function FortuneCardPage({
   const luckText = data.luck === null ? (fortune ?? '运势 —') : `${fortune ? `${fortune} • ` : ''}${data.luck}🍀`;
   const experience = getExperienceView(data, files?.settings ?? null);
   const signTime = data.signTime ? new Date(data.signTime) : null;
+  // 业务日以服务端北京日为准；快照跨天未刷新时不再误报“今日已签到”。
   const signedTodaySnapshot =
-    data.signedIn === true && (!signTime || (signTime <= now && signTime.toDateString() === now.toDateString()));
+    data.signedIn === true
+    && (!data.businessDay || data.businessDay === beijingToday());
   const signedToday = signedTodaySnapshot || justSigned;
   const signTitle = signedToday
     ? '今日已签到'
@@ -313,8 +428,10 @@ export default function FortuneCardPage({
       : data.signedIn === true
         ? '签到记录'
         : '签到状态';
-  const signPeriod = signTime
-    ? (files?.settings?.timeGreetings ?? []).find(item => signTime.getHours() >= item.range[0] && signTime.getHours() < item.range[1])?.period ?? null
+  // 签到时段按北京时间分档，不用客户端本地时区。
+  const signHour = signTime ? (signTime.getUTCHours() + 8) % 24 : null;
+  const signPeriod = signTime && signHour !== null
+    ? (files?.settings?.timeGreetings ?? []).find(item => signHour >= item.range[0] && signHour < item.range[1])?.period ?? null
     : null;
 
   // 金额表现（千分位/科学计数法简写）住 lib/format.ts，numberText 已导入
@@ -330,7 +447,7 @@ export default function FortuneCardPage({
   } as CSSProperties;
 
   const rarityClass = experience.rarity > 0 ? ` rarity-${experience.rarity}` : '';
-  const year = now.getFullYear();
+  const year = businessYear;
 
   return createPortal(
     <>
@@ -406,6 +523,7 @@ export default function FortuneCardPage({
       {/* 左下角身份出口：名字与动作分离——名字纯展示恒弱化，动作（退出登录/
           登录）是唯一可点的高亮项，悬停只亮自己；快照未及/缺席则整体按未登录示人 */}
       <div className="fortune-logout">
+        {logoutError && <span className="fortune-logout-error" role="alert">{logoutError}</span>}
         {data.name ? (
           <>
             <span className="fortune-logout-name">{data.name}</span>

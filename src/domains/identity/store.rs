@@ -1,10 +1,11 @@
 //! 身份存储：账号、会话、邮箱验证码与发信额度。
 //! SQL 与领域规则在此层，HTTP 与密码学细节不在。
 
-use crate::kernel::crypto;
 use crate::domains::identity::error::{IdentityFailure, IdentityInitError};
 use crate::domains::identity::model::{AuthSuccess, PublicUser};
 use crate::domains::identity::validation::{validate_password, Email, Username};
+use crate::kernel::config::{ADMIN_USERNAME, ADMIN_USER_ID};
+use crate::kernel::crypto;
 use crate::kernel::sqlite;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
@@ -169,10 +170,12 @@ impl IdentityStore {
             std::fs::write(&key_path, &key)
                 .map_err(|e| IdentityInitError(format!("write key: {e}")))?;
         }
-        self.verification_key = std::fs::read(&key_path)
-            .map_err(|e| IdentityInitError(format!("read key: {e}")))?;
+        self.verification_key =
+            std::fs::read(&key_path).map_err(|e| IdentityInitError(format!("read key: {e}")))?;
         if self.verification_key.len() != 32 {
-            return Err(IdentityInitError("Invalid email verification key".to_string()));
+            return Err(IdentityInitError(
+                "Invalid email verification key".to_string(),
+            ));
         }
         // 迁移链（登记表制）：v1 账号/会话 → v2 邮箱列 → v3 验证码/发信额度
         // → v5 清场（DROP 历史上由本域代建的签到四表——签到域已拆独立库，
@@ -182,7 +185,10 @@ impl IdentityStore {
             .map_err(|e| IdentityInitError(format!("user_version: {e}")))?;
         let mut migrations = sqlite::Migrations::new(&mut connection, "identity")
             .map_err(|e| IdentityInitError(format!("migrations table: {e}")))?;
-        if migrations.current().map_err(|e| IdentityInitError(format!("migrations read: {e}")))? == 0
+        if migrations
+            .current()
+            .map_err(|e| IdentityInitError(format!("migrations read: {e}")))?
+            == 0
             && legacy_version > 0
         {
             // 预拆分时代的老库：user_version 4 = 身份 v3 全部就位 + 签到表在库
@@ -244,6 +250,36 @@ impl IdentityStore {
                  DROP TABLE IF EXISTS market;",
             )
             .map_err(|e| IdentityInitError(format!("migrate v5: {e}")))?;
+        // v6 角色：管理员不再靠用户名。老库把历史管理员一次性回填为 admin；
+        // 之后只认 users.role，换管理员走 ADMIN_USER_ID 或手动改库。
+        let admin_name = ADMIN_USERNAME.replace('\'', "''");
+        migrations
+            .step(
+                6,
+                &format!(
+                    "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';
+                     UPDATE users SET role = 'admin' WHERE username = '{admin_name}';"
+                ),
+            )
+            .map_err(|e| IdentityInitError(format!("migrate v6: {e}")))?;
+        // v7 注册资料：性别只入库，暂不参与称谓/头像等业务。
+        migrations
+            .step(
+                7,
+                "ALTER TABLE users ADD COLUMN gender TEXT NOT NULL DEFAULT 'undisclosed';
+                 ALTER TABLE users ADD COLUMN custom_gender TEXT;",
+            )
+            .map_err(|e| IdentityInitError(format!("migrate v7: {e}")))?;
+        // 代码手动指定的管理员：换人只改 kernel::config::ADMIN_USER_ID。
+        // 只提升、不降级，避免误伤手工授予的其他 admin。
+        if !ADMIN_USER_ID.is_empty() {
+            connection
+                .execute(
+                    "UPDATE users SET role = 'admin' WHERE id = ?1",
+                    rusqlite::params![ADMIN_USER_ID],
+                )
+                .map_err(|e| IdentityInitError(format!("apply admin id: {e}")))?;
+        }
         Ok(())
     }
 
@@ -285,7 +321,11 @@ impl IdentityStore {
         let email = Email::parse(email_value)?;
         let now = now_epoch();
         let request_id = crypto::random_urlsafe(24);
-        let code = format!("{:0width$}", crypto::random_below(EMAIL_CODE_DIGITS), width = 6);
+        let code = format!(
+            "{:0width$}",
+            crypto::random_below(EMAIL_CODE_DIGITS),
+            width = 6
+        );
         let source_hash = self.source_hash(source);
         let mut connection = self.connect().map_err(storage_failure)?;
         let transaction = connection
@@ -343,11 +383,9 @@ impl IdentityStore {
                 "SELECT count(*), min(created_at) FROM email_send_events WHERE {clause} AND created_at > ?2"
             );
             let (count, first): (i64, Option<f64>) = transaction
-                .query_row(
-                    &sql,
-                    rusqlite::params![value, now - rule.window],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+                .query_row(&sql, rusqlite::params![value, now - rule.window], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
                 .map_err(storage_failure)?;
             if count >= rule.limit {
                 if let Some(first) = first {
@@ -385,7 +423,11 @@ impl IdentityStore {
         }))
     }
 
-    pub fn complete_email_delivery(&self, request_id: &str, accepted: bool) -> Result<(), StoreError> {
+    pub fn complete_email_delivery(
+        &self,
+        request_id: &str,
+        accepted: bool,
+    ) -> Result<(), StoreError> {
         let connection = self.connect().map_err(storage_failure)?;
         if accepted {
             connection
@@ -450,7 +492,30 @@ impl IdentityStore {
         email_value: &serde_json::Value,
         code: &serde_json::Value,
     ) -> Result<AuthSuccess, StoreError> {
+        self.register_with_gender(
+            username_value,
+            password_value,
+            email_value,
+            code,
+            &serde_json::Value::Null,
+            &serde_json::Value::Null,
+        )
+    }
+
+    pub fn register_with_gender(
+        &self,
+        username_value: &serde_json::Value,
+        password_value: &serde_json::Value,
+        email_value: &serde_json::Value,
+        code: &serde_json::Value,
+        gender_value: &serde_json::Value,
+        custom_gender_value: &serde_json::Value,
+    ) -> Result<AuthSuccess, StoreError> {
         let username = Username::parse(username_value)?;
+        if username.display() == ADMIN_USERNAME {
+            return Err(IdentityFailure::UsernameReserved.into());
+        }
+        let (gender, custom_gender) = parse_gender(gender_value, custom_gender_value)?;
         let password_bytes = validate_password(password_value)?;
         let email = Email::parse(email_value)?;
         let Some(code_text) = code.as_str() else {
@@ -481,8 +546,8 @@ impl IdentityStore {
             let hash = crypto::password_hash(&password_bytes, &salt);
             let insert = transaction.execute(
                 "INSERT INTO users
-                (id, username, username_key, password_salt, password_hash, created_at, email, email_verified_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (id, username, username_key, password_salt, password_hash, created_at, email, email_verified_at, role, gender, custom_gender)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'user', ?9, ?10)",
                 rusqlite::params![
                     user_id,
                     username.display(),
@@ -491,7 +556,9 @@ impl IdentityStore {
                     hash,
                     created_at,
                     email.as_str(),
-                    created_at
+                    created_at,
+                    gender,
+                    custom_gender
                 ],
             );
             if let Err(rusqlite::Error::SqliteFailure(error, _)) = &insert {
@@ -523,6 +590,7 @@ impl IdentityStore {
                     "id": user_id,
                     "username": username.display(),
                     "createdAt": created_at,
+                    "role": "user",
                 }),
                 token,
             });
@@ -538,7 +606,8 @@ impl IdentityStore {
         username_value: &serde_json::Value,
         password_value: &serde_json::Value,
     ) -> Result<AuthSuccess, StoreError> {
-        let Some(identifier) = crate::domains::identity::validation::normalize_identifier(username_value)
+        let Some(identifier) =
+            crate::domains::identity::validation::normalize_identifier(username_value)
         else {
             // 登录时用户名不是字符串 → invalid_username（400）
             return Err(IdentityFailure::UsernameMissing.into());
@@ -547,14 +616,17 @@ impl IdentityStore {
         let (lookup_key, by_email) = if identifier.contains('@') {
             (Email::parse(&json!(identifier))?.as_str().to_string(), true)
         } else {
-            (Username::parse(&json!(identifier))?.key().to_string(), false)
+            (
+                Username::parse(&json!(identifier))?.key().to_string(),
+                false,
+            )
         };
         let lookup = if by_email {
-            "SELECT id, username, created_at, password_salt, password_hash FROM users WHERE email = ?1"
+            "SELECT id, username, created_at, password_salt, password_hash, role FROM users WHERE email = ?1"
         } else {
-            "SELECT id, username, created_at, password_salt, password_hash FROM users WHERE username_key = ?1"
+            "SELECT id, username, created_at, password_salt, password_hash, role FROM users WHERE username_key = ?1"
         };
-        let row: Option<(String, String, String, Vec<u8>, Vec<u8>)> = {
+        let row: Option<(String, String, String, Vec<u8>, Vec<u8>, String)> = {
             let connection = self.connect().map_err(storage_failure)?;
             connection
                 .query_row(lookup, rusqlite::params![lookup_key], |row| {
@@ -564,20 +636,27 @@ impl IdentityStore {
                         row.get("created_at")?,
                         row.get("password_salt")?,
                         row.get("password_hash")?,
+                        row.get("role")?,
                     ))
                 })
                 .ok()
         };
         // 用户不存在时用哑盐照常运算，保证响应时间不泄露账号是否存在。
         let (salt, expected_hash) = match &row {
-            Some((_, _, _, salt, hash)) => (salt.clone(), hash.clone()),
-            None => (crypto::random_bytes(crypto::SCRYPT_SALT_BYTES), vec![0u8; crypto::PASSWORD_HASH_BYTES]),
+            Some((_, _, _, salt, hash, _)) => (salt.clone(), hash.clone()),
+            None => (
+                crypto::random_bytes(crypto::SCRYPT_SALT_BYTES),
+                vec![0u8; crypto::PASSWORD_HASH_BYTES],
+            ),
         };
-        let verified = subtle_ct_eq(&crypto::password_hash(&password_bytes, &salt), &expected_hash);
+        let verified = subtle_ct_eq(
+            &crypto::password_hash(&password_bytes, &salt),
+            &expected_hash,
+        );
         if !verified || row.is_none() {
             return Err(IdentityFailure::InvalidCredentials.into());
         }
-        let (id, username, created_at, _, _) = row.expect("row checked above");
+        let (id, username, created_at, _, _, role) = row.expect("row checked above");
         let connection = self.connect().map_err(storage_failure)?;
         let token = self.create_session(&connection, &id)?;
         Ok(AuthSuccess {
@@ -585,6 +664,7 @@ impl IdentityStore {
                 "id": id,
                 "username": username,
                 "createdAt": created_at,
+                "role": role,
             }),
             token,
         })
@@ -612,7 +692,7 @@ impl IdentityStore {
         let connection = self.connect().map_err(storage_failure)?;
         let row = connection
             .query_row(
-                "SELECT users.id, users.username, users.created_at
+                "SELECT users.id, users.username, users.created_at, users.role
                 FROM sessions JOIN users ON users.id = sessions.user_id
                 WHERE sessions.token_hash = ?1 AND sessions.expires_at > ?2",
                 rusqlite::params![token_hash, now_epoch()],
@@ -621,6 +701,7 @@ impl IdentityStore {
                         id: row.get(0)?,
                         username: row.get(1)?,
                         created_at: row.get(2)?,
+                        role: row.get(3)?,
                     })
                 },
             )
@@ -651,6 +732,35 @@ fn token_hash(token: &str) -> Option<Vec<u8>> {
     Some(crypto::sha256(token.as_bytes()))
 }
 
+/// 注册性别：只做枚举/长度校验并入库，不参与后续业务。
+fn parse_gender(
+    gender: &serde_json::Value,
+    custom: &serde_json::Value,
+) -> Result<(String, Option<String>), IdentityFailure> {
+    let gender = match gender {
+        serde_json::Value::Null => "undisclosed",
+        serde_json::Value::String(value) => value.trim(),
+        _ => return Err(IdentityFailure::GenderInvalid),
+    };
+    if !matches!(gender, "male" | "female" | "undisclosed" | "custom") {
+        return Err(IdentityFailure::GenderInvalid);
+    }
+    let custom = match custom {
+        serde_json::Value::Null => "",
+        serde_json::Value::String(value) => value.trim(),
+        _ => return Err(IdentityFailure::GenderInvalid),
+    };
+    if custom.chars().count() > 32 {
+        return Err(IdentityFailure::GenderInvalid);
+    }
+    let custom = if gender == "custom" && !custom.is_empty() {
+        Some(custom.to_string())
+    } else {
+        None
+    };
+    Ok((gender.to_string(), custom))
+}
+
 fn subtle_ct_eq(left: &[u8], right: &[u8]) -> bool {
     use subtle::ConstantTimeEq;
     left.ct_eq(right).into()
@@ -662,7 +772,11 @@ impl From<StoreError> for crate::kernel::http::errors::ApiError {
             StoreError::Domain(failure) => failure.into(),
             StoreError::Storage(db_error) => {
                 tracing::error!(db_error = %db_error, "storage failure; responding 500");
-                crate::kernel::http::errors::ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error")
+                crate::kernel::http::errors::ApiError::new(
+                    "服务暂时不可用，请稍后重试。",
+                    500,
+                    "internal_error",
+                )
             }
         }
     }

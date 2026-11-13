@@ -145,7 +145,7 @@ impl axum::extract::OptionalFromRequestParts<AppState> for CurrentUser {
     }
 }
 
-/// 管理员（登录 + 用户名命中 kernel::config::ADMIN_USERNAME）。
+/// 管理员（登录 + users.role = admin）。
 pub struct Admin(pub Principal);
 
 impl<S> FromRequestParts<S> for Admin
@@ -161,7 +161,7 @@ where
     ) -> Result<Self, Self::Rejection> {
         let app = AppState::from_ref(state);
         let principal = principal_from_parts(parts, app.sessions.as_ref())?;
-        if principal.username != crate::kernel::config::ADMIN_USERNAME {
+        if !principal.is_admin {
             return Err(forbidden());
         }
         Ok(Self(principal))

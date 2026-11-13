@@ -26,7 +26,7 @@ html {
 
 html[data-theme="day"] {
   --shell-text: #1c1c1e;
-  --shell-muted: rgba(28, 28, 30, 0.6);
+  --shell-muted: rgba(28, 28, 30, 0.72);
   --shell-line: rgba(0, 0, 0, 0.12);
   --shell-card-bg: rgba(250, 247, 242, 0.62);
   --shell-card-bg-strong: rgba(250, 247, 242, 0.86);

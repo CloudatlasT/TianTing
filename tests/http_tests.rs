@@ -1,16 +1,16 @@
 use axum::body::Body;
 use axum::extract::Request;
 use http_body_util::BodyExt;
-use tower::ServiceExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
 use tianting::domains::identity::IdentityStore;
-use tianting::domains::mihomo::MihomoStore;
 use tianting::domains::mail::{MailDeliveryError, Mailer};
+use tianting::domains::mihomo::MihomoStore;
 use tianting::kernel::limiter::AuthRateLimiter;
+use tower::ServiceExt;
 
 pub struct RecordingMailer {
     pub sent: Mutex<Vec<(String, String, String)>>,
@@ -49,6 +49,18 @@ pub struct TestHarness {
     pub router: axum::Router,
     pub mailer: Arc<RecordingMailer>,
     pub db_path: PathBuf,
+}
+
+/// 测试里没有后台窗口：直接改 role 模拟“管理员已指定”。
+pub fn promote_admin(db_path: &Path, username: &str) {
+    let connection = rusqlite::Connection::open(db_path).expect("fixture db");
+    let changed = connection
+        .execute(
+            "UPDATE users SET role = 'admin' WHERE username = ?1",
+            rusqlite::params![username],
+        )
+        .expect("promote admin");
+    assert_eq!(changed, 1, "admin user {username} should exist");
 }
 
 pub fn harness(auth_limit: usize) -> TestHarness {
@@ -158,7 +170,11 @@ pub async fn issue_code(harness: &TestHarness, email: &str) -> String {
         &format!(r#"{{"email":"{email}"}}"#),
     );
     let reply = send(&harness.router, request).await;
-    assert_eq!(reply.status, 200, "email-code should succeed: {:?}", reply.body);
+    assert_eq!(
+        reply.status, 200,
+        "email-code should succeed: {:?}",
+        reply.body
+    );
     let sent = harness.mailer.sent.lock().expect("sent lock").clone();
     sent.last().expect("code recorded").1.clone()
 }
@@ -219,12 +235,7 @@ async fn register_login_me_logout_round_trip() {
     let reply = send(&harness.router, request).await;
     assert_eq!(reply.status, 200, "{:?}", reply.body);
 
-    let request = json_post(
-        "/api/auth/logout",
-        "avum.cc",
-        "https://avum.cc",
-        "{}",
-    );
+    let request = json_post("/api/auth/logout", "avum.cc", "https://avum.cc", "{}");
     let reply = send(&harness.router, request).await;
     assert_eq!(reply.status, 200);
     assert!(reply.header("set-cookie").unwrap().contains("Max-Age=0"));
@@ -244,7 +255,9 @@ async fn me_storage_failure_is_500_not_401() {
     let token = register_and_login(&harness).await;
     // 拆掉底层表——存储故障必须 500（SessionAuthority 契约：Err 与"没登录"严格区分），不能被吞成 401
     let connection = rusqlite::Connection::open(&harness.db_path).expect("fixture db");
-    connection.execute("DROP TABLE sessions", []).expect("drop sessions table");
+    connection
+        .execute("DROP TABLE sessions", [])
+        .expect("drop sessions table");
     drop(connection);
     let request = Request::builder()
         .method("GET")
@@ -274,6 +287,71 @@ async fn register_and_login(harness: &TestHarness) -> String {
     cookie_token(&reply, "__Host-avum_session").expect("session token")
 }
 
+/// 注册“站务管理员”并把 role 提升为 admin，返回 __Host-avum_session=... 整串。
+async fn register_admin(harness: &TestHarness) -> String {
+    let code = issue_code(harness, "admin@qq.com").await;
+    let request = json_post(
+        "/api/auth/register",
+        "avum.cc",
+        "https://avum.cc",
+        &format!(
+            r#"{{"username":"站务管理员","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
+        ),
+    );
+    let reply = send(&harness.router, request).await;
+    assert_eq!(reply.status, 201, "{:?}", reply.body);
+    promote_admin(&harness.db_path, "站务管理员");
+    let token = cookie_token(&reply, "__Host-avum_session").expect("admin session");
+    format!("__Host-avum_session={token}")
+}
+
+#[tokio::test]
+async fn docs_save_accepts_content_over_generic_json_limit() {
+    let harness = harness(100);
+    let admin_cookie = register_admin(&harness).await;
+    let content = "a".repeat(5_000);
+    let body =
+        serde_json::json!({ "title": "长文", "subtitle": "测试", "content": content }).to_string();
+    let reply = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, 200, "5KB docs save: {:?}", reply.body);
+}
+
+#[tokio::test]
+async fn docs_save_rejects_content_over_100kb() {
+    let harness = harness(100);
+    let admin_cookie = register_admin(&harness).await;
+    let content = "a".repeat(100_001);
+    let body =
+        serde_json::json!({ "title": "超长", "subtitle": "", "content": content }).to_string();
+    let reply = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, 400, "over 100KB: {:?}", reply.body);
+    assert_eq!(reply.error_code(), "content_too_large");
+}
+
 #[tokio::test]
 async fn root_redirects_to_login() {
     let harness = harness(100);
@@ -290,14 +368,21 @@ async fn login_page_and_assets_are_served() {
     for asset in tianting::kernel::http::assets::ASSETS {
         let reply = send(&harness.router, get(asset.route, "avum.cc")).await;
         assert_eq!(reply.status, 200, "{}", asset.route);
-        assert_eq!(reply.header("content-type").as_deref(), Some(asset.media), "{}", asset.route);
+        assert_eq!(
+            reply.header("content-type").as_deref(),
+            Some(asset.media),
+            "{}",
+            asset.route
+        );
     }
 }
 
 #[tokio::test]
 async fn docs_plove_and_mihomo_pages_are_served() {
     let harness = harness(100);
-    for path in ["/plove", "/plove/", "/docs", "/docs/", "/mihomo", "/mihomo/"] {
+    for path in [
+        "/plove", "/plove/", "/docs", "/docs/", "/mihomo", "/mihomo/",
+    ] {
         let reply = send(&harness.router, get(path, "avum.cc")).await;
         assert_eq!(reply.status, 200, "{path}");
         assert_eq!(
@@ -425,8 +510,14 @@ async fn security_headers_are_present_on_every_response() {
     let harness = harness(100);
     let reply = send(&harness.router, get("/login", "avum.cc")).await;
     assert_eq!(reply.header("cache-control").as_deref(), Some("no-store"));
-    assert_eq!(reply.header("x-content-type-options").as_deref(), Some("nosniff"));
-    assert_eq!(reply.header("referrer-policy").as_deref(), Some("same-origin"));
+    assert_eq!(
+        reply.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert_eq!(
+        reply.header("referrer-policy").as_deref(),
+        Some("same-origin")
+    );
     assert_eq!(reply.header("x-frame-options").as_deref(), Some("DENY"));
     let csp = reply.header("content-security-policy").expect("csp");
     assert!(csp.contains("default-src 'none'"));
@@ -462,7 +553,10 @@ async fn auth_rate_limit_returns_429_with_retry_after() {
         .expect("retry-after present")
         .parse()
         .expect("retry-after is a number");
-    assert!((1..=60).contains(&retry_after), "retry-after = {retry_after}");
+    assert!(
+        (1..=60).contains(&retry_after),
+        "retry-after = {retry_after}"
+    );
 }
 
 #[tokio::test]
@@ -523,7 +617,9 @@ async fn unconfigured_mailer_returns_email_unavailable() {
         Arc::new(checkin_store),
         Arc::new(docs_store),
         None,
-        Arc::new(MihomoStore::new(&directory.path().join("test_mihomo2.sqlite3")).expect("mihomo store")),
+        Arc::new(
+            MihomoStore::new(&directory.path().join("test_mihomo2.sqlite3")).expect("mihomo store"),
+        ),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );
@@ -555,38 +651,75 @@ async fn username_check_reports_only_real_conflicts() {
     assert_eq!(reply.status, 201, "{:?}", reply.body);
 
     // 同名不同大小写：casefold 命中 → 占用 + 原因
-    let taken = send(&harness.router, json_post(
-        "/api/auth/username-check", "avum.cc", "https://avum.cc", r#"{"username":"silentfox"}"#,
-    )).await;
+    let taken = send(
+        &harness.router,
+        json_post(
+            "/api/auth/username-check",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{"username":"silentfox"}"#,
+        ),
+    )
+    .await;
     assert_eq!(taken.status, 200, "{:?}", taken.body);
     assert_eq!(taken.json()["ok"], true);
     assert_eq!(taken.json()["available"], false);
-    assert!(taken.json()["reason"].as_str().unwrap_or_default().contains("已被使用"));
+    assert!(taken.json()["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("已被使用"));
 
     // 未占用 → available，且不带 reason（前端静默）
-    let free = send(&harness.router, json_post(
-        "/api/auth/username-check", "avum.cc", "https://avum.cc", r#"{"username":"othername"}"#,
-    )).await;
+    let free = send(
+        &harness.router,
+        json_post(
+            "/api/auth/username-check",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{"username":"othername"}"#,
+        ),
+    )
+    .await;
     assert_eq!(free.status, 200, "{:?}", free.body);
     assert_eq!(free.json()["available"], true);
     assert!(free.json().get("reason").is_none());
 
     // 形状不合法（太短）→ 视为未占用，半截输入不亮红叉
-    let short = send(&harness.router, json_post(
-        "/api/auth/username-check", "avum.cc", "https://avum.cc", r#"{"username":"ab"}"#,
-    )).await;
+    let short = send(
+        &harness.router,
+        json_post(
+            "/api/auth/username-check",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{"username":"ab"}"#,
+        ),
+    )
+    .await;
     assert_eq!(short.status, 200, "{:?}", short.body);
     assert_eq!(short.json()["available"], true);
 
     // 缺字段/多余字段 → 400
-    let empty = send(&harness.router, json_post(
-        "/api/auth/username-check", "avum.cc", "https://avum.cc", r#"{}"#,
-    )).await;
+    let empty = send(
+        &harness.router,
+        json_post(
+            "/api/auth/username-check",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{}"#,
+        ),
+    )
+    .await;
     assert_eq!(empty.status, 400);
-    let extra = send(&harness.router, json_post(
-        "/api/auth/username-check", "avum.cc", "https://avum.cc",
-        r#"{"username":"othername","email":"87654321@qq.com"}"#,
-    )).await;
+    let extra = send(
+        &harness.router,
+        json_post(
+            "/api/auth/username-check",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{"username":"othername","email":"87654321@qq.com"}"#,
+        ),
+    )
+    .await;
     assert_eq!(extra.status, 400);
 }
 
@@ -596,10 +729,16 @@ async fn username_check_has_independent_rate_limit() {
     let harness = harness(100);
     let mut limited = false;
     for index in 0..35 {
-        let reply = send(&harness.router, json_post(
-            "/api/auth/username-check", "avum.cc", "https://avum.cc",
-            r#"{"username":"ab"}"#,
-        )).await;
+        let reply = send(
+            &harness.router,
+            json_post(
+                "/api/auth/username-check",
+                "avum.cc",
+                "https://avum.cc",
+                r#"{"username":"ab"}"#,
+            ),
+        )
+        .await;
         if reply.status == axum::http::StatusCode::TOO_MANY_REQUESTS {
             assert!(index >= 30, "提前限流于第 {} 次", index);
             assert_eq!(reply.error_code(), "rate_limited");
@@ -612,11 +751,22 @@ async fn username_check_has_independent_rate_limit() {
     assert!(limited, "35 次内应触发独立限流");
 
     // 登录接口的限流预算未被查重消耗：仍可正常使用
-    let reply = send(&harness.router, json_post(
-        "/api/auth/login", "avum.cc", "https://avum.cc",
-        r#"{"username":"nobody","password":"password123"}"#,
-    )).await;
-    assert_eq!(reply.status, axum::http::StatusCode::UNAUTHORIZED, "{:?}", reply.body);
+    let reply = send(
+        &harness.router,
+        json_post(
+            "/api/auth/login",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{"username":"nobody","password":"password123"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        axum::http::StatusCode::UNAUTHORIZED,
+        "{:?}",
+        reply.body
+    );
 }
 
 #[tokio::test]
@@ -629,9 +779,16 @@ async fn card_endpoints_gate_and_shape() {
     assert_eq!(anon.error_code(), "unauthenticated");
 
     // 签到体不是空对象：400（限流先于会话判定，但合法 Origin/形状下走得到 401）
-    let wrong_body = send(&harness.router, json_post(
-        "/api/card/checkin", "avum.cc", "https://avum.cc", r#"{"x":1}"#,
-    )).await;
+    let wrong_body = send(
+        &harness.router,
+        json_post(
+            "/api/card/checkin",
+            "avum.cc",
+            "https://avum.cc",
+            r#"{"x":1}"#,
+        ),
+    )
+    .await;
     assert_eq!(wrong_body.status, 400);
     assert_eq!(wrong_body.error_code(), "invalid_fields");
 
@@ -643,13 +800,17 @@ async fn card_endpoints_gate_and_shape() {
     )).await;
     assert_eq!(register.status, 201, "{:?}", register.body);
     let token = cookie_token(&register, "__Host-avum_session").expect("session");
-    let snapshot = send(&harness.router, Request::builder()
-        .method("GET")
-        .uri("/api/card/snapshot")
-        .header("host", "avum.cc")
-        .header("cookie", format!("__Host-avum_session={token}"))
-        .body(Body::empty())
-        .unwrap()).await;
+    let snapshot = send(
+        &harness.router,
+        Request::builder()
+            .method("GET")
+            .uri("/api/card/snapshot")
+            .header("host", "avum.cc")
+            .header("cookie", format!("__Host-avum_session={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(snapshot.status, 200, "{:?}", snapshot.body);
     let body = snapshot.json();
     assert_eq!(body["name"], "cards");
@@ -675,37 +836,49 @@ async fn docs_content_authorization_and_persistence() {
     assert!(sections[0]["content"].as_str().is_some());
 
     // 2. 匿名写：拒绝 401
-    let anon_save = send(&harness.router, json_post(
-        "/api/docs/content", "avum.cc", "https://avum.cc",
-        r##"{"content":"# 恶意内容"}"##,
-    )).await;
+    let anon_save = send(
+        &harness.router,
+        json_post(
+            "/api/docs/content",
+            "avum.cc",
+            "https://avum.cc",
+            r##"{"content":"# 恶意内容"}"##,
+        ),
+    )
+    .await;
     assert_eq!(anon_save.status, 401);
 
-    // 3. 管理员（苏迁安）登录：新建栏目返回新 id，更新 intro 落库
+    // 3. 管理员（站务管理员，测试里直接改 role）登录：新建栏目返回新 id，更新 intro 落库
     let code = issue_code(&harness, "admin@qq.com").await;
     let register = send(&harness.router, json_post(
         "/api/auth/register",
         "avum.cc",
         "https://avum.cc",
         &format!(
-            r#"{{"username":"苏迁安","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
+            r#"{{"username":"站务管理员","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
         ),
     )).await;
     assert_eq!(register.status, 201, "{:?}", register.body);
+    promote_admin(&harness.db_path, "站务管理员");
     let token = cookie_token(&register, "__Host-avum_session").expect("admin session");
     let admin_cookie = format!("__Host-avum_session={token}");
 
-    let create = send(&harness.router, Request::builder()
-        .method("POST")
-        .uri("/api/docs/content")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(
-            r##"{"title":"新栏目","subtitle":"附言","content":"# 新栏目\n\n正文。"}"##.to_string(),
-        ))
-        .unwrap()).await;
+    let create = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(
+                r##"{"title":"新栏目","subtitle":"附言","content":"# 新栏目\n\n正文。"}"##
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(create.status, 200, "{:?}", create.body);
     let created = create.json();
     assert_eq!(created["ok"], true);
@@ -730,7 +903,10 @@ async fn docs_content_authorization_and_persistence() {
 
     // 4. 游客再读：两栏按序，intro 内容已更新
     let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
-    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    let sections = guest_reply.json()["sections"]
+        .as_array()
+        .expect("sections")
+        .clone();
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0]["id"], "intro");
     assert_eq!(sections[0]["content"], "# 更新后的前言");
@@ -739,37 +915,49 @@ async fn docs_content_authorization_and_persistence() {
     assert_eq!(sections[1]["subtitle"], "附言");
 
     // 4.5 重排：新栏排到最前；带 position 新建则插到中间
-    let reorder = send(&harness.router, Request::builder()
-        .method("POST")
-        .uri("/api/docs/reorder")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(format!(
-            r##"{{"ids":["{new_id}","intro"]}}"##
-        )))
-        .unwrap()).await;
+    let reorder = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/reorder")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(format!(r##"{{"ids":["{new_id}","intro"]}}"##)))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(reorder.status, 200, "{:?}", reorder.body);
 
-    let create2 = send(&harness.router, Request::builder()
-        .method("POST")
-        .uri("/api/docs/content")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(
-            r##"{"title":"中间栏","content":"中间","position":1}"##.to_string(),
-        ))
-        .unwrap()).await;
+    let create2 = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(
+                r##"{"title":"中间栏","content":"中间","position":1}"##.to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(create2.status, 200, "{:?}", create2.body);
     let created2 = create2.json();
-    let middle_id = created2["id"].as_str().expect("middle section id").to_string();
+    let middle_id = created2["id"]
+        .as_str()
+        .expect("middle section id")
+        .to_string();
 
     // 游客三读：重排与插位都生效
     let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
-    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    let sections = guest_reply.json()["sections"]
+        .as_array()
+        .expect("sections")
+        .clone();
     assert_eq!(sections.len(), 3);
     assert_eq!(sections[0]["id"], new_id);
     assert_eq!(sections[1]["id"], middle_id);
@@ -787,17 +975,35 @@ async fn docs_content_authorization_and_persistence() {
     )).await;
     assert_eq!(register.status, 201, "{:?}", register.body);
     let token = cookie_token(&register, "__Host-avum_session").expect("bob session");
-    let forbidden = send(&harness.router, Request::builder()
-        .method("POST")
-        .uri("/api/docs/content")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", format!("__Host-avum_session={token}"))
-        .body(Body::from(
-            r##"{"title":"越权","content":"不应写入"}"##.to_string(),
-        ))
-        .unwrap()).await;
+    // 普通登录用户也不该拿到编辑入口
+    let bob_read = send(
+        &harness.router,
+        Request::builder()
+            .method("GET")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("cookie", format!("__Host-avum_session={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bob_read.status, 200);
+    assert_eq!(bob_read.json()["can_edit"], false);
+    let forbidden = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", format!("__Host-avum_session={token}"))
+            .body(Body::from(
+                r##"{"title":"越权","content":"不应写入"}"##.to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(forbidden.status, 403);
 }
 
@@ -806,14 +1012,18 @@ async fn docs_delete_section_archives_and_restores() {
     let harness = harness(100);
 
     // 1. 匿名删：401
-    let anon_delete = send(&harness.router, Request::builder()
-        .method("DELETE")
-        .uri("/api/docs/section")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .body(Body::from(r##"{"id":"intro"}"##.to_string()))
-        .unwrap()).await;
+    let anon_delete = send(
+        &harness.router,
+        Request::builder()
+            .method("DELETE")
+            .uri("/api/docs/section")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .body(Body::from(r##"{"id":"intro"}"##.to_string()))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(anon_delete.status, 401, "{:?}", anon_delete.body);
 
     // 2. 管理员登录，建一栏再删它
@@ -823,24 +1033,29 @@ async fn docs_delete_section_archives_and_restores() {
         "avum.cc",
         "https://avum.cc",
         &format!(
-            r#"{{"username":"苏迁安","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
+            r#"{{"username":"站务管理员","password":"password123","email":"admin@qq.com","code":"{code}"}}"#
         ),
     )).await;
     assert_eq!(register.status, 201, "{:?}", register.body);
+    promote_admin(&harness.db_path, "站务管理员");
     let token = cookie_token(&register, "__Host-avum_session").expect("admin session");
     let admin_cookie = format!("__Host-avum_session={token}");
 
-    let create = send(&harness.router, Request::builder()
-        .method("POST")
-        .uri("/api/docs/content")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(
-            r##"{"title":"待删栏","content":" temporary"}"##.to_string(),
-        ))
-        .unwrap()).await;
+    let create = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/content")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(
+                r##"{"title":"待删栏","content":" temporary"}"##.to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(create.status, 200, "{:?}", create.body);
     let doomed_id = create.json()["id"].as_str().expect("doomed id").to_string();
 
@@ -856,79 +1071,104 @@ async fn docs_delete_section_archives_and_restores() {
     )).await;
     assert_eq!(register.status, 201, "{:?}", register.body);
     let bob_token = cookie_token(&register, "__Host-avum_session").expect("bob session");
-    let forbidden = send(&harness.router, Request::builder()
-        .method("DELETE")
-        .uri("/api/docs/section")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", format!("__Host-avum_session={bob_token}"))
-        .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
-        .unwrap()).await;
+    let forbidden = send(
+        &harness.router,
+        Request::builder()
+            .method("DELETE")
+            .uri("/api/docs/section")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", format!("__Host-avum_session={bob_token}"))
+            .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(forbidden.status, 403, "{:?}", forbidden.body);
 
     // 4. 管理员删：200；再删一次（幂等）仍 200；库里不再有这一行
-    let delete = send(&harness.router, Request::builder()
-        .method("DELETE")
-        .uri("/api/docs/section")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
-        .unwrap()).await;
+    let delete = send(
+        &harness.router,
+        Request::builder()
+            .method("DELETE")
+            .uri("/api/docs/section")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(delete.status, 200, "{:?}", delete.body);
     assert_eq!(delete.json()["ok"], true);
 
-    let delete_again = send(&harness.router, Request::builder()
-        .method("DELETE")
-        .uri("/api/docs/section")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
-        .unwrap()).await;
+    let delete_again = send(
+        &harness.router,
+        Request::builder()
+            .method("DELETE")
+            .uri("/api/docs/section")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(format!(r##"{{"id":"{doomed_id}"}}"##)))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(delete_again.status, 200, "{:?}", delete_again.body);
 
     let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
-    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    let sections = guest_reply.json()["sections"]
+        .as_array()
+        .expect("sections")
+        .clone();
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0]["id"], "intro");
 
     // 4.5 解档找回：原行原 id 回到指定位（插到最前），列表恢复两栏
-    let restore = send(&harness.router, Request::builder()
-        .method("POST")
-        .uri("/api/docs/section/restore")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(format!(
-            r##"{{"id":"{doomed_id}","position":0}}"##
-        )))
-        .unwrap()).await;
+    let restore = send(
+        &harness.router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/docs/section/restore")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(format!(
+                r##"{{"id":"{doomed_id}","position":0}}"##
+            )))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(restore.status, 200, "{:?}", restore.body);
     assert_eq!(restore.json()["ok"], true);
     assert_eq!(restore.json()["id"], doomed_id.as_str());
 
     let guest_reply = send(&harness.router, get("/api/docs/content", "avum.cc")).await;
-    let sections = guest_reply.json()["sections"].as_array().expect("sections").clone();
+    let sections = guest_reply.json()["sections"]
+        .as_array()
+        .expect("sections")
+        .clone();
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0]["id"], doomed_id.as_str());
     assert_eq!(sections[0]["title"], "待删栏");
     assert_eq!(sections[1]["id"], "intro");
 
     // 5. 缺 id 字段：400
-    let missing_id = send(&harness.router, Request::builder()
-        .method("DELETE")
-        .uri("/api/docs/section")
-        .header("host", "avum.cc")
-        .header("origin", "https://avum.cc")
-        .header("content-type", "application/json")
-        .header("cookie", &admin_cookie)
-        .body(Body::from(r##"{}"##.to_string()))
-        .unwrap()).await;
+    let missing_id = send(
+        &harness.router,
+        Request::builder()
+            .method("DELETE")
+            .uri("/api/docs/section")
+            .header("host", "avum.cc")
+            .header("origin", "https://avum.cc")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .body(Body::from(r##"{}"##.to_string()))
+            .unwrap(),
+    )
+    .await;
     assert_eq!(missing_id.status, 400, "{:?}", missing_id.body);
 }
-

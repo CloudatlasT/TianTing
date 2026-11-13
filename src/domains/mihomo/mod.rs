@@ -21,6 +21,7 @@ use crate::kernel::http::method_not_allowed;
 use crate::kernel::limiter::AuthRateLimiter;
 
 pub use core::{CoreOptions, CoreStatus, CoreSupervisor};
+pub use fetcher::FetchPolicy;
 pub use probe::ProbeScheduler;
 pub use store::{MihomoInitError, MihomoStore, ProbeOutcome, ProbeSample, SubscriptionRow};
 
@@ -31,6 +32,7 @@ pub struct MihomoState {
     pub probe_limiter: Arc<AuthRateLimiter>,
     pub core: Arc<CoreSupervisor>,
     pub probe: Arc<ProbeScheduler>,
+    pub fetch_policy: FetchPolicy,
 }
 
 impl MihomoState {
@@ -42,6 +44,7 @@ impl MihomoState {
             store,
             fetch_limiter: Arc::new(AuthRateLimiter::new(6, 60.0)),
             probe_limiter: Arc::new(AuthRateLimiter::new(30, 60.0)),
+            fetch_policy: FetchPolicy::from_env(),
         }
     }
 
@@ -53,6 +56,7 @@ impl MihomoState {
             fetch_limiter: Arc::new(AuthRateLimiter::new(6, 60.0)),
             probe_limiter: Arc::new(AuthRateLimiter::new(30, 60.0)),
             core,
+            fetch_policy: FetchPolicy::from_env(),
         }
     }
 }

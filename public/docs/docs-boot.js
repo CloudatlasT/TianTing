@@ -224,7 +224,8 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       const standaloneImg = /^(?:\|\|\s*)?⟦img:([^⟧\n]+)⟧(?:\s*\|\|)?$/.exec(trimmed);
       if (standaloneImg) {
         flushParagraph();
-        result.push(makeImgBlockHtml(standaloneImg[1]));
+        // 独立图片行的名字也必须走 HTML 转义：它会被拼进 data-img 属性。
+        result.push(makeImgBlockHtml(escapeHtml(standaloneImg[1])));
         continue;
       }
 
@@ -425,14 +426,21 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     // （editorModule 在外层声明：读视图 hydrate 共用它的元数据缓存）
     const sectionStates = [];
     let pendingSaves = 0;
-    let lastSaveFailed = false;
     let syncDot = null;
     let syncText = null;
+    let syncLive = null;
+    let tailRow = null;
 
-    const setBadge = (text, syncing) => {
+    const setBadge = (text, syncing, blocked = false) => {
       if (!syncDot) return;
       syncDot.classList.toggle('is-syncing', syncing);
       if (syncText) syncText.textContent = text;
+      if (syncLive) syncLive.textContent = text;
+      if (tailRow) {
+        tailRow.classList.toggle('is-blocked', blocked);
+        tailRow.setAttribute('aria-label', blocked ? '保存失败，点击重试' : text);
+        tailRow.title = blocked ? '保存失败，点击重试' : text;
+      }
     };
 
     const snapshotOf = (section) => ({
@@ -444,57 +452,178 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     const sameSnapshot = (a, b) =>
       a.title === b.title && a.subtitle === b.subtitle && a.content === b.content;
 
-    // 云端静默自动保存（每栏目独立防抖；新栏目首存由服务端发真实 id）。
-    // pendingSaves 记「排队中的请求」数：防抖重排不计重（clearTimeout 吞掉
-    // 的那次不会再来，重复 +1 会让计数永远回不到 0——"同步中"焊死的根源）
-    const scheduleSave = (section) => {
+    const isDirty = (section) =>
+      !section.lastSaved || !sameSnapshot(section.lastSaved, snapshotOf(section));
+
+    const ensureLocalId = (section) => {
+      if (!section.localId) {
+        section.localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      }
+      return section.localId;
+    };
+
+    const draftKeyFor = (section) => {
+      if (section.id) return `docs-draft:${section.id}`;
+      if (section.localId) return `docs-draft:${section.localId}`;
+      return null;
+    };
+
+    const writeDraft = (section) => {
       if (!canEdit) return;
+      const key = draftKeyFor(section) || `docs-draft:${ensureLocalId(section)}`;
+      try {
+        localStorage.setItem(
+          key,
+          JSON.stringify({ ...snapshotOf(section), savedAt: Date.now() }),
+        );
+      } catch {
+        // localStorage 满/隐私模式：本地草稿尽力而为，不阻塞保存
+      }
+    };
+
+    const clearDraft = (section) => {
+      try {
+        if (section.id) localStorage.removeItem(`docs-draft:${section.id}`);
+        if (section.localId) localStorage.removeItem(`docs-draft:${section.localId}`);
+      } catch {
+        // 同上
+      }
+    };
+
+    const readDraft = (key) => {
+      try {
+        const value = JSON.parse(localStorage.getItem(key) || 'null');
+        if (
+          !value
+          || typeof value.title !== 'string'
+          || typeof value.subtitle !== 'string'
+          || typeof value.content !== 'string'
+        ) {
+          return null;
+        }
+        return value;
+      } catch {
+        return null;
+      }
+    };
+
+    const recomputeBadge = () => {
+      if (!syncDot) return;
+      const blocked = sectionStates.some((section) => section.saveBlocked);
+      const dirty = sectionStates.some(isDirty);
+      if (blocked) setBadge('保存失败，点击重试', false, true);
+      else if (pendingSaves > 0) setBadge('同步中...', true);
+      else if (dirty) setBadge('待保存', false);
+      else setBadge('云端已同步', false);
+    };
+
+    // 云端静默自动保存（每栏目独立防抖；新栏目首存由服务端发真实 id）。
+    // pendingSaves 记「排队中的请求」数；saveQueued 表示已计入 pendingSaves。
+    const saveSection = async (section) => {
+      if (!canEdit || section.saveBlocked || section.saveInFlight) return;
+      clearTimeout(section.saveTimer);
+      section.saveTimer = null;
+      if (!section.saveQueued) {
+        section.saveQueued = true;
+        pendingSaves += 1;
+      }
+      section.saveInFlight = true;
+      section.saveAttempts = (section.saveAttempts || 0) + 1;
+      const snapshot = snapshotOf(section);
+      writeDraft(section);
+      const previousDraftKey = draftKeyFor(section);
+      let transient = false;
+      try {
+        const res = await fetch('/api/docs/content', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: section.id ?? undefined, // 无 id = 新建，服务端回发 id
+            title: section.title,
+            subtitle: section.subtitle,
+            content: section.content,
+            // 新栏目首存带上当前视觉位（拖过再写也落在拖到的位置）
+            position: section.id ? undefined : Math.max(0, domIndexOf(section)),
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (typeof data?.id === 'string') section.id = data.id;
+          section.lastSaved = snapshot;
+          section.saveBlocked = false;
+          section.saveAttempts = 0;
+          clearDraft(section);
+          if (previousDraftKey) {
+            try { localStorage.removeItem(previousDraftKey); } catch { /* ignore */ }
+          }
+        } else if (res.status >= 400 && res.status < 500
+          && res.status !== 408 && res.status !== 429) {
+          // 永久错误（403/413 等）：不自动重试，等用户点同步徽标
+          section.saveBlocked = true;
+        } else {
+          transient = true;
+        }
+      } catch {
+        transient = true;
+      } finally {
+        section.saveInFlight = false;
+        section.saveQueued = false;
+        pendingSaves = Math.max(0, pendingSaves - 1);
+        recomputeBadge();
+      }
+      if (section.saveBlocked) return;
+      if (transient) {
+        const delay = Math.min(
+          30000,
+          600 * 2 ** Math.min(Math.max(section.saveAttempts - 1, 0), 6),
+        );
+        section.saveQueued = true;
+        pendingSaves += 1;
+        section.saveTimer = setTimeout(() => { void saveSection(section); }, delay);
+        recomputeBadge();
+        return;
+      }
+      if (section.saveAgain || isDirty(section)) {
+        section.saveAgain = false;
+        scheduleSave(section);
+      }
+    };
+
+    const scheduleSave = (section, delay = 600) => {
+      if (!canEdit || section.saveBlocked) return;
       const snapshot = snapshotOf(section);
       if (section.lastSaved && sameSnapshot(section.lastSaved, snapshot)) return; // 脏检查
-
+      if (section.saveInFlight) {
+        // 飞行中的请求不会带上这次编辑；落定后由 saveSection 再排一轮
+        section.saveAgain = true;
+        recomputeBadge();
+        return;
+      }
       if (!section.saveQueued) {
-        if (pendingSaves === 0) setBadge('同步中...', true);
-        pendingSaves += 1;
         section.saveQueued = true;
+        pendingSaves += 1;
       }
       clearTimeout(section.saveTimer);
-      section.saveTimer = setTimeout(async () => {
-        try {
-          const res = await fetch('/api/docs/content', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: section.id ?? undefined, // 无 id = 新建，服务端回发 id
-              title: section.title,
-              subtitle: section.subtitle,
-              content: section.content,
-              // 新栏目首存带上当前视觉位（拖过再写也落在拖到的位置）
-              position: section.id ? undefined : Math.max(0, domIndexOf(section)),
-            }),
-            signal: AbortSignal.timeout(10000),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (typeof data.id === 'string') section.id = data.id;
-            section.lastSaved = snapshot;
-            lastSaveFailed = false;
-          } else {
-            lastSaveFailed = true;
-          }
-        } catch (err) {
-          lastSaveFailed = true;
-        }
-        pendingSaves -= 1;
-        section.saveQueued = false;
-        if (pendingSaves === 0) setBadge(lastSaveFailed ? '未保存' : '云端已同步', false);
-        // 请求飞行期间的再编辑不会进已发出的请求体：落定后复查脏标记，
-        // 没同步完就再排一轮（否则那些字要等下一次输入才会被保存）
-        if (!section.lastSaved || !sameSnapshot(section.lastSaved, snapshotOf(section))) {
-          scheduleSave(section);
-        }
-      }, 600);
+      section.saveTimer = setTimeout(() => { void saveSection(section); }, delay);
+      recomputeBadge();
     };
+
+    // 用户新输入：解除永久错误锁，重新尝试。手动重试按钮走同一入口。
+    const markDirty = (section) => {
+      section.saveBlocked = false;
+      section.saveAttempts = 0;
+      scheduleSave(section);
+    };
+
+    // 关页/刷新前把脏栏目落本地草稿；正常保存走 saveSection 的防抖写。
+    window.addEventListener('beforeunload', () => {
+      if (!canEdit) return;
+      for (const section of sectionStates) {
+        if (isDirty(section)) writeDraft(section);
+      }
+    });
 
     // 手风琴白名单：铅笔、删除钮、拖拽手柄、标题/副标题输入框不是折叠开关
     const isHeaderWidget = (target) =>
@@ -601,11 +730,12 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     // 解档不成（从未落库/档没了）兜底为无 id 新建拿新 id
     const restoreSection = (snapshot, index) => {
       const section = {
-        id: snapshot.id ?? null, title: snapshot.title, subtitle: snapshot.subtitle, content: snapshot.content,
+        id: snapshot.id ?? null,
+        localId: snapshot.localId ?? null,
+        title: snapshot.title, subtitle: snapshot.subtitle, content: snapshot.content,
         lastSaved: null, saveTimer: null, editorView: null, els: null,
         isEditing: false, editPending: false,
       };
-      section.lastSaved = snapshotOf(section);
       sectionStates.splice(index, 0, section);
       const nextPane = sectionStates[index + 1]?.els?.pane ?? tailRow;
       layout.insertBefore(makePane(section), nextPane);
@@ -629,9 +759,16 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
             if (data?.id) {
               section.id = data.id;
               section.lastSaved = snapshotOf(section);
+              clearDraft(section);
+            } else {
+              section.id = null;
+              scheduleSave(section, 600);
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            section.id = null;
+            scheduleSave(section, 600);
+          });
       };
       if (!snapshot.id) {
         createFallback();
@@ -646,7 +783,10 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       }).then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data?.ok) {
-            section.lastSaved = snapshotOf(section);
+            section.id = typeof data.id === 'string' ? data.id : snapshot.id;
+            // 解档只恢复旧行；快照里的最新内容必须再落一次库。
+            section.lastSaved = null;
+            scheduleSave(section, 0);
           } else {
             createFallback();
           }
@@ -659,10 +799,20 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     const deleteSection = (section) => {
       const index = sectionStates.indexOf(section);
       if (index < 0) return;
-      const snapshot = { id: section.id, title: section.title, subtitle: section.subtitle, content: section.content };
+      const snapshot = {
+        id: section.id,
+        localId: section.localId || null,
+        title: section.title,
+        subtitle: section.subtitle,
+        content: section.content,
+      };
       if (section.saveTimer) {
         clearTimeout(section.saveTimer);
         section.saveTimer = null;
+      }
+      if (section.saveQueued && !section.saveInFlight) {
+        section.saveQueued = false;
+        pendingSaves = Math.max(0, pendingSaves - 1);
       }
       if (section.editorView) {
         section.editorView.destroy();
@@ -690,8 +840,13 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: section.id }),
           signal: AbortSignal.timeout(10000),
+        }).then((res) => {
+          if (res.ok) clearDraft(section);
         }).catch(() => {});
+      } else {
+        clearDraft(section);
       }
+      recomputeBadge();
       syncEditButtons();
       syncPageTitle();
       showUndoToast(snapshot.title.trim() || '未命名栏目', () => restoreSection(snapshot, index));
@@ -952,7 +1107,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         input.addEventListener('input', () => {
           section[key] = input.value;
           fitHeaderInput(input); // 边敲边量：框体贴着文本长（含 IME 组合中的拼音）
-          scheduleSave(section);
+          markDirty(section);
           if (key === 'title') syncPageTitle();
         });
         input.addEventListener('blur', () => syncHeaderFields(section));
@@ -1001,7 +1156,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         initialContent: section.content,
         onChange: (val) => {
           section.content = val;
-          scheduleSave(section);
+          markDirty(section);
         },
       });
     };
@@ -1346,7 +1501,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         return;
       }
       const section = {
-        id: null, title: '', subtitle: '', content: '',
+        id: null, localId: null, title: '', subtitle: '', content: '',
         lastSaved: null, saveTimer: null, editorView: null, els: null,
         isEditing: false, editPending: false,
       };
@@ -1366,8 +1521,9 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
 
     // 面板底收尾行：管理员是同步呼吸徽标；访客是等高空行。
     // 栏目化后它从卡内移到卡列尾部，管整列的底边距节奏
-    const tailRow = document.createElement('div');
     if (canEdit) {
+      tailRow = document.createElement('button');
+      tailRow.type = 'button';
       tailRow.className = 'docs-sync-badge';
       tailRow.innerHTML = `
         <span class="docs-sync-dot"></span>
@@ -1375,14 +1531,38 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       `;
       syncDot = tailRow.querySelector('.docs-sync-dot');
       syncText = tailRow.querySelector('.docs-sync-text');
+      syncLive = document.createElement('span');
+      syncLive.className = 'docs-sync-live';
+      syncLive.setAttribute('role', 'status');
+      syncLive.setAttribute('aria-live', 'polite');
+      layout.append(syncLive);
+      tailRow.addEventListener('click', () => {
+        if (!canEdit) return;
+        let retried = false;
+        for (const section of sectionStates) {
+          if (section.saveBlocked || isDirty(section)) {
+            section.saveBlocked = false;
+            section.saveAttempts = 0;
+            section.saveAgain = false;
+            retried = true;
+            scheduleSave(section, 0);
+          }
+        }
+        if (!retried) recomputeBadge();
+      });
+      setBadge('云端已同步', false);
     } else {
+      tailRow = document.createElement('div');
       tailRow.className = 'docs-bottom-spacer';
       tailRow.setAttribute('aria-hidden', 'true');
     }
 
+    const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+    const restoredSections = [];
     for (const raw of rawSections) {
       const section = {
         id: typeof raw.id === 'string' ? raw.id : null,
+        localId: null,
         title: typeof raw.title === 'string' ? raw.title : '',
         subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : '',
         content: typeof raw.content === 'string' ? raw.content : '',
@@ -1393,10 +1573,64 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         isEditing: false,
         editPending: false,
       };
+      // lastSaved 保留服务端快照；若本地草稿更新，则把草稿内容放回
+      // section，让它变成脏状态并走自动保存。
       section.lastSaved = snapshotOf(section);
+      if (canEdit && section.id) {
+        const draft = readDraft(`docs-draft:${section.id}`);
+        const fresh = draft && (!draft.savedAt || Date.now() - draft.savedAt <= DRAFT_TTL_MS);
+        if (fresh && (draft.title !== section.title
+          || draft.subtitle !== section.subtitle
+          || draft.content !== section.content)) {
+          section.title = draft.title;
+          section.subtitle = draft.subtitle;
+          section.content = draft.content;
+          restoredSections.push(section);
+        }
+      }
       layout.append(makePane(section));
       renderSectionReadOnly(section);
       sectionStates.push(section);
+    }
+
+    // 会话内新建、尚未拿到服务端 id 就关页的草稿：按 local- 键恢复成新栏目。
+    if (canEdit) {
+      const orphanKeys = [];
+      try {
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index);
+          if (key && key.startsWith('docs-draft:local-')) orphanKeys.push(key);
+        }
+      } catch {
+        // localStorage 不可用：没有草稿可恢复
+      }
+      for (const key of orphanKeys) {
+        const draft = readDraft(key);
+        if (!draft) continue;
+        if (draft.savedAt && Date.now() - draft.savedAt > DRAFT_TTL_MS) {
+          try { localStorage.removeItem(key); } catch { /* ignore */ }
+          continue;
+        }
+        const localId = key.slice('docs-draft:'.length);
+        if (sectionStates.some((section) => section.localId === localId)) continue;
+        const section = {
+          id: null,
+          localId,
+          title: draft.title,
+          subtitle: draft.subtitle,
+          content: draft.content,
+          lastSaved: null,
+          saveTimer: null,
+          editorView: null,
+          els: null,
+          isEditing: false,
+          editPending: false,
+        };
+        layout.append(makePane(section));
+        renderSectionReadOnly(section);
+        sectionStates.push(section);
+        restoredSections.push(section);
+      }
     }
 
     layout.append(tailRow);
@@ -1408,6 +1642,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         .then((mod) => { editorModule = mod; })
         .catch(() => {});
     }
+    for (const section of restoredSections) scheduleSave(section);
     syncEditButtons(); // 空库时点亮 is-empty：新建入口常驻
     syncPageTitle(); // 竖屏页顶的无底标题首次就位
   };
