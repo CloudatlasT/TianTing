@@ -131,6 +131,17 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     };
     const clearLamp = () => setLamp(-1);
 
+    // 松手确认（用户钦定）：选中的条目白闪两下再回状态色。
+    // 与按压常亮分开——按压亮是「指下是谁」，闪两下是「选中的是谁」。
+    const confirmLamp = (i) => {
+      const el = items[i];
+      if (!el) return;
+      el.classList.remove('lamp-confirm');
+      void el.offsetWidth; // 强制重排：同一条目连点也要重新起闪
+      el.classList.add('lamp-confirm');
+      el.addEventListener('animationend', () => el.classList.remove('lamp-confirm'), { once: true });
+    };
+
     // 操作钮锁存（用户钦定：拖出来定住）：拉过阈值定住敞开，
     // 点别处/往回拖也收起。纯视觉——钮没有动作（后端接线已拆，等 UI 重设计）
     const openReveal = (i) => {
@@ -344,10 +355,14 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
         kick();
       }
     });
-    // 触摸松手即提交（用户钦定）：划到哪、松手就选同水平那条；静止点按是它的
-    // 特例。落点只认纵向作用带（±BAND_SLOP 容差）——滑出带外松手 = 弃单。
-    // 横向拖拽在此分流：拉过阈值「锁存敞开」（点钮触发，不是松手触发），否则弹回
+    // 松手即提交（用户钦定）：划到哪、松手就选同水平那条；静止点按是它的特例。
+    // 落点只认纵向作用带（±BAND_SLOP 容差）——滑出带外松手 = 弃单。
+    // 鼠标与触摸同一条路径：按下时 setPointerCapture 会把 up 的 target 钉在
+    // 按下那条上，若走原生 click 会选中「按下处」而不是「松手处」——所以
+    // 一律按松手点的纵向最近条来选，click 只作兜底（被 suppressClick 吞掉）。
+    // 横向拖拽在此分流：拉过阈值「锁存敞开」（点钮触发，不是松手触发），否则弹回。
     rail.addEventListener('pointerup', (e) => {
+      const fromList = pressed; // 按下发生在列表上，这一记 up 才作数
       pressed = false;
       clearLamp();
       const d = drag;
@@ -370,13 +385,15 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
         }
         return;
       }
-      if (e.pointerType !== 'touch') return;
+      if (!fromList) return;
       if (e.target instanceof Element && e.target.closest('.plove-rail-action')) return;
-      suppressClick = true; // 选择权在本逻辑，原生 click（若产生）一律吞掉
-      setTimeout(() => { suppressClick = false; }, 400); // 无 click 跟随时自动复位
       if (e.clientY < bandTop - BAND_SLOP || e.clientY > bandBottom + BAND_SLOP) return;
       const i = nearestIndex(e.clientY);
+      if (i < 0) return;
       select(i);
+      confirmLamp(i); // 选中的灯闪两下
+      suppressClick = true; // 选择权在本逻辑，原生 click（若产生）一律吞掉
+      setTimeout(() => { suppressClick = false; }, 400); // 无 click 跟随时自动复位
     });
     // 抬在列表外也必须灭灯（鼠标拖出列表松手不经过 rail 的 pointerup）
     window.addEventListener('pointerup', () => {
