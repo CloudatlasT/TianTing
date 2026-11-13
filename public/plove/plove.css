@@ -119,6 +119,27 @@ html[data-theme="day"] {
   border-color: var(--plove-border-color);
 }
 
+/* 屏幕画面层：screencast JPEG 帧（img.src = data URI），首帧到达浮起盖磨砂。
+   画在 ::before 着色层之上（子元素 > 伪元素），不透明后磨砂自然让位 */
+.plove-stage-screen {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plove-stage.is-live .plove-stage-screen {
+  opacity: 1;
+}
+
+/* 画面在场时磨砂不再参与合成（被盖住，省一层光栅） */
+.plove-stage.is-live::before {
+  opacity: 0;
+}
+
 /* 磨砂上的着色层：淡墙色统一玻璃色，昼夜切换只动这里（普通合成）。
    噪声层 = dither：8-bit 屏上半透明层叠深底必然出现色阶断层（banding）——
    颜色在极窄数值区间缓变，等值线裸奔（截图看不出、人眼/拍屏极明显，斜线
@@ -130,6 +151,8 @@ html[data-theme="day"] {
   position: absolute;
   inset: 0;
   background-color: var(--plove-stage-bg);
+  /* is-live 时磨砂淡出让位画面 */
+  transition: background-color 0.6s ease, opacity 0.4s cubic-bezier(0.22, 1, 0.36, 1);
   background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4Ij48ZmlsdGVyIGlkPSJuIj48ZmVUdXJidWxlbmNlIHR5cGU9ImZyYWN0YWxOb2lzZSIgYmFzZUZyZXF1ZW5jeT0iMC45IiBudW1PY3RhdmVzPSIyIiBzZWVkPSI3IiBzdGl0Y2hUaWxlcz0ic3RpdGNoIi8+PGZlQ29sb3JNYXRyaXggdHlwZT0ibWF0cml4IiB2YWx1ZXM9IjAgMCAwIDAgMSAwIDAgMCAwIDEgMCAwIDAgMCAxIDAuMDYgMCAwIDAgMCIvPjwvZmlsdGVyPjxyZWN0IHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiBmaWx0ZXI9InVybCgjbikiLz48L3N2Zz4=");
   background-size: 128px 128px;
   transition: background-color 0.6s ease;

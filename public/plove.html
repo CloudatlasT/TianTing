@@ -49,10 +49,13 @@
        左上名称牌：纯展示占位（后端接线已拆，等 UI 重设计） -->
   <main class="plove-window" id="plove-window" aria-label="工作舞台">
     <span class="plove-window-name" id="plove-window-name"></span>
-    <!-- 登录窗舞台：竖屏取景框，平时不出现（登录时才现），测试期常驻。
-         几何全在 plove.css（min() + aspect-ratio + 容器查询双轴 + 窄屏铺满断点）。
-         框内不放待机填充——空框露星野底，等真实屏幕画面（screencast）接入 -->
-    <div class="plove-stage" id="plove-stage" aria-hidden="true"></div>
+    <!-- 登录窗舞台：竖屏取景框，平时不出现（登录钮唤起，见 plove-blank.js 的
+         openSession）。几何全在 plove.css（min() + aspect-ratio + 容器查询双轴
+         + 窄屏铺满断点）。磨砂是待机面，画面帧（CDP screencast）到达即浮起
+         盖住磨砂（is-live） -->
+    <div class="plove-stage" id="plove-stage" aria-hidden="true">
+      <img class="plove-stage-screen" id="plove-stage-screen" alt="账号屏幕" hidden>
+    </div>
   </main>
 
   <!-- 左列系统列表：六条矮宽横条，几何与窗口同呼吸（上沿对齐窗口上边、

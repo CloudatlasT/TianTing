@@ -5,7 +5,7 @@ edition = "2021"
 default-run = "tianting"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 scrypt = "0.11"
@@ -37,6 +37,9 @@ lettre = { version = "0.11", default-features = false, features = [
     "tokio1-rustls",
     "builder",
 ] }
+# 登录窗 screen 桥：直连本机 Chrome 调试口的 CDP 长连（ws://127.0.0.1，无 TLS）
+tokio-tungstenite = "0.24"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

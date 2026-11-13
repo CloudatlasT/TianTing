@@ -15,6 +15,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::domains::checkin::{CheckinState, CheckinStore};
 use crate::domains::docs::{DocsState, DocsStore, PicgoConfig};
+use crate::domains::hosting::HostingState;
 use crate::domains::identity::{IdentityState, IdentityStore};
 use crate::domains::mail::Mailer;
 use crate::domains::mihomo::{MihomoState, MihomoStore};
@@ -38,6 +39,7 @@ pub struct AppState {
     pub checkin: Arc<CheckinState>,
     pub docs: Arc<DocsState>,
     pub mihomo: Arc<MihomoState>,
+    pub hosting: Arc<HostingState>,
     pub public_host: String,
     pub public_dir: PathBuf,
 }
@@ -53,6 +55,7 @@ impl AppState {
         docs: Arc<DocsStore>,
         picgo: Option<Arc<PicgoConfig>>,
         mihomo: Arc<MihomoStore>,
+        hosting: Arc<HostingState>,
         public_host: &str,
         public_dir: PathBuf,
     ) -> Self {
@@ -62,6 +65,7 @@ impl AppState {
             checkin: Arc::new(CheckinState::new(checkin)),
             docs: Arc::new(DocsState::new(docs, picgo)),
             mihomo: Arc::new(MihomoState::new(mihomo)),
+            hosting,
             public_host: public_host.to_lowercase(),
             public_dir,
         }
@@ -270,6 +274,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(crate::domains::checkin::router())
         .merge(crate::domains::docs::router())
         .merge(crate::domains::mihomo::router())
+        .merge(crate::domains::hosting::router())
         .fallback(not_found)
         // 内层兜底 panic，外层 boundary 保证 500 也带全安全头。
         .layer(CatchPanicLayer::custom(panic_to_response))

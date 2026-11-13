@@ -601,6 +601,47 @@ impl IdentityStore {
         Err(failure.into())
     }
 
+    /// 直接建一个 role=admin 的账号（mkadmin 工具入口）：不走注册流程、
+    /// 不需要验证码——全新部署没有管理员时的那扇门。salt/hash 与注册同源。
+    pub fn register_raw_admin(
+        &self,
+        username_display: &str,
+        username_key: &str,
+        password_bytes: &[u8],
+        email: &str,
+    ) -> Result<(), StoreError> {
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let created_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let salt = crate::kernel::crypto::random_bytes(crate::kernel::crypto::SCRYPT_SALT_BYTES);
+        let hash = crate::kernel::crypto::password_hash(password_bytes, &salt);
+        let mut connection = self.connect().map_err(storage_failure)?;
+        connection
+            .execute(
+                "INSERT INTO users
+                (id, username, username_key, password_salt, password_hash, created_at, email, email_verified_at, role, gender, custom_gender)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'admin', 'undisclosed', NULL)",
+                rusqlite::params![
+                    user_id,
+                    username_display,
+                    username_key,
+                    salt,
+                    hash,
+                    created_at,
+                    email,
+                    created_at,
+                ],
+            )
+            .map_err(|error| {
+                if let rusqlite::Error::SqliteFailure(failure, _) = &error {
+                    if failure.code == rusqlite::ErrorCode::ConstraintViolation {
+                        return storage_failure(error);
+                    }
+                }
+                storage_failure(error)
+            })?;
+        Ok(())
+    }
+
     pub fn login(
         &self,
         username_value: &serde_json::Value,

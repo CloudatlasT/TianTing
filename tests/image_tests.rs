@@ -188,6 +188,10 @@ fn build_router(
             tianting::domains::mihomo::MihomoStore::new(&db_path.with_extension("mihomo.sqlite3"))
                 .expect("mihomo store"),
         ),
+        Arc::new(tianting::domains::hosting::HostingState::new(
+            db_path.with_extension("hosting"),
+            db_path.with_extension("browser"),
+        )),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );

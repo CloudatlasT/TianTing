@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tianting::app::{create_router, AppState};
 use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
+use tianting::domains::hosting::HostingState;
 use tianting::domains::identity::IdentityStore;
 use tianting::domains::mihomo::MihomoStore;
 use tianting::domains::mail::{config_path, configured_mailer};
@@ -134,6 +135,11 @@ async fn main() {
         }
     };
     let mihomo_store = Arc::new(mihomo_store);
+    // hosting 域：账号台账（data/hosting）+ 浏览器运行时（data/browser）
+    let hosting = Arc::new(HostingState::new(
+        data_dir.join("hosting"),
+        data_dir.join("browser"),
+    ));
     let state = AppState::new(
         Arc::new(store),
         Arc::new(AuthRateLimiter::new(20, 60.0)),
@@ -142,6 +148,7 @@ async fn main() {
         Arc::new(docs_store),
         None,
         mihomo_store.clone(),
+        hosting,
         "avum.cc",
         public_dir,
     );

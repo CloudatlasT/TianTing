@@ -83,6 +83,10 @@ pub fn harness(auth_limit: usize) -> TestHarness {
         Arc::new(docs_store),
         None,
         Arc::new(mihomo_store),
+        Arc::new(tianting::domains::hosting::HostingState::new(
+            directory.path().join("hosting"),
+            directory.path().join("browser"),
+        )),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );
@@ -620,6 +624,10 @@ async fn unconfigured_mailer_returns_email_unavailable() {
         Arc::new(
             MihomoStore::new(&directory.path().join("test_mihomo2.sqlite3")).expect("mihomo store"),
         ),
+        Arc::new(tianting::domains::hosting::HostingState::new(
+            directory.path().join("hosting"),
+            directory.path().join("browser"),
+        )),
         "avum.cc",
         Path::new("public").to_path_buf(),
     );

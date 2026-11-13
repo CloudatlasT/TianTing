@@ -120,6 +120,8 @@ impl BrowserRuntime {
             .arg("--disable-session-crashed-bubble")
             .arg("--disable-dev-shm-usage")
             .arg("--disable-gpu")
+            // 窗口贴合竖屏取景框（1368:3192 取景，720 宽对 screencast 够清晰）
+            .arg("--window-size=720,1680")
             // 显式 X11：开发机若带 WAYLAND_DISPLAY，Chrome 会先试 Wayland
             .arg("--ozone-platform=x11")
             // 有头实例挂在虚拟屏上：禁掉遮挡/后台降载，screencast 才不冻结
@@ -128,6 +130,13 @@ impl BrowserRuntime {
             .arg("--disable-background-timer-throttling")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("XDG_SESSION_TYPE");
+        // 本机联调谷歌需要代理时注入（机房直连环境不用设）：
+        // TIANTING_CHROME_PROXY=host:port
+        if let Ok(proxy) = std::env::var("TIANTING_CHROME_PROXY") {
+            if !proxy.is_empty() {
+                command.arg(format!("--proxy-server={proxy}"));
+            }
+        }
         if headless {
             command.arg("--headless=new");
         } else {

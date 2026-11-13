@@ -117,19 +117,73 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     if (!stage || !stageShown) return;
     stageShown = false;
     stage.classList.remove('is-shown'); // 淡出 + 框线隐去（0.6s）
+    stage.classList.remove('is-live');  // 画面层一并隐去
+    closeScreenSocket();                // 断屏（后端收 screencast；浏览器照活）
     const { w, h } = stageIdeal();
     applyStageRect(w, h); // 缩回取景框本来的样子——下次 show 从这里长出
   };
 
-  // 测试期常驻：等开演遮罩走完再浮现（900ms 驻留 + ~500ms 散场 + 200ms 呼吸）。
-  // 将来接登录按钮时：按钮 handler 直接调 showStage()/hideStage()，这段撤掉。
+  // ---- 接屏：CDP screencast 帧流进取景框（会话由账号面板拉起，见 rail 段） ----
+  const stageScreen = document.getElementById('plove-stage-screen');
+  const winName = document.getElementById('plove-window-name');
+  let screenSocket = null;
+  let screenAccount = null; // 正在接屏的账号 id
+
+  const closeScreenSocket = () => {
+    if (!screenSocket) return;
+    const ws = screenSocket;
+    screenSocket = null;
+    screenAccount = null;
+    ws.onclose = null; // 主动关不走 onclose 的现场清理
+    ws.close();
+  };
+
+  const connectScreen = (accountId) => {
+    closeScreenSocket();
+    screenAccount = accountId;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/api/hosting/accounts/${accountId}/screen`);
+    screenSocket = ws;
+    ws.onmessage = (event) => {
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      if (message.type === 'frame' && stageScreen) {
+        // 首帧即揭幕：is-live 让画面浮起、磨砂让位（CSS 过渡）
+        stageScreen.hidden = false;
+        stageScreen.src = `data:image/jpeg;base64,${message.data}`;
+        stage.classList.add('is-live');
+      } else if (message.type === 'error') {
+        console.warn('[plove] 接屏失败:', message.message);
+        showError(message.message);
+        hideStage();
+      }
+    };
+    ws.onclose = () => {
+      if (screenSocket === ws) {
+        screenSocket = null;
+        screenAccount = null;
+        stage?.classList.remove('is-live');
+      }
+    };
+  };
+
+  // 错误昭示：借名称牌一用（纯展示位，亮 2.4s 恢复）。真正的报错 UI 等 UI 重设计
+  const showError = (message) => {
+    if (!winName) return;
+    winName.textContent = message;
+    winName.style.color = 'var(--plove-lamp-red)';
+    clearTimeout(showError.timer);
+    showError.timer = setTimeout(() => {
+      winName.textContent = '';
+      winName.style.color = '';
+    }, 2400);
+  };
+
+  // 只走登录钮触发（rail 的操作钮，见下）：小窗默认隐着。
+  // diagnostic=static 直接就位（截图/诊断用）
   if (new URLSearchParams(location.search).get('diagnostic') === 'static') {
     stage.classList.add('is-shown'); // 静态诊断：不动效，直接就位
     stageShown = true;
-  } else {
-    const enter = () => setTimeout(showStage, 1600);
-    if (document.readyState === 'complete') enter();
-    else window.addEventListener('load', enter, { once: true });
   }
   window.addEventListener('resize', fitStage, { passive: true });
 
@@ -248,9 +302,10 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     };
 
     // 操作钮（每个条目一枚，藏在条目底下、向右拖拽时从左缘滑出）——
-    // 纯视觉件：无点击行为、无状态语义，等 UI 重设计重新定义
+    // 形态随账号状态：无账号/未在跑=登录箭头，在跑=断开 X
     const ACTION_ICONS = {
       login: '<svg data-icon="login" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6.5 2H12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2 8h7M6.5 5.5 9 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      close: '<svg data-icon="close" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
     };
     const actions = items.map((item) => {
       const btn = document.createElement('div');
@@ -515,5 +570,92 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       if (!el) return;
       select(items.indexOf(el));
     });
+
+    // ---- 账号面板：rail 接台账，操作钮=开屏/断屏（触达 stage 段的接屏函数） ----
+    // 台账快照：索引 = rail 条目索引（六条固定，多出的账号忽略——远期改动态）
+    const accounts = [];
+
+    const actionFor = (account) => (account && account.state === 'running' ? 'close' : 'login');
+
+    const renderAccounts = (list) => {
+      items.forEach((el, i) => {
+        const account = list[i] || null;
+        accounts[i] = account;
+        const name = el.querySelector('.plove-rail-name');
+        el.dataset.state = account
+          ? ({ empty: 'none', seeded: 'ready', linked: 'ready', running: 'running', cooling: 'cooldown' }[account.state] || 'none')
+          : 'none';
+        if (name) name.textContent = account
+          ? (account.meta.displayName || account.meta.email || `账号 ${account.id}`)
+          : '';
+        if (account) el.dataset.accountId = String(account.id);
+        else delete el.dataset.accountId;
+        const icon = actionFor(account);
+        actions[i].dataset.state = icon;
+        actions[i].innerHTML = ACTION_ICONS[icon];
+        actions[i].setAttribute('aria-label',
+          icon === 'close' ? `断开账号 ${account.id} 的屏幕` : '登录并接入屏幕');
+      });
+    };
+
+    const loadAccounts = async () => {
+      try {
+        const res = await fetch('/api/hosting/accounts');
+        if (!res.ok) return; // 401/403/离线：保持空演示态（不是管理员就看不到台账）
+        const data = await res.json();
+        renderAccounts(data.accounts || []);
+      } catch { /* 网络/服务异常：保持空态 */ }
+    };
+
+    // 开屏：空槽先建号 → 拉起会话（浏览器上屏）→ 唤起取景框接屏流
+    const openSession = async (i) => {
+      const el = items[i];
+      let accountId = el.dataset.accountId;
+      try {
+        if (!accountId) {
+          const created = await fetch('/api/hosting/accounts', { method: 'POST' });
+          if (!created.ok) { showError('建号失败'); confirmLamp(i); return; }
+          const data = await created.json();
+          accountId = String(data.account.id);
+          el.dataset.accountId = accountId;
+          if (!el.querySelector('.plove-rail-name').textContent) {
+            el.querySelector('.plove-rail-name').textContent = `账号 ${accountId}`;
+          }
+        }
+        const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'POST' });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          showError(data?.error?.message || '浏览器拉起失败');
+          confirmLamp(i);
+          return;
+        }
+        el.dataset.state = 'running';
+        actions[i].dataset.state = 'close';
+        actions[i].innerHTML = ACTION_ICONS.close;
+        select(i); // 窗口归属跟手
+        showStage();
+        connectScreen(Number(accountId));
+      } catch {
+        showError('网络异常');
+        confirmLamp(i);
+      }
+    };
+
+    // 断屏：关窗断流 + 后端 SIGTERM 收浏览器
+    const stopSession = async (i) => {
+      const accountId = items[i].dataset.accountId;
+      hideStage();
+      if (accountId) {
+        await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'DELETE' }).catch(() => {});
+      }
+      loadAccounts(); // 灯回真实状态（running → linked/ready）
+    };
+
+    actions.forEach((btn, i) => btn.addEventListener('click', () => {
+      if (accounts[i]?.state === 'running' || btn.dataset.state === 'close') stopSession(i);
+      else openSession(i);
+    }));
+
+    loadAccounts();
   }
 })();
