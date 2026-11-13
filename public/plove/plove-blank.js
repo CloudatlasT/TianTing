@@ -141,6 +141,10 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
   const connectScreen = (accountId) => {
     closeScreenSocket();
     screenAccount = accountId;
+    // 切账号先清旧画面：磨砂闪回待机，新账号首帧到达再浮起——
+    // 不清的话新帧到来前一直显示上一个账号的残帧
+    stage.classList.remove('is-live');
+    if (stageScreen) stageScreen.removeAttribute('src');
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/api/hosting/accounts/${accountId}/screen`);
     screenSocket = ws;
@@ -249,7 +253,6 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     };
 
     const select = (i) => {
-      if (i === selectedIndex) return;
       items.forEach((el, k) => el.classList.toggle('is-selected', k === i));
       // 内容区归属切换：窗口挂账号标记。内容区具体渲染由后续版本定义
       const win = document.getElementById('plove-window');
@@ -258,7 +261,7 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
         win.setAttribute('aria-label', `工作舞台 · 系统 ${i + 1}`);
       }
       selectedIndex = i;
-      console.info(`[plove] 选中系统 ${i + 1}`);
+      ensureScreen(i); // 点条目 = 切到该账号的屏幕（没跑自动拉起）
     };
 
     // 状态灯=按压反馈（用户钦定）：按住常亮、抬手瞬灭，单击就是一记麻利的闪。
@@ -586,7 +589,7 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
           ? ({ empty: 'none', seeded: 'ready', linked: 'ready', running: 'running', cooling: 'cooldown' }[account.state] || 'none')
           : 'none';
         if (name) name.textContent = account
-          ? (account.meta.displayName || account.meta.email || `账号 ${account.id}`)
+          ? (account.meta.displayName || account.meta.email || `账号 #${account.id}`)
           : '';
         if (account) el.dataset.accountId = String(account.id);
         else delete el.dataset.accountId;
@@ -607,53 +610,71 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       } catch { /* 网络/服务异常：保持空态 */ }
     };
 
-    // 开屏：空槽先建号 → 拉起会话（浏览器上屏）→ 唤起取景框接屏流
-    const openSession = async (i) => {
+    // 点条目 = 切到该账号的屏幕：没跑自动拉起（多实例并存——切走只断流，
+    // 别的账号浏览器照跑，回来直接切画面）。已显示中再点 = 忽略。
+    const setAccountRunning = (i) => {
+      items[i].dataset.state = 'running';
+      if (accounts[i]) accounts[i].state = 'running';
+      actions[i].dataset.state = 'close';
+      actions[i].innerHTML = ACTION_ICONS.close;
+    };
+
+    const ensureScreen = async (i) => {
       const el = items[i];
-      let accountId = el.dataset.accountId;
       try {
-        if (!accountId) {
+        if (!el.dataset.accountId) {
           const created = await fetch('/api/hosting/accounts', { method: 'POST' });
           if (!created.ok) { showError('建号失败'); confirmLamp(i); return; }
           const data = await created.json();
-          accountId = String(data.account.id);
-          el.dataset.accountId = accountId;
-          if (!el.querySelector('.plove-rail-name').textContent) {
-            el.querySelector('.plove-rail-name').textContent = `账号 ${accountId}`;
+          accounts[i] = data.account;
+          el.dataset.accountId = String(data.account.id);
+          const name = el.querySelector('.plove-rail-name');
+          if (name && !name.textContent) name.textContent = `账号 #${data.account.id}`;
+        }
+        const accountId = Number(el.dataset.accountId);
+        if (screenAccount === accountId && screenSocket) return; // 已在显示
+        if (accounts[i]?.state !== 'running') {
+          const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'POST' });
+          if (!res.ok) {
+            const data = await res.json().catch(() => null);
+            showError(data?.error?.message || '浏览器拉起失败');
+            confirmLamp(i);
+            return;
           }
         }
-        const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'POST' });
-        if (!res.ok) {
-          const data = await res.json().catch(() => null);
-          showError(data?.error?.message || '浏览器拉起失败');
-          confirmLamp(i);
-          return;
-        }
-        el.dataset.state = 'running';
-        actions[i].dataset.state = 'close';
-        actions[i].innerHTML = ACTION_ICONS.close;
-        select(i); // 窗口归属跟手
+        setAccountRunning(i); // 本地即时亮绿（不等台账回刷）
         showStage();
-        connectScreen(Number(accountId));
+        connectScreen(accountId);
+        loadAccounts(); // 静默回刷全体灯色（后台兜底）
       } catch {
         showError('网络异常');
         confirmLamp(i);
       }
     };
 
-    // 断屏：关窗断流 + 后端 SIGTERM 收浏览器
+    // X 钮 = 真关浏览器（用户钦定：关了就是关了）：进程死、灯灭、显示中则收窗
     const stopSession = async (i) => {
       const accountId = items[i].dataset.accountId;
-      hideStage();
-      if (accountId) {
-        await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'DELETE' }).catch(() => {});
+      if (!accountId) return;
+      try {
+        const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'DELETE' });
+        if (!res.ok) { showError('关闭失败'); confirmLamp(i); return; }
+        if (screenAccount === Number(accountId)) hideStage(); // 显示中：收窗断流
+        // 本地即时诚实化：running → ready（有 profile 没在跑；台账回刷再细调）
+        items[i].dataset.state = 'ready';
+        if (accounts[i]) accounts[i].state = 'linked';
+        actions[i].dataset.state = 'login';
+        actions[i].innerHTML = ACTION_ICONS.login;
+        loadAccounts();
+      } catch {
+        showError('网络异常');
+        confirmLamp(i);
       }
-      loadAccounts(); // 灯回真实状态（running → linked/ready）
     };
 
     actions.forEach((btn, i) => btn.addEventListener('click', () => {
       if (accounts[i]?.state === 'running' || btn.dataset.state === 'close') stopSession(i);
-      else openSession(i);
+      else ensureScreen(i);
     }));
 
     loadAccounts();

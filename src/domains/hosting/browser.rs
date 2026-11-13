@@ -75,7 +75,8 @@ impl BrowserRuntime {
     }
 
     /// 拉起虚拟屏（幂等）：socket 已在就当就位。
-    /// 尺寸用 1280x800——登录/reCAPTCHA 够用，软件光栅化也更轻。
+    /// 尺寸留足 1080x2400——竖屏登录窗 720x1680 完整放下还有余量，
+    /// 手机布局的页面才不会被压成横向比例（压扁 → 前端裁切盖边的根源）。
     pub async fn ensure_display(&self) -> Result<(), String> {
         if self.display_socket().exists() {
             return Ok(());
@@ -84,7 +85,7 @@ impl BrowserRuntime {
             .arg(&self.display)
             .arg("-screen")
             .arg("0")
-            .arg("1280x800x24")
+            .arg("1080x2400x24")
             .arg("-nolisten")
             .arg("tcp")
             .arg("-xkbdir")

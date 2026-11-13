@@ -120,13 +120,15 @@ html[data-theme="day"] {
 }
 
 /* 屏幕画面层：screencast JPEG 帧（img.src = data URI），首帧到达浮起盖磨砂。
-   画在 ::before 着色层之上（子元素 > 伪元素），不透明后磨砂自然让位 */
+   画在 ::before 着色层之上（子元素 > 伪元素），不透明后磨砂自然让位。
+   contain（用户钦定）：铺满模式下内容区比例与手机画面不一致——画面居中，
+   两侧（或上下）露出磨砂底，不拉伸不裁切 */
 .plove-stage-screen {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   opacity: 0;
   transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
