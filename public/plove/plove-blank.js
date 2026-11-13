@@ -47,6 +47,42 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
   syncCutout();
   window.addEventListener('resize', syncCutout, { passive: true });
 
+  // 3. 登录窗舞台：竖屏取景框（1368:3192）——居中、尺寸、窄屏铺满全在这里现算，
+  //    写 transform 与宽高，平滑交给 CSS transition：窗口缩放时小窗滑向新中心
+  //    （丝滑重新居中，不瞬跳）；跨过 620px 断点时同一组过渡丝滑铺满内容区。
+  const stage = document.getElementById('plove-stage');
+  const stageHost = document.getElementById('plove-window');
+  const STAGE_RATIO = 1368 / 3192; // 宽 ÷ 高
+  const STAGE_BASE_W = 390;        // 理想宽
+  const STAGE_GAP = 24;            // 与内容区内缘的最小呼吸
+  const STAGE_NARROW = window.matchMedia('(max-width: 620px)');
+  const fitStage = () => {
+    if (!stage || !stageHost) return;
+    const iw = stageHost.clientWidth;  // border 内缘（padding box）
+    const ih = stageHost.clientHeight;
+    let w;
+    let h;
+    if (STAGE_NARROW.matches) {
+      w = iw; // 铺满整个内容区
+      h = ih;
+    } else {
+      const maxW = Math.max(0, iw - STAGE_GAP * 2);
+      const maxH = Math.max(0, ih - STAGE_GAP * 2);
+      w = Math.min(STAGE_BASE_W, maxW);
+      h = w / STAGE_RATIO;
+      if (h > maxH) {
+        h = maxH;
+        w = h * STAGE_RATIO;
+      }
+    }
+    stage.style.width = `${w.toFixed(1)}px`;
+    stage.style.height = `${h.toFixed(1)}px`;
+    stage.style.transform =
+      `translate3d(${((iw - w) / 2).toFixed(1)}px, ${((ih - h) / 2).toFixed(1)}px, 0)`;
+  };
+  fitStage();
+  window.addEventListener('resize', fitStage, { passive: true });
+
   // 3. 左列悬停弹簧 + 独占聚焦光圈 + 触摸松手即提交。
   //    目标锚定（用户钦定）：落进谁的范围谁就恒定满长、光圈恒亮，范围内怎么
   //    抖都不动；真正越界超过滞回余量才换目标。非目标条常驻一丝突出作联动。

@@ -83,6 +83,27 @@ html[data-theme="day"] {
   transition: border-color 0.6s ease;
 }
 
+/* 登录窗舞台：竖屏取景框（1368:3192）。
+   居中/尺寸/窄屏铺满由 plove-blank.js 现算并写 transform 与宽高——
+   窗口缩放时靠这里的 transition 平滑滑到新中心（丝滑重新居中，不瞬跳）；
+   ≤620px 铺满整个内容区。层级 2——压在日夜钮/名称牌/角标（3）之下。 */
+.plove-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  border: 1px solid var(--plove-border-color);
+  border-radius: var(--plove-radius);
+  background: transparent;
+  pointer-events: auto;
+  overflow: hidden;
+  transition:
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* 右上角日月切换：嵌进大窗右上角（本页样式后于布景样式加载，同特异性直接覆盖） */
 .theme-toggle {
   top: 18px;  /* 窗框 8px 内再留 10px 呼吸 */
