@@ -41,7 +41,10 @@ extern "system" {
 }
 
 fn wide(description: &str) -> Vec<u16> {
-    description.encode_utf16().chain(std::iter::once(0)).collect()
+    description
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// 加密并返回可放进 JSON 的 base64 文本；非 Windows 平台不可用。

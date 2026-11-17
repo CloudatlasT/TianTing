@@ -36,6 +36,11 @@ const HOSTS_CACHE_KEY: &str = "probe_hosts_cache";
 pub struct CoreOptions {
     pub bin: PathBuf,
     pub work_dir: PathBuf,
+    /// 槽位内核：Some(端口) = 开本地代理入站（账号浏览器拨出）；
+    /// None = 全局巡测内核，入站全关只当控制器用
+    pub mixed_port: Option<u16>,
+    /// 槽位键（acc:{id} / tmp:{id}）。Some = per-slot 模式：active 开关有意义
+    pub slot_key: Option<String>,
 }
 
 /// 启动前解析出的绝对路径。子进程会先 chdir 再 exec，相对程序路径会以
@@ -148,6 +153,9 @@ pub struct CoreSupervisor {
     notify: Notify,
     sync_requested: AtomicBool,
     stopping: AtomicBool,
+    /// 会话开关（跟会话走）：槽位内核只在 active=true 时拉起进程；
+    /// 全局巡测内核恒 true。false 时 reconcile 直接 go_idle
+    active: AtomicBool,
     client: reqwest::Client,
     enabled: bool,
     fetch_policy: FetchPolicy,
@@ -165,9 +173,33 @@ impl CoreSupervisor {
             CoreOptions {
                 bin: PathBuf::new(),
                 work_dir: PathBuf::new(),
+                mixed_port: None,
+                slot_key: None,
             },
             false,
         )
+    }
+
+    /// 会话开关（跟会话走）。false 后对账会把进程停掉（go_idle）。
+    pub fn set_active(&self, active: bool) {
+        if !self.enabled || self.options.slot_key.is_none() {
+            return; // 全局巡测内核恒活动，开关无意义
+        }
+        self.active.store(active, Ordering::SeqCst);
+        self.request_sync();
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// 槽位代理端口（mixed-port）。Running 才有；None = 未跑/巡测内核。
+    pub async fn mixed_endpoint(&self) -> Option<u16> {
+        let runtime = self.runtime.lock().await;
+        if runtime.state != CoreState::Running {
+            return None;
+        }
+        self.options.mixed_port
     }
 
     fn build(store: Arc<MihomoStore>, options: CoreOptions, enabled: bool) -> Self {
@@ -176,6 +208,7 @@ impl CoreSupervisor {
             .no_proxy()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let active = AtomicBool::new(options.slot_key.is_none()); // 全局内核恒活动
         Self {
             store,
             options,
@@ -187,6 +220,7 @@ impl CoreSupervisor {
             notify: Notify::new(),
             sync_requested: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            active,
             client,
             enabled,
             fetch_policy: FetchPolicy::from_env(),
@@ -289,13 +323,19 @@ impl CoreSupervisor {
         }
     }
 
-    /// 一轮对账：二进制 → 激活订阅 → 原文 → 配置 → 进程。
+    /// 一轮对账：会话开关 → 二进制 → 激活订阅 → 原文 → 配置 → 进程。
     async fn reconcile(&self) {
         let force = self.sync_requested.swap(false, Ordering::SeqCst);
         if force {
             let mut runtime = self.runtime.lock().await;
             runtime.next_attempt = None;
             runtime.backoff_index = 0;
+        }
+
+        // 槽位内核跟会话走：会话关了就收摊（全局巡测内核恒活动，不受此闸）
+        if !self.active.load(Ordering::SeqCst) {
+            self.go_idle().await;
+            return;
         }
 
         if let Err(message) = self.binary_ready().await {
@@ -386,15 +426,17 @@ impl CoreSupervisor {
             let mut runtime = self.runtime.lock().await;
             runtime.hosts_resolved_at = Some(Instant::now());
         }
-        let config_text = match build_config(&raw, port, &secret, interface.as_deref(), &hosts) {
-            Ok(text) => text,
-            Err(message) => {
-                self.stop_process().await;
-                self.set_error(message).await;
-                self.schedule_retry().await;
-                return;
-            }
-        };
+        let mixed = self.options.mixed_port.unwrap_or(0);
+        let config_text =
+            match build_config(&raw, port, &secret, interface.as_deref(), &hosts, mixed) {
+                Ok(text) => text,
+                Err(message) => {
+                    self.stop_process().await;
+                    self.set_error(message).await;
+                    self.schedule_retry().await;
+                    return;
+                }
+            };
         let hash = hash_config(&row.id, &config_text);
 
         if alive {

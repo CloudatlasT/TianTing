@@ -140,6 +140,7 @@ impl AccountStore {
             email: None,
             created_at: now_secs(),
             debug_port: None,
+            archived: false,
             last_alive: None,
             last_alive_at: None,
             last_error: None,
@@ -178,7 +179,9 @@ impl AccountStore {
                 }
             }
         }
-        Ok(accounts)
+        // 归档的账号不进台账：它们仍然在磁盘上（profile/jar/meta 全套），
+        // 只是列表里不占位。将来做「已归档」视图时把过滤条件翻过来即可。
+        Ok(accounts.into_iter().filter(|a| !a.meta.archived).collect())
     }
 
     pub fn get(&self, id: u32) -> Result<Option<Account>, StoreError> {
@@ -229,6 +232,65 @@ impl AccountStore {
     pub fn write_jar(&self, id: u32, jar: &CookieJar) -> Result<(), StoreError> {
         fs::create_dir_all(self.account_dir(id))?;
         write_atomic(&self.jar_path(id), &serde_json::to_vec_pretty(jar)?)
+    }
+
+    /// profile 快照：**登录态唯一可恢复的载体**。
+    ///
+    /// jar.json 存的是 CDP 读出的明文 cookie，注回去会因缺一致性标记被判
+    /// CookieMismatch——它不是灾备，只是线索。真正能把登录态救回来的是整个
+    /// profile 目录：加密 cookie、LocalStorage、IndexedDB 全在里面，解压回去
+    /// 就是一个完整可用的会话。
+    ///
+    /// 排除缓存类子目录（占大头且可重建）。返回快照字节数。
+    pub fn snapshot_profile(&self, id: u32) -> Result<u64, StoreError> {
+        let profile = self.profile_dir(id);
+        if !profile.is_dir() {
+            return Err(StoreError("profile 目录不存在，没什么可快照的".to_string()));
+        }
+        let dest = self.account_dir(id).join("profile.tar.gz");
+        let parent = profile.parent().unwrap_or(&profile);
+        let name = profile
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("profile");
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&dest)
+            .arg("-C")
+            .arg(parent)
+            .args([
+                "--exclude=Cache",
+                "--exclude=Code Cache",
+                "--exclude=GPUCache",
+                "--exclude=CacheStorage",
+                "--exclude=ShaderCache",
+                "--exclude=GrShaderCache",
+                "--exclude=DawnCache",
+                "--exclude=Crashpad",
+                "--exclude=component_crx_cache",
+                "--exclude=extensions_crx_cache",
+            ])
+            .arg(name)
+            .status()
+            .map_err(|error| StoreError(format!("tar 调用失败: {error}")))?;
+        if !status.success() {
+            return Err(StoreError("tar 打包失败".to_string()));
+        }
+        let size = fs::metadata(&dest)?.len();
+        Ok(size)
+    }
+
+    /// 归档：只打标记，不动磁盘。
+    ///
+    /// 跟 delete 区别在这里——账号从列表消失，但 profile、jar、meta 全留着，
+    /// 将来取消标记就能原样回来。登录态不是一次性的，用户删错了也不至于重登。
+    /// 调用方仍需先停浏览器（归档的账号不该继续占资源）。
+    pub fn archive(&self, id: u32) -> Result<(), StoreError> {
+        let Some(mut meta) = self.load_meta(id)? else {
+            return Err(StoreError(format!("账号 {id} 的 meta 不存在")));
+        };
+        meta.archived = true;
+        self.save_meta(&meta)
     }
 
     /// 删除：连根拔掉整个目录。调用方必须先停浏览器并确认进程已死。

@@ -1,6 +1,6 @@
 pub mod dpapi;
-pub mod template_defaults;
 mod gmail;
+pub mod template_defaults;
 
 pub use gmail::GmailMailer;
 pub use template_defaults::{
@@ -128,9 +128,7 @@ impl MailTemplate {
             body_template: read("body_template")
                 .unwrap_or(DEFAULT_BODY_TEMPLATE)
                 .to_string(),
-            preheader: read("preheader")
-                .unwrap_or(DEFAULT_PREHEADER)
-                .to_string(),
+            preheader: read("preheader").unwrap_or(DEFAULT_PREHEADER).to_string(),
             html_dark: read("html_template")
                 .map(str::to_string)
                 .or_else(|| Some(DEFAULT_HTML_DARK.to_string())),
@@ -194,7 +192,12 @@ impl std::fmt::Display for MailDeliveryError {
 /// 发信端口（端口与适配器模式中的 Port）：HTTP 层与存储层只认识这个接口。
 pub trait Mailer: Send + Sync {
     fn ready(&self) -> bool;
-    fn send_code(&self, email: &str, code: &str, display_name: &str) -> Result<(), MailDeliveryError>;
+    fn send_code(
+        &self,
+        email: &str,
+        code: &str,
+        display_name: &str,
+    ) -> Result<(), MailDeliveryError>;
 }
 
 pub struct UnavailableMailer;
@@ -243,7 +246,8 @@ pub struct MailIdentity {
 /// 读取发件身份；供主配置与 mail-preview 工具共用。
 pub fn smtp_identity() -> Result<MailIdentity, String> {
     let text = std::fs::read_to_string(config_path()).map_err(|_| "配置文件不存在".to_string())?;
-    let data: Value = serde_json::from_str(&text).map_err(|_| "配置文件不是有效 JSON".to_string())?;
+    let data: Value =
+        serde_json::from_str(&text).map_err(|_| "配置文件不是有效 JSON".to_string())?;
     let address = data
         .get("sender")
         .and_then(Value::as_str)

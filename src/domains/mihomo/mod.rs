@@ -8,6 +8,7 @@ pub mod fetcher;
 pub mod handlers;
 pub mod parse;
 pub mod probe;
+pub mod slot;
 pub mod store;
 
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use crate::kernel::limiter::AuthRateLimiter;
 pub use core::{CoreOptions, CoreStatus, CoreSupervisor};
 pub use fetcher::FetchPolicy;
 pub use probe::ProbeScheduler;
+pub use slot::SlotCores;
 pub use store::{MihomoInitError, MihomoStore, ProbeOutcome, ProbeSample, SubscriptionRow};
 
 /// mihomo 域运行状态：存储、抓取限流、受管内核、延迟巡测。

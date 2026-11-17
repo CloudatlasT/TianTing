@@ -4,54 +4,177 @@
 //!   天庭 → 面板：{type:"frame", data:"<jpeg base64>", w, h}（screencast 帧）
 //!                {type:"error", message} / {type:"ping", n}
 //!   面板 → 天庭：{type:"mouse"/"key"/"wheel", params:{...}}（原样注入 CDP）
-//! 帧由 CDP `Page.startScreencast` 推送——画面静止零流量（screencast 只在
-//! 变化时发帧）；键鼠走 `Input.dispatchMouseEvent/dispatchKeyEvent`。
+//! 帧由 CDP `Page.startScreencast` 推送（变化才发帧）+ 双截图泵兜底
+//! （Xvfb 软渲染下注入小变化零 screencast 帧，两条独立连接并发截图 ≈30fps）；
+//! 键鼠走 `Input.dispatchMouseEvent/dispatchKeyEvent`，即发不等回包。
 //! 这扇窗只在"人在场"时存在：真登录、以及将来开机器的 reCAPTCHA。
 //!
-//! 生命周期：POST session 已把浏览器拉起；GET screen 升级 ws，打开 colab
-//! 登录入口页开始推帧；连接断开自动停 screencast（浏览器照活——账号不退场）。
+//! 生命周期：POST session 已把浏览器拉起；GET screen 升级 ws，打开登录
+//! 入口页开始推帧；连接断开自动停 screencast（浏览器照活——账号不退场）。
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::app::{Admin, AppState};
 
+// 谷歌登录常青路径（SignInOptions 已下线返回 404，实测的坑）；
+// continue 直指 colab——登录完成落回内容页
 const LOGIN_URL: &str =
-    "https://accounts.google.com/SignInOptions?continue=https%3A%2F%2Fcolab.research.google.com%2F";
+    "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fcolab.research.google.com%2F";
+/// 已登录账号的内容页（登录 continue 的落点）——接屏进内容，不是又见登录页。
+const CONTENT_URL: &str = "https://colab.research.google.com/";
 
 /// CDP 长连的流类型（browser 级，TCP 直连调试口）。
 type CdpStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// 升级入口：GET /api/hosting/accounts/{id}/screen。
+/// 升级入口（正式账号）：GET /api/hosting/accounts/{id}/screen。
 /// 门槛在本签名上（Admin 提取器随 WS 握手跑）：
 /// 这扇窗=远程接管登录中的浏览器，比 cookie 罐敏感得多，绝不能裸奔。
-pub async fn screen_socket(
+pub async fn account_screen_socket(
     State(state): State<AppState>,
     _admin: Admin,
     Path(id): Path<u32>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    upgrade.on_upgrade(move |socket| session(state, id, socket))
+    upgrade.on_upgrade(move |socket| account_session(state, id, socket))
 }
 
-async fn session(state: AppState, id: u32, mut socket: WebSocket) {
-    let port = super::handlers::session_port(id);
-
-    // 浏览器必须已拉起（POST session 的活）；没在跑就如实告知前端
-    if !super::browser::BrowserRuntime::alive(port).await {
-        let _ = socket
-            .send(Message::text(
-                json!({ "type": "error", "message": "浏览器没在跑（先拉起会话）" }).to_string(),
-            ))
-            .await;
-        return;
+/// 升级入口（临时登录会话）：GET /api/hosting/sessions/{id}/screen。
+pub async fn temp_screen_socket(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<u32>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let port = state
+        .hosting
+        .temp_sessions
+        .lock()
+        .expect("temp lock")
+        .get(&id)
+        .map(|s| s.port);
+    match port {
+        // 临时会话必然未登录：开登录页
+        Some(port) => upgrade.on_upgrade(move |socket| session_at(port, LOGIN_URL, socket)),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
     }
+}
 
+async fn account_session(state: AppState, id: u32, mut socket: WebSocket) {
+    let port = super::handlers::session_port(id);
+    // 点条目 = 要看画面。浏览器没跑就顺手拉起（前端台账状态可能是脏的缓存，
+    // 不能指望它先 POST）；真拉不起来才把一句人话发给名称牌
+    if !super::browser::BrowserRuntime::alive(port).await {
+        if let Err(error) = super::handlers::ensure_browser(&state, id).await {
+            tracing::warn!(account = id, message = %error.message, "接屏前拉起浏览器失败");
+            let _ = socket
+                .send(Message::text(
+                    json!({ "type": "error", "message": error.message }).to_string(),
+                ))
+                .await;
+            return;
+        }
+    }
+    // 开屏页按「活的登录态」分流，不看文件存在性。jar 存在只证明曾经收割过，
+    // 证明不了会话还活着——踩过的坑：罐齐、profile 在，会话早被 Google 判死，
+    // 点开却开内容页，用户对着空白发呆且没有任何提示。这里实时问 CDP 要
+    // SID + SAPISID，活着才开内容页，否则直接给登录页（该重登就重登）。
+    let url = if has_live_session(port).await {
+        CONTENT_URL
+    } else {
+        LOGIN_URL
+    };
+    // 登录落罐守望：人在画面前完成登录后往往直接切走/断网，收场那一次收割
+    // 可能赶不上（WS 已断、浏览器还活着但没人再收）。接屏期间每 15s 看一次，
+    // 三段齐且与旧罐不同就立刻落盘——下次 spawn 注回的就是新会话。
+    let watcher = {
+        let store = state.hosting.store.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let Ok(Some(jar)) = harvest_cookies(port).await else {
+                    continue;
+                };
+                let same = store
+                    .read_jar(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|old| {
+                        old.secure_1psid == jar.secure_1psid && old.sapisid == jar.sapisid
+                    });
+                if same {
+                    continue;
+                }
+                if store.write_jar(id, &jar).is_ok() {
+                    tracing::info!(
+                        account = id,
+                        extra = jar.extra.len(),
+                        "登录落罐（接屏期间）"
+                    );
+                    // 罐只是线索，profile 才是灾备：落罐同时打一份快照。
+                    // 放阻塞线程跑，几十 MB 的 tar 不能挡住帧转发
+                    let store_for_snapshot = store.clone();
+                    tokio::spawn(async move {
+                        let outcome = tokio::task::spawn_blocking(move || {
+                            store_for_snapshot.snapshot_profile(id)
+                        })
+                        .await;
+                        match outcome {
+                            Ok(Ok(bytes)) => {
+                                tracing::info!(account = id, bytes, "profile 快照完成")
+                            }
+                            Ok(Err(error)) => {
+                                tracing::warn!(account = id, %error, "profile 快照失败")
+                            }
+                            Err(error) => {
+                                tracing::warn!(account = id, %error, "profile 快照任务异常")
+                            }
+                        }
+                    });
+                }
+            }
+        })
+    };
+    session_at(port, url, socket).await;
+    watcher.abort();
+    // 接屏收场后再收一次：补上守望间隔内刚完成的登录。浏览器活着才收；
+    // 失败不致命（下次接屏再收）
+    if super::browser::BrowserRuntime::alive(port).await {
+        match harvest_cookies(port).await {
+            Ok(Some(jar)) => {
+                // 只在会话真的变了时才落盘 + 快照：守望那段可能刚写过，
+                // 每次接屏结束都重打几十 MB 的 tar 没有必要
+                let changed = state
+                    .hosting
+                    .store
+                    .read_jar(id)
+                    .ok()
+                    .flatten()
+                    .map(|old| {
+                        old.secure_1psid != jar.secure_1psid || old.sapisid != jar.sapisid
+                    })
+                    .unwrap_or(true);
+                if changed {
+                    let _ = state.hosting.store.write_jar(id, &jar);
+                    tracing::info!(account = id, "接屏收场落罐");
+                    let store = state.hosting.store.clone();
+                    let _ = tokio::task::spawn_blocking(move || store.snapshot_profile(id)).await;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(account = id, %error, "收罐失败"),
+        }
+    }
+}
+
+/// 接屏核心：连指定调试口的浏览器，开页推帧（正式账号与临时会话共用）。
+/// 页优先复用浏览器里现成的（切回来接着看，状态不丢）；没有才按 url 新开。
+async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
     // 连 browser 调试口的长连（与一问一答的 CDP 调用不同：这条要持续收帧）
     let ws_url = match browser_ws_url(port).await {
         Ok(url) => url,
@@ -78,28 +201,35 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
     };
     let (mut sink, mut stream) = browser.split();
 
-    // 开登录入口页并 attach（flatten 会话；页面事件与 screencast 都走这条）
-    let opened = rpc(
-        &mut sink,
-        &mut stream,
-        None,
-        "Target.createTarget",
-        json!({
-            "url": LOGIN_URL,
-        }),
-    )
-    .await;
-    let Some(target_id) = opened
-        .get("result")
-        .and_then(|r| r["targetId"].as_str())
-        .map(str::to_string)
-    else {
-        let _ = socket
-            .send(Message::text(
-                json!({ "type": "error", "message": "登录页创建失败" }).to_string(),
-            ))
+    // 复用现成页，没有才开新页（flatten 会话；页面事件与 screencast 都走这条）。
+    // 现成页 = 最新开的非空白/非内部页——about:blank 是 spawn 的初始页，
+    // chrome://、devtools:// 是浏览器内部面，接屏这三样都算"没内容"。
+    let existing = find_existing_page(&mut sink, &mut stream, port).await;
+    let (target_id, opened_here) = match existing {
+        Some(target_id) => (target_id, false), // 切回来：attach 现成页，页面状态还在
+        None => {
+            let opened = rpc(
+                &mut sink,
+                &mut stream,
+                None,
+                "Target.createTarget",
+                json!({ "url": url }),
+            )
             .await;
-        return;
+            let Some(target_id) = opened
+                .get("result")
+                .and_then(|r| r["targetId"].as_str())
+                .map(str::to_string)
+            else {
+                let _ = socket
+                    .send(Message::text(
+                        json!({ "type": "error", "message": "接屏页创建失败" }).to_string(),
+                    ))
+                    .await;
+                return;
+            };
+            (target_id, true)
+        }
     };
     let attached = rpc(
         &mut sink,
@@ -117,10 +247,9 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
         .map(str::to_string)
         .unwrap_or_default();
 
-    // 设备模拟钉死手机视口（连接即设，per-session 状态，重连自动恢复）：
-    // 393x917 CSS px × DPR 2 —— 393/917 = 0.42857，与用户钦定的取景框比例
-    // 1368:3192 完全等比；mobile:true 才是真手机布局（手机 UA + 窄视口，
-    // 页面拿到 393 宽而不是平板态）。帧 = 物理 = 786x1834，contain 严丝合缝
+    // 手机 UA 必须显式给（设备模拟不带 UA 替换）：桌面 UA 下谷歌登录页给
+    // 450px 宽的桌面卡片布局，393 视口装不下 → 页面横向溢出 → 聚焦输入框
+    // 时浏览器自动横滚 → 卡片左缘被裁出画面（用户实测的裁切根因）
     let _ = rpc(
         &mut sink,
         &mut stream,
@@ -129,6 +258,17 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
         json!({
             "width": 393, "height": 917, "deviceScaleFactor": 2, "mobile": true,
             "screenOrientation": { "type": "portraitPrimary", "angle": 0 },
+        }),
+    )
+    .await;
+    let _ = rpc(
+        &mut sink,
+        &mut stream,
+        Some(&session_id),
+        "Network.setUserAgentOverride",
+        json!({
+            "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            "platform": "Android",
         }),
     )
     .await;
@@ -141,17 +281,50 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
         json!({}),
     )
     .await;
+    // scale:2 把帧输出翻到物理分辨率（786x1834）——默认帧只有 CSS 尺寸
+    // （393x917），取景框一放大就糊（实测 DPR 不影响 screencast 输出尺寸）
     let _ = rpc(
         &mut sink,
         &mut stream,
         Some(&session_id),
         "Page.startScreencast",
-        json!({ "format": "jpeg", "quality": 75, "maxWidth": 786, "maxHeight": 1834, "everyNthFrame": 1 }),
+        json!({ "format": "jpeg", "quality": 75, "maxWidth": 786, "maxHeight": 1834, "everyNthFrame": 1, "scale": 2 }),
     )
     .await;
 
     let (mut out, mut inbound) = socket.split();
-    let mut breath = 0u64;
+    // 帧转发通道（容量 2，满则丢旧）：面板消化慢时绝不能背压回主循环——
+    // 主循环一卡，帧停止 ack（Chrome 停推）+ 注入没人收，整条链同时死掉
+    //（实测"打几个字就静止无法动"就是这个堵法）。转发专职专职，
+    // 主循环只做收帧/ack/注入，永不被面板的接收速度拖住
+    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<String>(2);
+    // 控制消息（focusable 判定、心跳）走独立通道：跟帧挤一个容量 2 的队列
+    // 必被 30fps 帧挤掉——焦点判定一丢，点输入框软键盘就不弹，人在登录页
+    // 打了半天字全进不去（实测账号 7 登录失败的根因之一）
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<String>(16);
+    let forward = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(payload) = frame_rx.recv() => {
+                    if out.send(Message::text(payload)).await.is_err() {
+                        break; // 面板侧断开
+                    }
+                }
+                Some(payload) = event_rx.recv() => {
+                    if out.send(Message::text(payload)).await.is_err() {
+                        break;
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+    // 截图泵：独立 page-target 连接兜底帧流（screencast 对注入小变化不产帧）
+    spawn_shot_pumps(port, &target_id, frame_tx.clone(), 2);
+    let mut tick = 0u64;
+    let mut frames_seen: u64 = 0;
+    let mut frames_forwarded: u64 = 0;
+    let mut frames_dropped: u64 = 0;
     loop {
         tokio::select! {
             // CDP → 面板：screencast 帧转 JSON 帧
@@ -164,20 +337,64 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
                         };
                         if frame["method"].as_str() == Some("Page.screencastFrame") {
                             let params = &frame["params"];
-                            let data = params["data"].as_str().unwrap_or_default();
+                            // 立即 ack：即发不等回包——Chrome 收到 ack 才推下一帧，
+                            // ack 请求自己的响应会被后续读帧当作普通消息跳过
+                            let ack = json!({
+                                "id": next_id(),
+                                "method": "Page.screencastFrameAck",
+                                "params": { "sessionId": params["sessionId"].as_i64().unwrap_or(0) },
+                            });
+                            let _ = sink.send(WsMessage::text(ack.to_string())).await;
                             let metadata = &params["metadata"];
                             let payload = json!({
                                 "type": "frame",
-                                "data": data,
+                                "data": params["data"].as_str().unwrap_or_default(),
                                 "w": metadata["deviceWidth"].as_i64().unwrap_or(0),
                                 "h": metadata["deviceHeight"].as_i64().unwrap_or(0),
+                                "t": now_ms(),
                             });
-                            if out.send(Message::text(payload.to_string())).await.is_err() {
-                                break; // 面板侧断开
+                            // 满了丢旧（try_send 失败）：宁可跳帧也不堵链
+                            frames_seen += 1;
+                            let payload_text = payload.to_string();
+                            match frame_tx.try_send(payload_text.clone()) {
+                                Ok(_) => frames_forwarded += 1,
+                                Err(_) => frames_dropped += 1,
                             }
-                            // 每帧必须 ack，screencast 才会推下一帧
-                            let _ = rpc(&mut sink, &mut stream, Some(&session_id), "Page.screencastFrameAck",
-                                json!({ "sessionId": params["sessionId"].as_i64().unwrap_or(0) })).await;
+                            // 诊断期：逐帧记录，定位"画面静止"断在 Chrome 产出
+                            // 还是服务转发还是面板渲染
+                            tracing::info!(
+                                port, seen = frames_seen, forwarded = frames_forwarded,
+                                dropped = frames_dropped, bytes = payload_text.len(),
+                                "screencast 帧"
+                            );
+                        } else if frame["method"].as_str() == Some("Page.frameNavigated") {
+                            // 会话失效可见化：Google 判 cookie 不一致会跳
+                            // CookieMismatch，画面就剩一张错误页，用户看不出
+                            // 发生了什么（今天排查就卡在这）。嗅到就发一条
+                            // state 消息，面板可在名称牌上提示「登录态失效」。
+                            let nav_url = frame["params"]["frame"]["url"]
+                                .as_str()
+                                .unwrap_or_default();
+                            if nav_url.contains("CookieMismatch") {
+                                let _ = event_tx.try_send(
+                                    json!({
+                                        "type": "state",
+                                        "session": "invalid",
+                                        "reason": "cookie_mismatch",
+                                        "url": nav_url,
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                        } else if frame.get("id").is_some_and(|id| id.is_i64())
+                            && frame["result"]["result"]["value"].as_str().is_some()
+                        {
+                            // 可输入性查询的回包（点击后 elementFromPoint 的判定）：
+                            // 告诉面板被点处是不是输入框——前端据此弹/收软键盘
+                            let ok = frame["result"]["result"]["value"].as_str() == Some("true");
+                            let _ = event_tx.try_send(json!({ "type": "focusable", "ok": ok }).to_string());
+                        } else if frame.get("id").is_some_and(|id| id.is_i64()) {
+                            // 其余注入请求的回包（有 id 无判定值）——忽略
                         }
                     }
                     Some(Ok(WsMessage::Close(_))) | None => break,
@@ -193,7 +410,9 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
                         let kind = event["type"].as_str().unwrap_or_default();
                         let method = match kind {
                             "mouse" => "Input.dispatchMouseEvent",
+                            "touch" => "Input.dispatchTouchEvent",
                             "key" => "Input.dispatchKeyEvent",
+                            "text" => "Input.insertText", // 软键盘/IME 整串文本
                             "wheel" => "Input.dispatchMouseEvent",
                             _ => continue,
                         };
@@ -201,25 +420,68 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
                         if kind == "wheel" {
                             params["type"] = json!("mouseWheel");
                         }
-                        let _ = rpc(&mut sink, &mut stream, Some(&session_id), method, params).await;
-                        // 注入失败不致命：下一帧会给出真实状态
+                        // 注入即发不等回包：框选/拖动时 mousemove 一串高频事件，
+                        // 串行等每个 CDP 往返（10-30ms）会把主循环泡住——兜底
+                        // ticker 轮不到、screencast 帧积压，画面跟着手脱节。回包
+                        // 由 screencast 分支当普通消息跳过；注入失败不致命：
+                        // 下一帧会给出真实状态
+                        let mut request = json!({ "id": next_id(), "method": method, "params": params });
+                        request["sessionId"] = json!(&session_id);
+                        let _ = sink.send(WsMessage::text(request.to_string())).await;
+                        // 点击完成后查被点元素是否可输入（即发，回包走 screencast
+                        // 分支转 focusable 给面板）——软键盘只为输入框弹起，点
+                        // 按钮/空白不弹（手机实测"点哪都弹"的修正）
+                        let click_type = params["type"].as_str().unwrap_or_default();
+                        if (kind == "mouse" && click_type == "mouseReleased")
+                            || (kind == "touch" && click_type == "touchEnd")
+                        {
+                            let (px, py) = if kind == "touch" {
+                                (
+                                    params["touchPoints"][0]["x"].as_f64().unwrap_or(0.0),
+                                    params["touchPoints"][0]["y"].as_f64().unwrap_or(0.0),
+                                )
+                            } else {
+                                (params["x"].as_f64().unwrap_or(0.0), params["y"].as_f64().unwrap_or(0.0))
+                            };
+                            let probe = json!({
+                                "id": next_id(),
+                                "method": "Runtime.evaluate",
+                                "params": {
+                                    "expression": format!(
+                                        "(() => {{ const el = document.elementFromPoint({px}, {py}); \
+                                         if (!el) return 'false'; \
+                                         const editable = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' \
+                                           || el.isContentEditable \
+                                           || (el.closest && el.closest('input, textarea, [contenteditable=\"true\"]')); \
+                                         return editable ? 'true' : 'false'; }})()"
+                                    ),
+                                    "returnByValue": true,
+                                },
+                                "sessionId": &session_id,
+                            });
+                            let _ = sink.send(WsMessage::text(probe.to_string())).await;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}
                     Some(Err(_)) => break,
                 }
             }
-            // 保活滴答：防代理/中间件掐空闲连接
-            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
-                breath += 1;
-                if out.send(Message::text(json!({ "type": "ping", "n": breath }).to_string())).await.is_err() {
-                    break;
-                }
+            // 保活 ping：画面兜底已由截图泵（spawn_shot_pumps）自治，主循环
+            // 只剩 screencast 帧/注入/ping。每 10s 一发，探活面板连接
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                tick += 1;
+                let _ = event_tx.try_send(json!({ "type": "ping", "n": tick }).to_string());
             }
         }
     }
+    drop(frame_tx); // 排空转发队列后转发任务自然退出
+    drop(event_tx);
+    let _ = forward.await;
 
-    // 收尾：停 screencast、关登录页（浏览器照活——工人退场，账号不退场）
+    // 收尾：停 screencast（浏览器照活——工人退场，账号不退场）。
+    // 只关"本次新开的登录页"：登录是人在场的动作，人走页关；
+    // 内容页与 attach 的现成页都留着——切走只断流，别的照跑（用户钦定）
     let _ = rpc(
         &mut sink,
         &mut stream,
@@ -228,16 +490,74 @@ async fn session(state: AppState, id: u32, mut socket: WebSocket) {
         json!({}),
     )
     .await;
-    let _ = rpc(
-        &mut sink,
-        &mut stream,
-        None,
-        "Target.closeTarget",
-        json!({ "targetId": target_id }),
-    )
-    .await;
+    if opened_here && url == LOGIN_URL {
+        let _ = rpc(
+            &mut sink,
+            &mut stream,
+            None,
+            "Target.closeTarget",
+            json!({ "targetId": target_id }),
+        )
+        .await;
+    }
     let _ = sink.close().await;
-    tracing::info!(account = id, "登录窗收场（screencast 停，登录页关）");
+    tracing::info!(port, "登录窗收场（screencast 停）");
+}
+
+/// 浏览器里最新的可复用页（非空白/非内部面）；没有返回 None。
+/// 复用是"切回来接着看"的基础——不重开页，页面状态（滚动、打开的文件）不丢。
+async fn find_existing_page(
+    sink: &mut futures_util::stream::SplitSink<CdpStream, WsMessage>,
+    stream: &mut futures_util::stream::SplitStream<CdpStream>,
+    port: u16,
+) -> Option<String> {
+    let reply = rpc(sink, stream, None, "Target.getTargets", json!({})).await;
+    let infos = reply.get("result")?["targetInfos"].as_array()?;
+    let candidates: Vec<String> = infos
+        .iter()
+        .rev() // 最新开的在后
+        .filter(|t| {
+            if t["type"].as_str() != Some("page") {
+                return false;
+            }
+            let url = t["url"].as_str().unwrap_or_default();
+            !url.starts_with("about:")
+                && !url.starts_with("chrome://")
+                && !url.starts_with("devtools://")
+        })
+        .filter_map(|t| t["targetId"].as_str().map(str::to_string))
+        .collect();
+    // 逐个探活：渲染进程僵死的页 target 仍会挂在 Target.getTargets 里，但
+    // CDP 连不上/不回包——attach 它接屏就整个死（实测登录页僵死→画面冻结、
+    // 泵全判死）。独立短连接探活，跳过死的，都不活 → 上层开新页
+    for target_id in candidates {
+        if target_alive(port, &target_id).await {
+            return Some(target_id);
+        }
+        tracing::warn!(%target_id, "现成页僵死（CDP 无响应），跳过");
+    }
+    None
+}
+
+/// page target 探活：独立短连接 + 1.5s 内 Runtime.evaluate 回包才算活
+async fn target_alive(port: u16, target_id: &str) -> bool {
+    let url = format!("ws://127.0.0.1:{port}/devtools/page/{target_id}");
+    let Ok((ws, _)) = tokio_tungstenite::connect_async(&url).await else {
+        return false;
+    };
+    let (mut sink, mut stream) = ws.split();
+    let request = json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": { "expression": "1+1", "returnByValue": true },
+    });
+    if sink.send(WsMessage::text(request.to_string())).await.is_err() {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_millis(1500), stream.next()).await,
+        Ok(Some(Ok(WsMessage::Text(_))))
+    )
 }
 
 /// CDP 长连上的单发一收（带 sessionId 路由；连接不关）。
@@ -294,6 +614,103 @@ fn rpc<'a>(
     }
 }
 
+/// 截图泵：独立 page-target CDP 连接专跑 captureScreenshot，回包直接入
+/// frame_tx。screencast 只推 compositor 产出的帧——Xvfb 软渲染下注入小变化
+///（拖动高亮等）零帧（fromSurface/vsync flag 都喂不活），画面兜底全靠泵。
+/// Chrome 对并发截图基本并行处理（实测两连接各 ~64-87ms），两条泵 ≈30fps
+/// 上限、反馈延迟 ≈单发往返。连接判死自动重开（页面还在就恢复）；页面
+/// 关闭/Chrome 死亡后连不上，泵最终退场
+fn spawn_shot_pumps(
+    port: u16,
+    target_id: &str,
+    frame_tx: tokio::sync::mpsc::Sender<String>,
+    pumps: usize,
+) {
+    let ws_url = format!("ws://127.0.0.1:{port}/devtools/page/{target_id}");
+    for _ in 0..pumps {
+        let ws_url = ws_url.clone();
+        let frame_tx = frame_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                if run_shot_pump(&ws_url, &frame_tx).await.is_none() {
+                    return; // 连接建立失败：target 没了，退场
+                }
+                tracing::warn!("截图泵连接判死，重开连接");
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        });
+    }
+}
+
+/// 一条泵的一次完整连接：Some(()) = 连接断开（判死/对端断，上层重开）；
+/// None = 连不上 target（页面没了，最终退场）
+async fn run_shot_pump(ws_url: &str, frame_tx: &tokio::sync::mpsc::Sender<String>) -> Option<()> {
+    let Ok((ws, _)) = tokio_tungstenite::connect_async(ws_url).await else {
+        return None;
+    };
+    let (mut sink, mut stream) = ws.split();
+    // 连续无回包计数：3s 一计，连续 5 次（15s）才判定连接真死。
+    // colab 这类重页面截图偶发 >3s（合成器忙），一次超时就退 = 画面死
+    //（实测账号 7 的 colab 上 3 帧后泵全退的坑）。判死期间不重发：还在
+    // 等上一张的回包，stream 继续读即可
+    let mut miss = 0u32;
+    loop {
+        if miss == 0 {
+            if sink
+                .send(WsMessage::text(
+                    json!({
+                        "id": next_id(),
+                        "method": "Page.captureScreenshot",
+                        "params": { "format": "jpeg", "quality": 55 },
+                    })
+                    .to_string(),
+                ))
+                .await
+                .is_err()
+            {
+                return Some(());
+            }
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(3), stream.next()).await {
+            Ok(Some(Ok(WsMessage::Text(text)))) => {
+                let frame: Value = match serde_json::from_str(&text) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                if let Some(data) = frame.get("result").and_then(|r| r["data"].as_str()) {
+                    miss = 0;
+                    let payload = json!({
+                        "type": "frame",
+                        "data": data,
+                        "w": 393,
+                        "h": 917,
+                        "t": now_ms(),
+                    });
+                    if frame_tx.try_send(payload.to_string()).is_err() {
+                        // 通道满 = 面板消化慢：丢帧继续，绝不退场
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => {
+                miss += 1;
+                if miss >= 5 {
+                    return Some(()); // 判死：上层重开连接
+                }
+            }
+        }
+    }
+}
+
+/// 本地毫秒时间戳：帧自带的序号，前端用来挡乱序回包（旧帧后到直接丢）
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn next_id() -> i64 {
     use std::sync::atomic::{AtomicI64, Ordering};
     static NEXT: AtomicI64 = AtomicI64::new(1);
@@ -318,4 +735,234 @@ async fn browser_ws_url(port: u16) -> Result<String, String> {
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| "调试端点缺少 webSocketDebuggerUrl".to_string())
+}
+
+/// 探测浏览器里是否已有活的 Google 登录态（SID 与 SAPISID 都在且有值）。
+///
+/// spawn 之后立刻问 CDP：持久 profile 的账号，Chrome 自己从 SQLite 恢复的
+/// 加密 cookie 才是权威，jar.json 只是某一刻的明文快照。此前不区分场景一律
+/// 「清场再注入」，等于删掉 profile 里几十条合法 cookie、换回三十条裸值，
+/// Google 判定状态不一致直接跳 CookieMismatch——登录态没救回来，还把原本
+/// 好的那份弄丢了。所以注入前先探这个，活着就别动它。
+pub async fn has_live_session(port: u16) -> bool {
+    // spawn 刚返回时 profile 可能还在从库里装载，多试两次
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let Ok(ws_url) = browser_ws_url(port).await else {
+            continue;
+        };
+        let Ok((browser, _)) = tokio_tungstenite::connect_async(&ws_url).await else {
+            continue;
+        };
+        let (mut sink, mut stream) = browser.split();
+        let reply = rpc(&mut sink, &mut stream, None, "Storage.getCookies", json!({})).await;
+        let _ = sink.close().await;
+        let Some(cookies) = reply.get("result").and_then(|r| r["cookies"].as_array()) else {
+            continue;
+        };
+        let alive = |name: &str| {
+            cookies.iter().any(|cookie| {
+                cookie["name"].as_str() == Some(name)
+                    && cookie["domain"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("google")
+                    && !cookie["value"].as_str().unwrap_or_default().is_empty()
+            })
+        };
+        return alive("SID") && alive("SAPISID");
+    }
+    false
+}
+
+/// 收割登录 cookies（browser 级 `Storage.getCookies`，一问一答短连）：
+/// .google.com 域下三段主力齐全才返回 Some（= 登录成功），否则 None。
+/// 转正判定就靠它——临时会话轮询到 Some 即停浏览器、迁 profile、落台账。
+pub async fn harvest_cookies(port: u16) -> Result<Option<super::model::CookieJar>, String> {
+    let ws_url = browser_ws_url(port).await?;
+    let (browser, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .map_err(|e| format!("CDP 连接失败: {e}"))?;
+    let (mut sink, mut stream) = browser.split();
+    let reply = rpc(
+        &mut sink,
+        &mut stream,
+        None,
+        "Storage.getCookies",
+        json!({}),
+    )
+    .await;
+    let _ = sink.close().await;
+    let cookies = reply
+        .get("result")
+        .and_then(|r| r["cookies"].as_array())
+        .ok_or_else(|| "cookie 响应异常".to_string())?;
+    let pick = |name: &str| {
+        cookies
+            .iter()
+            .find(|c| {
+                c["name"].as_str() == Some(name)
+                    && c["domain"].as_str().unwrap_or_default().contains("google")
+            })
+            .and_then(|c| c["value"].as_str())
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    let jar = super::model::CookieJar {
+        sapisid: pick("SAPISID"),
+        secure_1psid: pick("__Secure-1PSID"),
+        secure_3psid: pick("__Secure-3PSID"),
+        // 其余 google 域段（SID/HSID/SSID/1PAPISID…）全进 extra：SSO 注回
+        // 时多带一段是一段，登录态更稳
+        extra: {
+            let mut extra = std::collections::BTreeMap::new();
+            for c in cookies.iter() {
+                let name = c["name"].as_str().unwrap_or_default();
+                let domain = c["domain"].as_str().unwrap_or_default();
+                if !domain.contains("google") || name.is_empty() {
+                    continue;
+                }
+                if matches!(name, "SAPISID" | "__Secure-1PSID" | "__Secure-3PSID") {
+                    continue;
+                }
+                if let Some(value) = c["value"].as_str() {
+                    extra.insert(name.to_string(), value.to_string());
+                }
+            }
+            extra
+        },
+        saved_at: super::handlers::now_secs(),
+        ..Default::default()
+    };
+    Ok(if jar.is_complete() { Some(jar) } else { None })
+}
+
+/// 把罐里的 Google 登录段注回 Chrome（spawn 后）——SSO 直接生效，colab 打开
+/// 就是已登录态。
+///
+/// 两条硬规则（都是实测踩出来的）：
+/// 1. **先清场再注**：旧会话残留（尤其失效 PSID）会让 Google 判「已在其他
+///    标签页上退出登录」，colab 一打开就弹 reauth 卡，点登录也走不出去。
+/// 2. **逐条注入、按前缀定域**：`__Host-*` 前缀必须 host-only（不能带 domain），
+///    打包成 `.google.com` 会被 Chrome 整包拒绝（`-32602 Invalid cookie fields`），
+///    连带三段主力和所有 extra 一起丢——罐白收，用户每次都是未登录。
+pub async fn inject_jar(port: u16, jar: &super::model::CookieJar) -> Result<(), String> {
+    let ws_url = browser_ws_url(port).await?;
+    let (browser, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .map_err(|e| format!("CDP 连接失败: {e}"))?;
+    let (mut sink, mut stream) = browser.split();
+
+    clear_google_cookies(&mut sink, &mut stream).await;
+
+    let expires = super::handlers::now_secs() as i64 + 180 * 24 * 3600;
+    let mut items: Vec<(String, String, bool)> = vec![
+        ("SAPISID".to_string(), jar.sapisid.clone(), false),
+        ("__Secure-1PSID".to_string(), jar.secure_1psid.clone(), true),
+        ("__Secure-3PSID".to_string(), jar.secure_3psid.clone(), true),
+    ];
+    for (name, value) in &jar.extra {
+        items.push((name.clone(), value.clone(), true));
+    }
+
+    let mut rejected: Vec<String> = Vec::new();
+    let mut injected = 0usize;
+    for (name, value, http_only) in &items {
+        if value.is_empty() {
+            continue;
+        }
+        let cookie = cookie_param(name, value, *http_only, expires);
+        let reply = rpc(
+            &mut sink,
+            &mut stream,
+            None,
+            "Storage.setCookies",
+            json!({ "cookies": [cookie] }),
+        )
+        .await;
+        match reply.get("error") {
+            Some(error) => rejected.push(format!("{name}: {error}")),
+            None => injected += 1,
+        }
+    }
+    let _ = sink.close().await;
+    if !rejected.is_empty() {
+        tracing::warn!(
+            injected,
+            rejected = rejected.len(),
+            first = %rejected.join("; "),
+            "部分 cookie 注入被拒（其余照常，profile 兜底）"
+        );
+    }
+    if injected == 0 {
+        return Err("cookie 注入全数被拒".to_string());
+    }
+    Ok(())
+}
+
+/// CDP `CookieParam`：`__Host-` 前缀只能 host-only（用 url 定 host、不带 domain），
+/// 其余统一 `.google.com` 域。`__Secure-` 前缀要求 secure，本来就都给了 true。
+fn cookie_param(name: &str, value: &str, http_only: bool, expires: i64) -> Value {
+    if name.starts_with("__Host-") {
+        json!({
+            "name": name,
+            "value": value,
+            "url": "https://accounts.google.com/",
+            "path": "/",
+            "secure": true,
+            "httpOnly": http_only,
+            "expires": expires,
+        })
+    } else {
+        json!({
+            "name": name,
+            "value": value,
+            "domain": ".google.com",
+            "path": "/",
+            "secure": true,
+            "httpOnly": http_only,
+            "expires": expires,
+        })
+    }
+}
+
+/// 注入前清掉所有 Google 域旧 cookie（.google.com / accounts / colab / youtube）。
+/// 只清 google 家族：这台浏览器就是拿来登 Google 的，不留别家状态才干净。
+async fn clear_google_cookies(
+    sink: &mut futures_util::stream::SplitSink<CdpStream, WsMessage>,
+    stream: &mut futures_util::stream::SplitStream<CdpStream>,
+) {
+    let reply = rpc(sink, stream, None, "Storage.getCookies", json!({})).await;
+    let Some(cookies) = reply.get("result").and_then(|r| r["cookies"].as_array()) else {
+        return;
+    };
+    let victims: Vec<(String, String, String)> = cookies
+        .iter()
+        .filter(|cookie| {
+            let domain = cookie["domain"].as_str().unwrap_or_default();
+            domain.contains("google") || domain.contains("colab") || domain.contains("youtube")
+        })
+        .filter_map(|cookie| {
+            Some((
+                cookie["name"].as_str()?.to_string(),
+                cookie["domain"].as_str()?.to_string(),
+                cookie["path"].as_str().unwrap_or("/").to_string(),
+            ))
+        })
+        .collect();
+    for (name, domain, path) in &victims {
+        let _ = rpc(
+            sink,
+            stream,
+            None,
+            "Storage.deleteCookies",
+            json!({ "name": name, "domain": domain, "path": path }),
+        )
+        .await;
+    }
+    if !victims.is_empty() {
+        tracing::info!(count = victims.len(), "注入前清场：旧 Google cookie 已清");
+    }
 }

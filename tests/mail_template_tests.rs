@@ -15,7 +15,10 @@ fn no_template_fields_falls_back_to_defaults() {
     assert!(body.contains("你的天庭验证码：012345"));
     assert!(body.contains("15 分钟内有效"));
     assert!(body.contains("For tester | TianTing"));
-    assert!(!body.contains("{code}") && !body.contains("{name}"), "占位符必须被替换掉");
+    assert!(
+        !body.contains("{code}") && !body.contains("{name}"),
+        "占位符必须被替换掉"
+    );
 }
 
 #[test]
@@ -51,7 +54,6 @@ fn subject_override_alone_keeps_default_body() {
     assert_eq!(template.body_template, DEFAULT_BODY_TEMPLATE);
 }
 
-
 #[test]
 fn default_template_ships_both_html_cards_with_code() {
     let template = MailTemplate::default();
@@ -70,8 +72,12 @@ fn default_template_ships_both_html_cards_with_code() {
 #[test]
 fn render_html_selects_by_daytime() {
     let template = MailTemplate::default();
-    let dark = template.render_html("111111", "tester", false).expect("dark card");
-    let light = template.render_html("111111", "tester", true).expect("light card");
+    let dark = template
+        .render_html("111111", "tester", false)
+        .expect("dark card");
+    let light = template
+        .render_html("111111", "tester", true)
+        .expect("light card");
     assert!(dark.contains("#16161f") && !dark.contains("#f8f4ed"));
     assert!(light.contains("#f8f4ed") && !light.contains("#16161f"));
     assert!(dark.contains("111111") && light.contains("111111"));
@@ -85,11 +91,18 @@ fn html_only_cards_fall_back_to_each_other() {
     let mut template = MailTemplate::default();
     template.html_light = None;
     assert_eq!(
-        template.render_html("222222", "tester", true).expect("falls back to dark"),
-        template.render_html("222222", "tester", false).expect("dark")
+        template
+            .render_html("222222", "tester", true)
+            .expect("falls back to dark"),
+        template
+            .render_html("222222", "tester", false)
+            .expect("dark")
     );
     template.html_dark = None;
-    assert!(template.render_html("222222", "tester", false).is_none(), "两层都空则只发纯文本");
+    assert!(
+        template.render_html("222222", "tester", false).is_none(),
+        "两层都空则只发纯文本"
+    );
 }
 
 #[test]
@@ -102,23 +115,42 @@ fn config_html_must_carry_code_placeholder() {
 #[test]
 fn daytime_rule_matches_login_page_window() {
     use chrono::Utc;
-    let at = |hour: u32, min: u32, sec: u32| {
-        Utc.with_ymd_and_hms(2026, 10, 1, hour, min, sec).unwrap()
-    };
+    let at =
+        |hour: u32, min: u32, sec: u32| Utc.with_ymd_and_hms(2026, 10, 1, hour, min, sec).unwrap();
     // 北京时间 = UTC+8；07:30–18:00 为白天
-    assert!(!tianting::domains::mail::is_daytime_for(at(23, 29, 59)), "北京 07:29:59");
-    assert!(tianting::domains::mail::is_daytime_for(at(23, 30, 0)), "北京 07:30:00 起为白天");
-    assert!(tianting::domains::mail::is_daytime_for(at(9, 59, 59)), "北京 17:59:59 仍为白天");
-    assert!(!tianting::domains::mail::is_daytime_for(at(10, 0, 0)), "北京 18:00:00 起为夜晚");
+    assert!(
+        !tianting::domains::mail::is_daytime_for(at(23, 29, 59)),
+        "北京 07:29:59"
+    );
+    assert!(
+        tianting::domains::mail::is_daytime_for(at(23, 30, 0)),
+        "北京 07:30:00 起为白天"
+    );
+    assert!(
+        tianting::domains::mail::is_daytime_for(at(9, 59, 59)),
+        "北京 17:59:59 仍为白天"
+    );
+    assert!(
+        !tianting::domains::mail::is_daytime_for(at(10, 0, 0)),
+        "北京 18:00:00 起为夜晚"
+    );
 }
-
 
 #[test]
 fn display_name_resolution_prefers_username_then_email_then_default() {
     use tianting::domains::mail::resolve_display_name;
-    assert_eq!(resolve_display_name(Some("苏迁安"), "12345678@qq.com"), "苏迁安");
-    assert_eq!(resolve_display_name(Some("  空格名  "), "12345678@qq.com"), "空格名");
-    assert_eq!(resolve_display_name(Some("   "), "coolname@qq.com"), "coolname");
+    assert_eq!(
+        resolve_display_name(Some("苏迁安"), "12345678@qq.com"),
+        "苏迁安"
+    );
+    assert_eq!(
+        resolve_display_name(Some("  空格名  "), "12345678@qq.com"),
+        "空格名"
+    );
+    assert_eq!(
+        resolve_display_name(Some("   "), "coolname@qq.com"),
+        "coolname"
+    );
     assert_eq!(resolve_display_name(None, "coolname@qq.com"), "coolname");
     assert_eq!(resolve_display_name(None, "12345678@qq.com"), "陌路人");
     assert_eq!(resolve_display_name(None, "abcdef@qq.com"), "abcdef");
@@ -130,9 +162,22 @@ fn display_name_resolution_prefers_username_then_email_then_default() {
 fn long_or_control_names_are_sanitized() {
     use tianting::domains::mail::resolve_display_name;
     let long = "a".repeat(50);
-    assert_eq!(resolve_display_name(Some(&long), "x@qq.com").chars().count(), 32);
-    assert_eq!(resolve_display_name(Some("两
-行"), "x@qq.com"), "两行");
+    assert_eq!(
+        resolve_display_name(Some(&long), "x@qq.com")
+            .chars()
+            .count(),
+        32
+    );
+    assert_eq!(
+        resolve_display_name(
+            Some(
+                "两
+行"
+            ),
+            "x@qq.com"
+        ),
+        "两行"
+    );
 }
 
 #[test]
@@ -152,7 +197,9 @@ fn html_render_escapes_user_display_name() {
 #[test]
 fn footer_carries_current_year() {
     let template = MailTemplate::default();
-    let html = template.render_html("111111", "tester", false).expect("card");
+    let html = template
+        .render_html("111111", "tester", false)
+        .expect("card");
     let year = chrono::Utc::now().year().to_string();
     assert!(html.contains(&format!("For tester | TianTing © {year}")));
 }
@@ -183,8 +230,13 @@ fn config_can_override_preheader_with_placeholders() {
     let template = MailTemplate::from_config(&data)
         .expect("valid")
         .expect("present");
-    assert_eq!(template.subject, DEFAULT_SUBJECT, "只配 preheader 不影响其他字段");
-    let html = template.render_html("654321", "tester", false).expect("card");
+    assert_eq!(
+        template.subject, DEFAULT_SUBJECT,
+        "只配 preheader 不影响其他字段"
+    );
+    let html = template
+        .render_html("654321", "tester", false)
+        .expect("card");
     assert!(html.contains("来自天庭的654321通行凭证，致tester"));
     assert!(
         !html.contains("{code}"),

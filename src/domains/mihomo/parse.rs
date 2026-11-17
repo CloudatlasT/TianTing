@@ -63,7 +63,9 @@ fn parse_clash(value: &serde_yaml::Value) -> Result<Payload, String> {
     };
     let mut nodes = Vec::new();
     for proxy in proxies.iter().take(MAX_NODES) {
-        let Some(node) = clash_node(proxy) else { continue };
+        let Some(node) = clash_node(proxy) else {
+            continue;
+        };
         let name = unique_name(node.name, &mut names_seen);
         nodes.push(NodeOut { name, ..node });
     }
@@ -85,7 +87,11 @@ fn clash_node(proxy: &serde_yaml::Value) -> Option<NodeOut> {
     let mapping = proxy.as_mapping()?;
     let name = mapping.get(yaml_str("name"))?.as_str()?.trim().to_string();
     let protocol_raw = mapping.get(yaml_str("type"))?.as_str()?.trim().to_string();
-    let server = mapping.get(yaml_str("server"))?.as_str()?.trim().to_string();
+    let server = mapping
+        .get(yaml_str("server"))?
+        .as_str()?
+        .trim()
+        .to_string();
     let port = yaml_u16(mapping.get(yaml_str("port"))?)?;
     // port=0 与内核配置生成（config::usable_proxy）同口径剔除：
     // 展示集必须和内核节点集一致，否则重名顺延会错位
@@ -117,7 +123,11 @@ fn clash_group(group: &serde_yaml::Value) -> Option<GroupOut> {
     if name.is_empty() || members.is_empty() {
         return None;
     }
-    Some(GroupOut { name, gtype, members })
+    Some(GroupOut {
+        name,
+        gtype,
+        members,
+    })
 }
 
 fn yaml_str(key: &str) -> serde_yaml::Value {
@@ -157,14 +167,19 @@ fn parse_uri_list(text: &str) -> Result<Payload, String> {
         if nodes.len() >= MAX_NODES {
             break;
         }
-        let Some(node) = parse_uri(line.trim()) else { continue };
+        let Some(node) = parse_uri(line.trim()) else {
+            continue;
+        };
         let name = unique_name(node.name, &mut names_seen);
         nodes.push(NodeOut { name, ..node });
     }
     if nodes.is_empty() {
         return Err("订阅里没有可识别的节点链接".to_string());
     }
-    Ok(Payload { nodes, groups: Vec::new() })
+    Ok(Payload {
+        nodes,
+        groups: Vec::new(),
+    })
 }
 
 /// 单条链接：vmess 是纯 base64 JSON，单独走一档；其余是
@@ -198,7 +213,9 @@ fn parse_share_link(scheme: &str, rest: &str) -> Option<NodeOut> {
         }
     }
     for candidate in &candidates {
-        let Some((host, port)) = host_port_of(candidate) else { continue };
+        let Some((host, port)) = host_port_of(candidate) else {
+            continue;
+        };
         let name = fragment
             .clone()
             .filter(|name| !name.trim().is_empty())
@@ -245,7 +262,11 @@ fn parse_vmess(rest: &str) -> Option<NodeOut> {
 /// `userinfo@host:port`（剥 `?ed=2048` 一类参数，认 IPv6 字面量）。
 fn host_port_of(body: &str) -> Option<(String, u16)> {
     let core = body.split('?').next().unwrap_or(body);
-    let hostport = core.rsplit_once('@').map(|(_, tail)| tail).unwrap_or(core).trim();
+    let hostport = core
+        .rsplit_once('@')
+        .map(|(_, tail)| tail)
+        .unwrap_or(core)
+        .trim();
     if hostport.is_empty() {
         return None;
     }
@@ -253,7 +274,10 @@ fn host_port_of(body: &str) -> Option<(String, u16)> {
         let host = hostport[..=close]
             .trim_matches(|c| c == '[' || c == ']')
             .to_string();
-        let port = hostport[close + 1..].trim_start_matches(':').parse::<u16>().ok()?;
+        let port = hostport[close + 1..]
+            .trim_start_matches(':')
+            .parse::<u16>()
+            .ok()?;
         return Some((host, port));
     }
     let (host, port_text) = hostport.rsplit_once(':')?;
@@ -319,7 +343,10 @@ fn extract_rate(name: &str) -> Option<f64> {
     if digits.is_empty() || digits.ends_with('.') {
         return None;
     }
-    digits.parse::<f64>().ok().filter(|rate| rate.is_finite() && *rate >= 0.0)
+    digits
+        .parse::<f64>()
+        .ok()
+        .filter(|rate| rate.is_finite() && *rate >= 0.0)
 }
 
 /// 百分号解码（节点名走 fragment）：%XX 还原；'+' 保留原义。
@@ -393,8 +420,7 @@ rules:
     fn parses_base64_uri_list() {
         let list = "trojan://pass@hk.example.com:443?sni=x#HK%20 Tro-0.5倍率\nvless://uuid@jp.example.com:8443?type=ws#JP\nss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@sg.example.com:8388#SG\n";
         let encoded = base64::engine::general_purpose::STANDARD.encode(list);
-        let payload =
-            parse_subscription(encoded.as_bytes()).expect("parses base64 list");
+        let payload = parse_subscription(encoded.as_bytes()).expect("parses base64 list");
         assert_eq!(payload.nodes.len(), 3);
         assert_eq!(payload.nodes[0].protocol, "Trojan");
         assert_eq!(payload.nodes[0].port, 443);
@@ -405,7 +431,8 @@ rules:
     #[test]
     fn parses_legacy_full_base64_ss() {
         // ss://BASE64(aes-256-gcm:password@1.2.3.4:8388)#名字
-        let inner = base64::engine::general_purpose::STANDARD.encode("aes-256-gcm:password@1.2.3.4:8388");
+        let inner =
+            base64::engine::general_purpose::STANDARD.encode("aes-256-gcm:password@1.2.3.4:8388");
         let line = format!("ss://{inner}#Legacy");
         let payload = parse_subscription(line.as_bytes()).expect("parses legacy ss");
         assert_eq!(payload.nodes[0].server, "1.2.3.4");
@@ -417,7 +444,8 @@ rules:
     fn parses_vmess_base64_json() {
         let json = r#"{"ps":"JP-VM-2.0倍率","add":"jp.example.com","port":"10015","id":"x"}"#;
         let encoded = base64::engine::general_purpose::URL_SAFE.encode(json);
-        let payload = parse_subscription(format!("vmess://{encoded}").as_bytes()).expect("parses vmess");
+        let payload =
+            parse_subscription(format!("vmess://{encoded}").as_bytes()).expect("parses vmess");
         assert_eq!(payload.nodes[0].protocol, "VMess");
         assert_eq!(payload.nodes[0].port, 10015);
         assert_eq!(payload.nodes[0].rate, Some(2.0));
@@ -430,7 +458,11 @@ rules:
     - { name: Same, type: trojan, server: b.example.com, port: 2 }
     - { name: Same, type: trojan, server: c.example.com, port: 3 }"#;
         let payload = parse_subscription(body.as_bytes()).expect("parses");
-        let names: Vec<_> = payload.nodes.iter().map(|node| node.name.as_str()).collect();
+        let names: Vec<_> = payload
+            .nodes
+            .iter()
+            .map(|node| node.name.as_str())
+            .collect();
         assert_eq!(names, vec!["Same", "Same 2", "Same 3"]);
     }
 

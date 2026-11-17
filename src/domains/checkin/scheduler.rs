@@ -12,10 +12,9 @@ pub fn spawn(store: Arc<CheckinStore>) {
         let today = rules::beijing_today();
         let now = rules::beijing_now().to_rfc3339();
         let catch_up_store = store.clone();
-        let catch_up = tokio::task::spawn_blocking(move || {
-            catch_up_store.catch_up_if_needed(&today, &now)
-        })
-        .await;
+        let catch_up =
+            tokio::task::spawn_blocking(move || catch_up_store.catch_up_if_needed(&today, &now))
+                .await;
         match catch_up {
             Ok(Ok(true)) => tracing::info!("签到域：启动补偿结算完成"),
             Ok(Ok(false)) => {}

@@ -18,46 +18,28 @@ fn key(name: &str) -> Value {
 }
 
 /// 从订阅原文生成最小可用配置：
-/// `proxies` 原样保留（只做重名顺延），控制器绑回环，入站全关。
+/// `proxies` 原样保留（只做重名顺延），控制器绑回环。
+/// `mixed_port > 0`（槽位内核）：开本地代理入站供账号浏览器拨出，
+/// rules 走 SLOT 选择组（per-slot 换节点只动控制器，不重载不重启）；
+/// `mixed_port = 0`（全局巡测内核）：入站全关，全直连——只当控制器用。
 /// `interface` 是物理出口网卡：宿主机开着 TUN（如 FlClash）时，内核的
 /// 流量不绑网卡会被拦进宿主代理隧道，测出来的就不是节点延迟了。
 /// mihomo 自己的 auto-detect-interface 会跟着 ip rule 检测到 TUN 虚拟
 /// 网卡（等于没绕开），所以这里显式给主表默认路由的网卡。
 /// `hosts` 是节点入口域名的手工解析（机场域名在公共 DNS 上挂掉时，
 /// 由宿主代理的控制器兜底提供），mihomo 会优先用它拨节点。
+/// 槽位模式的选择组名 `SLOT`——每个槽位内核各自独立，互不干扰。
+pub const SLOT_GROUP: &str = "SLOT";
+
 pub fn build_config(
     raw: &str,
     controller_port: u16,
     secret: &str,
     interface: Option<&str>,
     hosts: &[(String, String)],
+    mixed_port: u16,
 ) -> Result<String, String> {
-    let value: Value =
-        serde_yaml::from_str(raw).map_err(|error| format!("订阅不是合法 YAML：{error}"))?;
-    let Some(proxies) = value.get("proxies").and_then(Value::as_sequence) else {
-        return Err("订阅里没有 proxies（base64 链接列表暂不支持作为内核配置）".to_string());
-    };
-
-    let mut seen = HashSet::new();
-    let mut nodes = Vec::new();
-    for proxy in proxies.iter().take(MAX_PROXIES) {
-        let Some(mapping) = usable_proxy(proxy) else {
-            continue;
-        };
-        let mut mapping = mapping;
-        let name = mapping
-            .get(key("name"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let unique = unique_name(name, &mut seen);
-        mapping.insert(key("name"), Value::String(unique));
-        nodes.push(Value::Mapping(mapping));
-    }
-    if nodes.is_empty() {
-        return Err("订阅里没有可用的 proxies".to_string());
-    }
+    let (nodes, node_names) = collect_nodes(raw)?;
 
     let mut tun = Mapping::new();
     tun.insert(key("enable"), Value::Bool(false));
@@ -82,7 +64,7 @@ pub fn build_config(
     );
 
     let mut config = Mapping::new();
-    config.insert(key("mixed-port"), Value::from(0u64));
+    config.insert(key("mixed-port"), Value::from(mixed_port as u64));
     config.insert(key("allow-lan"), Value::Bool(false));
     config.insert(key("bind-address"), Value::String("127.0.0.1".to_string()));
     if !hosts.is_empty() {
@@ -113,13 +95,67 @@ pub fn build_config(
     config.insert(key("tun"), Value::Mapping(tun));
     config.insert(key("dns"), Value::Mapping(dns));
     config.insert(key("proxies"), Value::Sequence(nodes));
-    config.insert(
-        key("rules"),
-        Value::Sequence(vec![Value::String("MATCH,DIRECT".to_string())]),
-    );
+
+    // 槽位内核：SLOT 选择组兜住全部节点，MATCH 全量走它——换节点 =
+    // 控制器一次 select，配置与进程纹丝不动。巡测内核：全直连。
+    if mixed_port > 0 {
+        let mut group = Mapping::new();
+        group.insert(key("name"), Value::String(SLOT_GROUP.to_string()));
+        group.insert(key("type"), Value::String("select".to_string()));
+        group.insert(
+            key("proxies"),
+            Value::Sequence(node_names.into_iter().map(Value::String).collect()),
+        );
+        config.insert(
+            key("proxy-groups"),
+            Value::Sequence(vec![Value::Mapping(group)]),
+        );
+        config.insert(
+            key("rules"),
+            Value::Sequence(vec![Value::String(format!("MATCH,{SLOT_GROUP}"))]),
+        );
+    } else {
+        config.insert(
+            key("rules"),
+            Value::Sequence(vec![Value::String("MATCH,DIRECT".to_string())]),
+        );
+    }
 
     serde_yaml::to_string(&Value::Mapping(config))
         .map_err(|error| format!("内核配置序列化失败：{error}"))
+}
+
+/// 订阅原文 → (去重后的节点映射列表, 节点名列表)。build_config 与
+/// 槽位节点校验共用一份口径（重名顺延后的唯一名）。
+fn collect_nodes(raw: &str) -> Result<(Vec<Value>, Vec<String>), String> {
+    let value: Value =
+        serde_yaml::from_str(raw).map_err(|error| format!("订阅不是合法 YAML：{error}"))?;
+    let Some(proxies) = value.get("proxies").and_then(Value::as_sequence) else {
+        return Err("订阅里没有 proxies（base64 链接列表暂不支持作为内核配置）".to_string());
+    };
+    let mut seen = HashSet::new();
+    let mut node_names = Vec::new();
+    let mut nodes = Vec::new();
+    for proxy in proxies.iter().take(MAX_PROXIES) {
+        let Some(mapping) = usable_proxy(proxy) else {
+            continue;
+        };
+        let mut mapping = mapping;
+        let name = mapping
+            .get(key("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let unique = unique_name(name, &mut seen);
+        mapping.insert(key("name"), Value::String(unique.clone()));
+        node_names.push(unique);
+        nodes.push(Value::Mapping(mapping));
+    }
+    if nodes.is_empty() {
+        return Err("订阅里没有可用的 proxies".to_string());
+    }
+    Ok((nodes, node_names))
 }
 
 /// 收集订阅里所有节点的入口域名（去重、跳过已写死 IP 的）。
@@ -177,7 +213,7 @@ proxy-groups:
 
     #[test]
     fn keeps_full_proxy_fields() {
-        let text = build_config(BODY, 19090, "s3cret", None, &[]).expect("builds");
+        let text = build_config(BODY, 19090, "s3cret", None, &[], 0).expect("builds");
         assert!(text.contains("password: secret"));
         assert!(text.contains("sni: d1.example.com"));
         assert!(text.contains("uuid: abc"));
@@ -185,7 +221,7 @@ proxy-groups:
 
     #[test]
     fn writes_minimal_controller_and_disables_inbound() {
-        let text = build_config(BODY, 19090, "s3cret", None, &[]).expect("builds");
+        let text = build_config(BODY, 19090, "s3cret", None, &[], 0).expect("builds");
         let value: Value = serde_yaml::from_str(&text).expect("yaml");
         assert_eq!(
             value.get("external-controller").and_then(Value::as_str),
@@ -211,6 +247,48 @@ proxy-groups:
                 .map(Vec::len),
             Some(2)
         );
+        // 巡测内核：全直连、无选择组
+        assert_eq!(
+            value.get("rules").and_then(Value::as_sequence).map(|r| r
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()),
+            Some(vec!["MATCH,DIRECT".to_string()])
+        );
+        assert!(value.get("proxy-groups").is_none());
+    }
+
+    #[test]
+    fn slot_mode_opens_inbound_and_routes_through_group() {
+        let text = build_config(BODY, 19091, "s3cret", None, &[], 29211).expect("builds");
+        let value: Value = serde_yaml::from_str(&text).expect("yaml");
+        assert_eq!(value.get("mixed-port").and_then(Value::as_u64), Some(29211));
+        assert_eq!(
+            value.get("rules").and_then(Value::as_sequence).map(|r| r
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()),
+            Some(vec!["MATCH,SLOT".to_string()])
+        );
+        let groups = value
+            .get("proxy-groups")
+            .and_then(Value::as_sequence)
+            .expect("SLOT group");
+        assert_eq!(groups.len(), 1);
+        let group = groups[0].as_mapping().unwrap();
+        assert_eq!(group.get(key("name")).and_then(Value::as_str), Some("SLOT"));
+        assert_eq!(
+            group.get(key("type")).and_then(Value::as_str),
+            Some("select")
+        );
+        let members = group
+            .get(key("proxies"))
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert_eq!(members.len(), 2, "SLOT 组兜住全部节点");
+        assert_eq!(members[0].as_str(), Some("HK-TEST-02-1.0倍率"));
     }
 
     #[test]
@@ -219,7 +297,7 @@ proxy-groups:
   - { name: Same, type: trojan, server: a.example.com, port: 1 }
   - { name: Same, type: trojan, server: b.example.com, port: 2 }
   - { name: Same, type: trojan, server: c.example.com, port: 3 }"#;
-        let text = build_config(body, 19090, "x", None, &[]).expect("builds");
+        let text = build_config(body, 19090, "x", None, &[], 0).expect("builds");
         let value: Value = serde_yaml::from_str(&text).expect("yaml");
         let names: Vec<_> = value
             .get("proxies")
@@ -239,11 +317,11 @@ proxy-groups:
 
     #[test]
     fn rejects_non_clash_bodies() {
-        assert!(build_config("aGVsbG8=", 19090, "x", None, &[]).is_err());
-        assert!(build_config("proxies: []", 19090, "x", None, &[]).is_err());
-        assert!(build_config("", 19090, "x", None, &[]).is_err());
+        assert!(build_config("aGVsbG8=", 19090, "x", None, &[], 0).is_err());
+        assert!(build_config("proxies: []", 19090, "x", None, &[], 0).is_err());
+        assert!(build_config("", 19090, "x", None, &[], 0).is_err());
         let incomplete = "proxies:\n  - { name: A, type: trojan }\n";
-        assert!(build_config(incomplete, 19090, "x", None, &[]).is_err());
+        assert!(build_config(incomplete, 19090, "x", None, &[], 0).is_err());
     }
 
     #[test]
@@ -257,6 +335,7 @@ proxy-groups:
                 "hk02.speedtest.ctcxianyu.com".to_string(),
                 "82.163.168.254".to_string(),
             )],
+            0,
         )
         .expect("builds");
         let value: Value = serde_yaml::from_str(&text).expect("yaml");
@@ -270,7 +349,7 @@ proxy-groups:
                 .and_then(Value::as_str),
             Some("82.163.168.254")
         );
-        let text = build_config(BODY, 19090, "s3cret", None, &[]).expect("builds");
+        let text = build_config(BODY, 19090, "s3cret", None, &[], 0).expect("builds");
         assert!(!text.contains("hosts:"));
     }
 
@@ -286,10 +365,11 @@ proxy-groups:
 
     #[test]
     fn pins_explicit_interface_when_detected() {
-        let text = build_config(BODY, 19090, "s3cret", Some("enp0s20f0u7"), &[]).expect("builds");
+        let text =
+            build_config(BODY, 19090, "s3cret", Some("enp0s20f0u7"), &[], 0).expect("builds");
         assert!(text.contains("interface-name: enp0s20f0u7"));
         assert!(!text.contains("auto-detect-interface"));
-        let text = build_config(BODY, 19090, "s3cret", None, &[]).expect("builds");
+        let text = build_config(BODY, 19090, "s3cret", None, &[], 0).expect("builds");
         assert!(text.contains("auto-detect-interface: true"));
         assert!(!text.contains("interface-name"));
     }

@@ -9,8 +9,8 @@ use tianting::domains::checkin::CheckinStore;
 use tianting::domains::docs::DocsStore;
 use tianting::domains::hosting::HostingState;
 use tianting::domains::identity::IdentityStore;
-use tianting::domains::mihomo::MihomoStore;
 use tianting::domains::mail::{config_path, configured_mailer};
+use tianting::domains::mihomo::MihomoStore;
 use tianting::kernel::limiter::AuthRateLimiter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
@@ -31,7 +31,10 @@ fn init_logging(log_dir: Option<PathBuf>) -> Option<tracing_appender::non_blocki
                 .init();
         }
         None => {
-            tracing_subscriber::registry().with(filter).with(console).init();
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(console)
+                .init();
         }
     }
     guard
@@ -88,7 +91,10 @@ async fn main() {
         }
     }
     let _log_guard = init_logging(log_dir);
-    let data_dir = db.parent().unwrap_or_else(|| std::path::Path::new("data")).to_path_buf();
+    let data_dir = db
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("data"))
+        .to_path_buf();
     let mihomo_core_dir = data_dir.join("mihomo");
     let mihomo_bin = mihomo_bin.unwrap_or_else(|| mihomo_core_dir.join("mihomo"));
 
@@ -159,7 +165,9 @@ async fn main() {
         tianting::domains::docs::picgo::load_config().map(Arc::new),
     ));
     match &state.docs.picgo {
-        Some(_) => tracing::info!(config = %tianting::domains::docs::picgo::config_path().display(), "图床配置已加载"),
+        Some(_) => {
+            tracing::info!(config = %tianting::domains::docs::picgo::config_path().display(), "图床配置已加载")
+        }
         None => tracing::warn!(
             config = %tianting::domains::docs::picgo::config_path().display(),
             "图床配置未找到，图片上传接口将返回 503"
@@ -180,15 +188,25 @@ async fn main() {
         tianting::domains::mihomo::CoreOptions {
             bin: mihomo_bin.clone(),
             work_dir: mihomo_core_dir,
+            mixed_port: None, // 巡测内核：入站全关
+            slot_key: None,
         },
     ));
     state.mihomo = Arc::new(tianting::domains::mihomo::MihomoState::with_core(
-        mihomo_store,
+        mihomo_store.clone(),
         core.clone(),
     ));
+    // 槽位内核池：每槽位一个 mihomo 实例（浏览器代理出口），生命周期跟会话走
+    let slots = Arc::new(tianting::domains::mihomo::SlotCores::new(
+        mihomo_store,
+        mihomo_bin,
+        data_dir.join("mihomo").join("slots"),
+    ));
+    state.mihomo_slots = slots.clone();
     core.spawn();
     state.mihomo.probe.spawn();
     let probe = state.mihomo.probe.clone();
+    let slots_shutdown = slots.clone();
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
     let router = create_router(state);

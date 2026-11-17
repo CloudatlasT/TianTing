@@ -74,9 +74,8 @@ impl BrowserRuntime {
         PathBuf::from(format!("/tmp/.X11-unix/X{n}"))
     }
 
-    /// 拉起虚拟屏（幂等）：socket 已在就当就位。
-    /// 尺寸留足 1080x2400——竖屏登录窗 720x1680 完整放下还有余量，
-    /// 手机布局的页面才不会被压成横向比例（压扁 → 前端裁切盖边的根源）。
+    /// 拉起虚拟屏（幂等）：headless 模式下已不需要（不再调用），
+    /// 仅为有头逃生门保留。
     pub async fn ensure_display(&self) -> Result<(), String> {
         if self.display_socket().exists() {
             return Ok(());
@@ -107,10 +106,30 @@ impl BrowserRuntime {
         Err("Xvfb 虚拟屏就绪超时（5s）".into())
     }
 
-    /// 拉起一个有头实例：独立 profile、独立调试口，挂在虚拟屏上。
-    /// 返回时调试口已可达。
-    pub async fn spawn(&self, profile: &Path, port: u16, headless: bool) -> Result<(), String> {
+    /// 拉起一个实例（有头，挂虚拟屏）：独立 profile、独立调试口。
+    /// 有头是 screencast 帧产出的前提——headless=new 的 compositor 只在
+    /// 页面加载初期产帧，之后静止（实测导航级变化都零帧），接屏不可用。
+    /// `proxy` = 该槽位 mihomo 内核的 mixed 端口（Some("127.0.0.1:292xx")）；
+    /// None 时兜底走 TIANTING_CHROME_PROXY（联调环境）。返回时调试口已可达。
+    pub async fn spawn(
+        &self,
+        profile: &Path,
+        port: u16,
+        headless: bool,
+        proxy: Option<&str>,
+    ) -> Result<(), String> {
         std::fs::create_dir_all(profile).map_err(|e| format!("profile 目录创建失败: {e}"))?;
+        // 禁 tab 恢复：Chrome 157 的恢复数据在 Default/Sessions/ 的
+        // Session_*/Tabs_*，旧版在 Default/ 根下（Current Session 等）。
+        // 恢复页（尤其谷歌登录页）在无 GPU 环境下渲染进程可能僵死——接屏
+        // attach 到死页 → 画面冻结、泵全判死（实测 F0D 页 CDP 连不上）。
+        // 全清后启动只有 about:blank，接屏按 URL 开干净新页
+        let default_dir = profile.join("Default");
+        let _ = std::fs::remove_dir_all(default_dir.join("Sessions"));
+        let _ = std::fs::remove_dir_all(default_dir.join("Sessions_Encrypted"));
+        for name in ["Current Session", "Current Tabs", "Last Session", "Last Tabs"] {
+            let _ = std::fs::remove_file(default_dir.join(name));
+        }
         let mut command = Command::new(self.chrome());
         command
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -125,15 +144,23 @@ impl BrowserRuntime {
             .arg("--window-size=720,1680")
             // 显式 X11：开发机若带 WAYLAND_DISPLAY，Chrome 会先试 Wayland
             .arg("--ozone-platform=x11")
-            // 有头实例挂在虚拟屏上：禁掉遮挡/后台降载，screencast 才不冻结
+            // 挂虚拟屏的实例：禁遮挡/后台降载——NativeWindowOcclusionTracker
+            // 在 Xvfb（无窗口管理器）下会误判窗口被遮挡 → compositor 停产帧
+            // → screencast 卡在旧画面（注入都生效，就是画面不推新帧）
             .arg("--disable-backgrounding-occluded-windows")
             .arg("--disable-renderer-backgrounding")
             .arg("--disable-background-timer-throttling")
+            .arg("--disable-features=NativeWindowOcclusionTracker,CalculateNativeWinOcclusion")
+            // screencast 帧输出只跟这个 flag（实测 Emulation 的 DPR 不影响
+            // 帧尺寸，帧恒 CSS 尺寸）——2 倍帧 = 取景框物理分辨率
+            .arg("--force-device-scale-factor=2")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("XDG_SESSION_TYPE");
-        // 本机联调谷歌需要代理时注入（机房直连环境不用设）：
-        // TIANTING_CHROME_PROXY=host:port
-        if let Ok(proxy) = std::env::var("TIANTING_CHROME_PROXY") {
+        // 槽位内核代理优先（每槽位独立出口）；没接上时兜底走
+        // TIANTING_CHROME_PROXY=host:port（本机联调谷歌用，机房直连不用设）
+        if let Some(proxy) = proxy {
+            command.arg(format!("--proxy-server={proxy}"));
+        } else if let Ok(proxy) = std::env::var("TIANTING_CHROME_PROXY") {
             if !proxy.is_empty() {
                 command.arg(format!("--proxy-server={proxy}"));
             }
@@ -176,26 +203,63 @@ impl BrowserRuntime {
     }
 
     /// 关停一个实例：按 profile 路径发 SIGTERM，Chrome 会正常落盘后退出。
-    /// 返回时调试口应已消失；没匹配到进程（本来就未运行）不算错误。
+    /// 返回时进程要**真消失**，不只是调试口关闭——调试口在主进程退出一开始就关，
+    /// 而落盘还要几秒；此时 spawn 会读到写了一半的会话数据，Chrome 恢复出旧
+    /// 标签页（多个登录页互相踢，实测账号 7 一次恢复出 4 个）。
+    /// 没匹配到进程（本来就未运行）不算错误。
     pub async fn stop(profile: &Path, port: u16) -> Result<(), String> {
         // -A 忽略祖先进程：pattern 也会出现在调用者自己的命令行里；
         // -- 让以 - 开头的 pattern 不被 getopt 当成选项。
+        let pattern = format!("--user-data-dir={}", profile.display());
         let status = Command::new("pkill")
             .arg("-f")
             .arg("-A")
             .arg("--")
-            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(&pattern)
             .status()
             .await
             .map_err(|e| format!("pkill 调用失败: {e}"))?;
         let _ = status;
+        // 一阶段：等进程真退出（僵尸不算活——父进程没 wait，进程表里会挂 Z）
         for _ in 0..50 {
+            if !Self::profile_processes_alive(&pattern).await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // 二阶段：调试口关闭兜底（进程没了调试口一定没了，这里防遗漏）
+        for _ in 0..25 {
             if !Self::alive(port).await {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         Err(format!("实例关停超时（端口 {port} 仍在响应）"))
+    }
+
+    /// 该 profile 下还有没有活进程（SIGTERM 已发，只差落盘）。
+    /// 读 `/proc/<pid>/stat` 第三字段排僵尸：`pgrep` 会把 Z 也算命中。
+    async fn profile_processes_alive(pattern: &str) -> bool {
+        let output = Command::new("pgrep")
+            .arg("-f")
+            .arg("-A")
+            .arg("--")
+            .arg(pattern)
+            .output()
+            .await;
+        let Ok(output) = output else {
+            return false;
+        };
+        if !output.status.success() {
+            return false; // 无匹配 = 已退出
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .any(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .map(|stat| stat.split_whitespace().nth(2) != Some("Z"))
+                    .unwrap_or(false)
+            })
     }
 }
 
@@ -234,7 +298,10 @@ mod tests {
         runtime.ensure_display().await.expect("虚拟屏");
         let profile = std::env::temp_dir().join("tianting-browser-it");
         let _ = std::fs::remove_dir_all(&profile);
-        runtime.spawn(&profile, 9399, false).await.expect("拉起");
+        runtime
+            .spawn(&profile, 9399, false, None)
+            .await
+            .expect("拉起");
         assert!(BrowserRuntime::alive(9399).await);
 
         BrowserRuntime::stop(&profile, 9399).await.expect("关停");

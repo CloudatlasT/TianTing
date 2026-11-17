@@ -5,7 +5,9 @@
 use lettre::message::{Mailbox, MultiPart, SinglePart};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use std::time::Duration;
-use tianting::domains::mail::{config_path, configured_template, smtp_identity, SMTP_HOST, SMTP_PORT};
+use tianting::domains::mail::{
+    config_path, configured_template, smtp_identity, SMTP_HOST, SMTP_PORT,
+};
 
 const DEMO_CODE: &str = "654321";
 

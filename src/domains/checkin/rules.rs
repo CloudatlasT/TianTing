@@ -50,7 +50,9 @@ pub fn duration_until_next_beijing_midnight() -> std::time::Duration {
         .and_local_timezone(*now.offset())
         .single()
         .unwrap_or_else(|| now);
-    let until = (next - now).to_std().unwrap_or(std::time::Duration::from_secs(60));
+    let until = (next - now)
+        .to_std()
+        .unwrap_or(std::time::Duration::from_secs(60));
     until.max(std::time::Duration::from_secs(60))
 }
 
@@ -63,7 +65,11 @@ pub fn seeded_random(seed: f64) -> f64 {
 /// 用户身份的数值投影：uuid 十六进制前 16 位作 u64。
 /// Cloudatlas 用 Koishi 数字 uid 进种子；本站主键是 uuid，取稳定数值投影等价。
 pub fn user_seed_number(user_id: &str) -> u64 {
-    let hex: String = user_id.chars().filter(|c| c.is_ascii_hexdigit()).take(16).collect();
+    let hex: String = user_id
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(16)
+        .collect();
     u64::from_str_radix(&hex, 16).unwrap_or_else(|_| {
         // uuid 已由注册层保证形状，此处只是兜底：取字节和凑一个稳定值
         user_id.bytes().map(|b| b as u64).sum::<u64>() | 1
@@ -166,7 +172,10 @@ pub fn roll_rewards(level: i64, luck: i64) -> (i64, i64) {
     let exp_max = (SIGN_EXP_RANGE.1 as f64 * EXP_LEVEL_FACTOR.powi(level as i32)).round() as i64;
     let coin_min = (SIGN_COIN_RANGE.0 as f64 * COIN_LEVEL_FACTOR.powi(level as i32)).round() as i64;
     let coin_max = (SIGN_COIN_RANGE.1 as f64 * COIN_LEVEL_FACTOR.powi(level as i32)).round() as i64;
-    (gauss_biased(exp_min, exp_max, luck), gauss_biased(coin_min, coin_max, luck))
+    (
+        gauss_biased(exp_min, exp_max, luck),
+        gauss_biased(coin_min, coin_max, luck),
+    )
 }
 
 /// 黄历事件抽取：随机一条，luck > 40 取好结局、否则坏结局
@@ -234,7 +243,11 @@ pub fn market_daily_step(old_trend: &str, old_rate: f64) -> MarketStep {
         _ => 0.04 + rand::random::<f64>() * 0.04,
     };
     let new_rate = (old_rate + delta).clamp(0.005, 0.20);
-    MarketStep { trend: new_trend, base_rate: new_rate, volatility }
+    MarketStep {
+        trend: new_trend,
+        base_rate: new_rate,
+        volatility,
+    }
 }
 
 #[cfg(test)]
@@ -259,8 +272,14 @@ mod tests {
                 assert!((100..=500).contains(&value), "luck={luck} value={value}");
             }
         }
-        let low_mean: f64 = (0..500).map(|_| gauss_biased(0, 1000, 5) as f64).sum::<f64>() / 500.0;
-        let high_mean: f64 = (0..500).map(|_| gauss_biased(0, 1000, 95) as f64).sum::<f64>() / 500.0;
+        let low_mean: f64 = (0..500)
+            .map(|_| gauss_biased(0, 1000, 5) as f64)
+            .sum::<f64>()
+            / 500.0;
+        let high_mean: f64 = (0..500)
+            .map(|_| gauss_biased(0, 1000, 95) as f64)
+            .sum::<f64>()
+            / 500.0;
         assert!(low_mean < 350.0, "低运势均值应偏下沿: {low_mean}");
         assert!(high_mean > 650.0, "高运势均值应偏上沿: {high_mean}");
     }
@@ -269,8 +288,14 @@ mod tests {
     fn streak_bonus_matches_original_formula() {
         assert_eq!(streak_bonus(1), 0);
         assert_eq!(streak_bonus(2), 0);
-        assert_eq!(streak_bonus(3), (100.0 * 3.0f64.powf(1.2) * 0.1).floor() as i64);
-        assert_eq!(streak_bonus(10), (100.0 * 10.0f64.powf(1.2) * 0.1).floor() as i64);
+        assert_eq!(
+            streak_bonus(3),
+            (100.0 * 3.0f64.powf(1.2) * 0.1).floor() as i64
+        );
+        assert_eq!(
+            streak_bonus(10),
+            (100.0 * 10.0f64.powf(1.2) * 0.1).floor() as i64
+        );
     }
 
     #[test]

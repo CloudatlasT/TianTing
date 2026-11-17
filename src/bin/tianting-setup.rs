@@ -56,7 +56,10 @@ async fn main() {
         }
     }
     let temporary = path.with_extension("tmp");
-    if let Err(error) = std::fs::write(&temporary, serde_json::to_string_pretty(&record).expect("json") + "\n") {
+    if let Err(error) = std::fs::write(
+        &temporary,
+        serde_json::to_string_pretty(&record).expect("json") + "\n",
+    ) {
         eprintln!("写入配置失败：{error}");
         std::process::exit(1);
     }
@@ -68,7 +71,9 @@ async fn main() {
         let mut last_error = String::new();
         for attempt in 1..=3 {
             let transport: lettre::AsyncSmtpTransport<lettre::Tokio1Executor> =
-                match lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::starttls_relay(SMTP_HOST) {
+                match lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::starttls_relay(
+                    SMTP_HOST,
+                ) {
                     Ok(transport) => transport
                         .port(SMTP_PORT)
                         .credentials(lettre::transport::smtp::authentication::Credentials::new(

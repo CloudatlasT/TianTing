@@ -17,7 +17,10 @@ async fn main() {
     )
     .await
     {
-        Ok(Ok(stream)) => println!("成功（本地端口 {}）", stream.local_addr().map(|a| a.port()).unwrap_or(0)),
+        Ok(Ok(stream)) => println!(
+            "成功（本地端口 {}）",
+            stream.local_addr().map(|a| a.port()).unwrap_or(0)
+        ),
         Ok(Err(error)) => println!("失败：{error}"),
         Err(_) => println!("超时"),
     }
@@ -44,7 +47,10 @@ async fn transport_implicit(host: &str) -> Result<(), String> {
             .port(465)
             .timeout(Some(Duration::from_secs(10)))
             .build();
-    transport.test_connection().await.map_err(|e| e.to_string())?;
+    transport
+        .test_connection()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -55,6 +61,9 @@ async fn transport_starttls(host: &str) -> Result<(), String> {
             .port(587)
             .timeout(Some(Duration::from_secs(10)))
             .build();
-    transport.test_connection().await.map_err(|e| e.to_string())?;
+    transport
+        .test_connection()
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

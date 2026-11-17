@@ -1,12 +1,14 @@
-// plove 空白工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
+// plove 工作台：开演遮罩收场 + 面板镂空几何同步 + 左列悬停弹簧。
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
-// 纯观感版（用户钦定）：后端接线全部移除——没有轮询、没有灯状态机、没有
-// 操作钮动作、没有登录窗。留下的只有特效：∞ 待机、悬停弹簧、聚焦光圈、
-// 拖出弹出的动作钮形态（纯视觉，不接任何行为）。
-console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
+// 账号矩阵版：rail 接台账（拖出钮=接入/真关）、登录窗 screencast 接屏 +
+// 输入映射（mouse/touch/wheel/key → CDP 注入）、临时登录会话即关即删。
+console.info('[plove] 资产版本 20261116a（30fps 兜底帧 + 禁右键）');
 
 (() => {
   'use strict';
+
+  // 0. 原生右键菜单退场：与全站 shell 壳页对齐（本页无输入框，全禁）
+  document.addEventListener('contextmenu', (event) => event.preventDefault());
 
   // 1. 开演遮罩消散：与全站节奏对齐，load 完成且驻留 900ms 后平滑消散；
   //    diagnostic=static 时不演也不散（与 loading-overlay 的跳过条件对齐）
@@ -123,39 +125,239 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     applyStageRect(w, h); // 缩回取景框本来的样子——下次 show 从这里长出
   };
 
-  // ---- 接屏：CDP screencast 帧流进取景框（会话由账号面板拉起，见 rail 段） ----
+  // ---- 接屏：CDP screencast 帧流进取景框（正式账号与临时登录会话共用管线） ----
   const stageScreen = document.getElementById('plove-stage-screen');
   const winName = document.getElementById('plove-window-name');
   let screenSocket = null;
-  let screenAccount = null; // 正在接屏的账号 id
+  let screenId = null;   // 正在接屏的目标 id（账号号或临时会话号）
+  let screenTemp = false; // 是否临时登录会话
+  // 接屏状态变化锚点：rail 段（内层作用域）把自己的钮刷新接上来——
+  // 外层看不到内层的 syncAllActions，直接调会 ReferenceError（实测的坑）
+  let screenChanged = () => {};
+
+  // ---- 输入映射：取景框上的操作 → CDP 注入（画面能看也能摸）----
+  // 坐标链：显示坐标 →(cover 反算)→ 帧像素 →(÷DPR)→ 页面 CSS 视口坐标；
+  // 消息 {type:"mouse"/"touch"/"key"/"text"/"wheel", params:{...}} 后端原样进 CDP Input。
+  const inputCapture = document.getElementById('plove-input-capture');
+  let frameCssW = 0;       // 最近帧的页面 CSS 宽（screencast metadata）
+  let frameCssH = 0;
+  let lastMoveSent = 0;    // pointermove 节流（~16ms 一发，up 时强制发）
+  let pendingFrame = null; // 待渲染的最新帧（rAF 合帧，密集到达只画最后一张）
+  let rafPending = 0;      // rAF 句柄（0 = 无待渲染帧）
+
+  const sendInput = (kind, params) => {
+    if (!screenSocket || screenSocket.readyState !== WebSocket.OPEN) return;
+    screenSocket.send(JSON.stringify({ type: kind, params }));
+  };
+
+  // 点画面即聚焦隐形捕获框：手机必须在用户手势的同步栈里 focus() 才弹软键盘；
+  // 被控页面的输入框由 touch/mouse 注入自己聚焦，软键盘打的字走捕获框的
+  // input 事件（insertText），桌面物理键盘特键仍走 window keydown
+  const focusCapture = () => {
+    if (stage?.classList.contains('is-live')) inputCapture?.focus({ preventScroll: true });
+  };
+
+  // cover 反算：帧内容铺满取景框（短边贴齐、长边居中裁切）。
+  // 返回页面 CSS 视口坐标；没画面（无帧/未加载）返回 null
+  const toViewport = (clientX, clientY) => {
+    if (!stageScreen || !frameCssW || !stageScreen.naturalWidth) return null;
+    const rect = stageScreen.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+    const scale = Math.max(rect.width / stageScreen.naturalWidth, rect.height / stageScreen.naturalHeight);
+    const shownW = stageScreen.naturalWidth * scale;
+    const shownH = stageScreen.naturalHeight * scale;
+    const offX = (rect.width - shownW) / 2;  // 裁切偏移（负 = 帧比框宽）
+    const offY = (rect.height - shownH) / 2;
+    const cssScale = frameCssW / shownW;     // 帧显示像素 → 页面 CSS 像素
+    return {
+      x: Math.round((clientX - rect.left - offX) * cssScale),
+      y: Math.round((clientY - rect.top - offY) * cssScale),
+    };
+  };
+
+  const onScreenPointer = (e) => {
+    if (!stage?.classList.contains('is-live')) return;
+    e.preventDefault(); // 灭掉 img 原生拖拽/长按菜单
+    const point = toViewport(e.clientX, e.clientY);
+    if (!point || point.x < 0 || point.y < 0) return;
+    if (e.pointerType === 'touch') {
+      // 移动端手势：touch 走 dispatchTouchEvent（页面 UA 是手机的，认 touch）。
+      // touchEnd 也要带触点——空触点的合成 click 坐标会漂移（实测 8px）
+      const type = e.type === 'pointerdown' ? 'touchStart'
+        : e.type === 'pointermove' ? 'touchMove' : 'touchEnd';
+      sendInput('touch', {
+        type,
+        touchPoints: [{ x: point.x, y: point.y }],
+      });
+      return;
+    }
+    if (e.button !== 0 && e.type !== 'pointermove') return; // 只注入主键，右键不进（防误触菜单）
+    const type = e.type === 'pointerdown' ? 'mousePressed'
+      : e.type === 'pointerup' ? 'mouseReleased' : 'mouseMoved';
+    if (type === 'mouseMoved') {
+      const now = performance.now();
+      if (now - lastMoveSent < 16 && e.buttons === 0) return; // 悬停移动节流
+      lastMoveSent = now;
+    }
+    sendInput('mouse', {
+      type,
+      x: point.x, y: point.y,
+      button: type === 'mouseMoved' && e.buttons === 0 ? 'none' : 'left',
+      buttons: e.buttons,
+      clickCount: 1,
+      pointerType: 'mouse',
+    });
+  };
+
+  const onScreenWheel = (e) => {
+    if (!stage?.classList.contains('is-live')) return;
+    e.preventDefault();
+    const point = toViewport(e.clientX, e.clientY);
+    if (!point) return;
+    sendInput('wheel', {
+      type: 'mouseWheel',
+      x: point.x, y: point.y,
+      deltaX: e.deltaX, deltaY: e.deltaY,
+      pointerType: 'mouse',
+    });
+  };
+
+  // 键盘：keydown 一步到位——可打印键发 keyDown 带 text（Chrome 直接插入），
+  // 特键（Backspace/Enter/方向键）只发 keyDown；keyup 收尾。
+  // 画面显示中全捕获 + preventDefault——宿主此刻的主体就是取景框
+  const onScreenKey = (e) => {
+    if (!stage?.classList.contains('is-live')) return;
+    if (e.metaKey || e.ctrlKey) return;
+    // 捕获框聚焦时，可打印键交给它的 input 事件（软键盘/IME 的唯一入口，
+    // keydown 在 IME 组合期 key 值是乱码）；特键（Enter/Esc/方向…）仍走这里
+    if (document.activeElement === inputCapture && e.key.length === 1) return;
+    e.preventDefault();
+    if (e.type === 'keyup') {
+      sendInput('key', {
+        type: 'keyUp',
+        key: e.key,
+        code: e.code,
+        windowsVirtualKeyCode: e.keyCode,
+      });
+      return;
+    }
+    if (e.type !== 'keydown') return;
+    const printable = e.key.length === 1;
+    const base = { key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode };
+    if (printable) {
+      sendInput('key', { type: 'keyDown', text: e.key, ...base });
+    } else {
+      sendInput('key', { type: 'keyDown', ...base });
+    }
+  };
+
+
+  // 软键盘/IME 输入：捕获框聚焦后手机输入法打的字全走这里。组合中（拼音
+  // 候选上屏前）跳过——insertCompositionText 会把过渡态重复注入；中文整串
+  // 等 compositionend 拿最终文本一次 insertText。每次处理完清 value，不累积
+  const onCaptureInput = (e) => {
+    const t = e.inputType || '';
+    if (t.includes('Composition')) return;
+    if (t === 'insertText' && e.data) {
+      sendInput('text', { text: e.data });
+    } else if (t === 'deleteContentBackward') {
+      sendInput('key', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      sendInput('key', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    } else if (t === 'insertLineBreak' || t === 'insertParagraph') {
+      sendInput('key', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      sendInput('key', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    }
+    inputCapture.value = '';
+  };
+  const onCaptureComposition = (e) => {
+    if (e.type === 'compositionend' && e.data) {
+      sendInput('text', { text: e.data });
+    }
+    inputCapture.value = '';
+  };
+  inputCapture?.addEventListener('input', onCaptureInput);
+  inputCapture?.addEventListener('compositionend', onCaptureComposition);
+
+  const attachScreenInput = () => {
+    if (!stageScreen) return;
+    stageScreen.addEventListener('pointerdown', onScreenPointer);
+    stageScreen.addEventListener('pointermove', onScreenPointer);
+    stageScreen.addEventListener('pointerup', onScreenPointer);
+    stageScreen.addEventListener('pointercancel', onScreenPointer);
+    stageScreen.addEventListener('wheel', onScreenWheel, { passive: false });
+    window.addEventListener('keydown', onScreenKey);
+    window.addEventListener('keyup', onScreenKey);
+  };
+  const detachScreenInput = () => {
+    if (!stageScreen) return;
+    stageScreen.removeEventListener('pointerdown', onScreenPointer);
+    stageScreen.removeEventListener('pointermove', onScreenPointer);
+    stageScreen.removeEventListener('pointerup', onScreenPointer);
+    stageScreen.removeEventListener('pointercancel', onScreenPointer);
+    stageScreen.removeEventListener('wheel', onScreenWheel);
+    window.removeEventListener('keydown', onScreenKey);
+    window.removeEventListener('keyup', onScreenKey);
+  };
 
   const closeScreenSocket = () => {
     if (!screenSocket) return;
     const ws = screenSocket;
     screenSocket = null;
-    screenAccount = null;
+    screenId = null;
+    screenTemp = false;
+    frameCssW = 0;
+    frameCssH = 0;
+    if (rafPending) { cancelAnimationFrame(rafPending); rafPending = 0; }
+    pendingFrame = null;
     ws.onclose = null; // 主动关不走 onclose 的现场清理
     ws.close();
+    detachScreenInput();
+    screenChanged(); // 不再推流：旧目标条目的钮落回各自形态
   };
 
-  const connectScreen = (accountId) => {
+  const connectScreen = (id, isTemp) => {
     closeScreenSocket();
-    screenAccount = accountId;
-    // 切账号先清旧画面：磨砂闪回待机，新账号首帧到达再浮起——
-    // 不清的话新帧到来前一直显示上一个账号的残帧
+    screenId = id;
+    screenTemp = isTemp;
+    // 切目标先清旧画面：磨砂闪回待机，新首帧到达再浮起——
+    // 不清的话新帧到来前一直显示上一个目标的残帧
     stage.classList.remove('is-live');
     if (stageScreen) stageScreen.removeAttribute('src');
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/api/hosting/accounts/${accountId}/screen`);
+    const path = isTemp
+      ? `/api/hosting/sessions/${id}/screen`
+      : `/api/hosting/accounts/${id}/screen`;
+    const ws = new WebSocket(`${proto}://${location.host}${path}`);
     screenSocket = ws;
     ws.onmessage = (event) => {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
+      // 服务端判定被点元素可输入后回调：输入框才弹软键盘，按钮/空白收起
+      if (message.type === 'focusable') {
+        if (message.ok) focusCapture();
+        else inputCapture?.blur();
+        return;
+      }
       if (message.type === 'frame' && stageScreen) {
-        // 首帧即揭幕：is-live 让画面浮起、磨砂让位（CSS 过渡）
-        stageScreen.hidden = false;
-        stageScreen.src = `data:image/jpeg;base64,${message.data}`;
-        stage.classList.add('is-live');
+        // 旧帧防倒退：兜底截图并发回包可能乱序到达，时间戳比手里这张旧的直接丢
+        if (pendingFrame && message.t != null && pendingFrame.t > message.t) return;
+        // 帧渲染节流：JSON.parse 200KB/帧不便宜，帧密集到达时合并到渲染帧
+        // 只画最新一张（pendingFrame 换新），弱设备不再被解析塞死
+        pendingFrame = message;
+        frameCssW = message.w;
+        frameCssH = message.h;
+        if (!rafPending) {
+          rafPending = requestAnimationFrame(() => {
+            rafPending = 0;
+            const frame = pendingFrame;
+            if (!frame || !stageScreen) return;
+            pendingFrame = null;
+            // 首帧即揭幕：is-live 让画面浮起、磨砂让位（CSS 过渡）
+            stageScreen.hidden = false;
+            stageScreen.src = `data:image/jpeg;base64,${frame.data}`;
+            stage.classList.add('is-live');
+          });
+        }
       } else if (message.type === 'error') {
         console.warn('[plove] 接屏失败:', message.message);
         showError(message.message);
@@ -165,17 +367,26 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     ws.onclose = () => {
       if (screenSocket === ws) {
         screenSocket = null;
-        screenAccount = null;
+        screenId = null;
+        screenTemp = false;
         stage?.classList.remove('is-live');
+        screenChanged();
       }
     };
+    attachScreenInput();
+    screenChanged(); // 新目标条目钮=X，其余落回各自形态
   };
 
-  // 错误昭示：借名称牌一用（纯展示位，亮 2.4s 恢复）。真正的报错 UI 等 UI 重设计
-  const showError = (message) => {
+
+
+
+
+  // 昭示：借名称牌一用（纯展示位，亮 2.4s 恢复）。报错默认红，报喜可传绿。
+  // 真正的提示 UI 等 UI 重设计
+  const showError = (message, color) => {
     if (!winName) return;
     winName.textContent = message;
-    winName.style.color = 'var(--plove-lamp-red)';
+    winName.style.color = color || 'var(--plove-lamp-red)';
     clearTimeout(showError.timer);
     showError.timer = setTimeout(() => {
       winName.textContent = '';
@@ -223,7 +434,7 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
     let targetIndex = -1;      // 滞回锚定的当前目标
     let pressed = false;       // 指针按在列表上：状态灯白亮的反馈窗口（按下常亮/抬起瞬灭）
     let lampIndex = -1;        // 当前白灯条目
-    let revealed = -1;         // 锁存敞开的操作钮（拖出定住；纯视觉，无动作）
+    let revealed = -1;         // 锁存敞开的操作钮（拖出定住；点别处/往回拖也收起）
     let suppressClick = false; // 触摸路径已自行处理选择，吞掉紧随的原生 click
     let selectedIndex = -1;    // 选中态：点进去的条目（光圈常亮不伸出，窗口归属它）
     let bandTop = 0;           // 纵向作用带（列表盒上下沿，随 measure 刷新）：
@@ -261,7 +472,8 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
         win.setAttribute('aria-label', `工作舞台 · 系统 ${i + 1}`);
       }
       selectedIndex = i;
-      ensureScreen(i); // 点条目 = 切到该账号的屏幕（没跑自动拉起）
+      // 点条目 = 只选中，进入这条的面板。不拉起浏览器、不接屏——
+      // 屏幕的开关是面板里的独立动作（以后接入），条目列表只负责归属。
     };
 
     // 状态灯=按压反馈（用户钦定）：按住常亮、抬手瞬灭，单击就是一记麻利的闪。
@@ -285,8 +497,7 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       el.addEventListener('animationend', () => el.classList.remove('lamp-confirm'), { once: true });
     };
 
-    // 操作钮锁存（用户钦定：拖出来定住）：拉过阈值定住敞开，
-    // 点别处/往回拖也收起。纯视觉——钮没有动作（后端接线已拆，等 UI 重设计）
+    // 操作钮锁存（用户钦定：拖出来定住）：拉过阈值定住敞开，点别处/往回拖也收起
     const openReveal = (i) => {
       if (revealed >= 0 && revealed !== i) closeReveal();
       revealed = i;
@@ -306,9 +517,14 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
 
     // 操作钮（每个条目一枚，藏在条目底下、向右拖拽时从左缘滑出）——
     // 形态随账号状态：无账号/未在跑=登录箭头，在跑=断开 X
+    const ACT_ICON_LOGIN = '<svg data-icon="login" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6.5 2H12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2 8h7M6.5 5.5 9 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const ACT_ICON_CLOSE = '<svg data-icon="close" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    const ACT_ICON_TRASH = '<svg data-icon="trash" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 0 1 .7-.7h1.6a.7.7 0 0 1 .7.7v1.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 4.5l.6 8.1a.8.8 0 0 0 .8.75h3.9a.8.8 0 0 0 .8-.75l.6-8.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    // 三态语义：登录（空条目）/ 取消（登录中，还没转正）/ 归档（已有账号）
     const ACTION_ICONS = {
-      login: '<svg data-icon="login" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M6.5 2H12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2 8h7M6.5 5.5 9 8l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-      close: '<svg data-icon="close" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+      login: ACT_ICON_LOGIN,
+      cancel: ACT_ICON_CLOSE,
+      archive: ACT_ICON_TRASH,
     };
     const actions = items.map((item) => {
       const btn = document.createElement('div');
@@ -319,6 +535,30 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       rail.appendChild(btn);
       return btn;
     });
+    // 钮形态统一判定：只看"会话/浏览器在不在"——在=X（点了真关，
+    // 关了就是关了；后台照跑的也必须有叉号可关）；不在=箭头（点了
+    // 拉起浏览器+接屏）。灯色是账号状态，钮形态是存续与否，两者解耦
+    const syncAction = (i) => {
+      const el = items[i];
+      // 三种语义，按「这条现在是什么」分：
+      //   正式账号     → 归档（连点两次确认，只打标记不删盘）
+      //   临时登录会话 → 取消这次登录（还没转正，不是账号）
+      //   空条目       → 登录新账号
+      // 之前把「登录中」也算进「有账号」，结果刚点登录还没输账号，
+      // 按钮就变成垃圾桶——临时会话不是账号，这两件事不能混。
+      let state = 'login';
+      if (el.dataset.tempSession) state = 'cancel';
+      else if (el.dataset.accountId) state = 'archive';
+      actions[i].dataset.state = state;
+      actions[i].innerHTML = ACTION_ICONS[state];
+      actions[i].setAttribute(
+        'aria-label',
+        { cancel: '取消这次登录', archive: '归档这条账号', login: '登录一个新账号' }[state]
+      );
+      actions[i].style.visibility = '';
+    };
+    const syncAllActions = () => items.forEach((_, i) => syncAction(i));
+    screenChanged = syncAllActions; // 接屏状态一变，全部钮形态重算
     // 动作钮贴条目几何：初次定位 + resize 时重算（条目高度随媒体查询变化）
     const placeActions = () => {
       items.forEach((item, i) => {
@@ -553,7 +793,7 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       }
     });
 
-    // 敞开时点别处：收起（纯视觉）
+    // 敞开时点别处：收起
     document.addEventListener('pointerdown', (e) => {
       if (revealed < 0) return;
       const t = e.target;
@@ -574,30 +814,46 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       select(items.indexOf(el));
     });
 
-    // ---- 账号面板：rail 接台账，操作钮=开屏/断屏（触达 stage 段的接屏函数） ----
+    // ---- 账号面板：rail 接台账，拖拽出钮接屏/关屏，临时登录会话即关即删 ----
     // 台账快照：索引 = rail 条目索引（六条固定，多出的账号忽略——远期改动态）
     const accounts = [];
 
-    const actionFor = (account) => (account && account.state === 'running' ? 'close' : 'login');
+    // 画一条：把某个账号（或空）刷到第 i 条上。
+    const paintItem = (i, account) => {
+      const el = items[i];
+      accounts[i] = account || null;
+      const name = el.querySelector('.plove-rail-name');
+      el.dataset.state = account
+        ? ({ empty: 'none', seeded: 'ready', linked: 'ready', running: 'running', cooling: 'cooldown' }[account.state] || 'none')
+        : 'none';
+      // 名字只认 displayName：没有就留空。编号不是名字，将来单独找地方显示，
+      // 不在这里退化成「账号 #N」——那既不像名字，也在暴露内部自增号。
+      if (name) name.textContent = account ? (account.meta.displayName || '') : '';
+      if (account) el.dataset.accountId = String(account.id);
+      else delete el.dataset.accountId;
+      syncAction(i);
+    };
 
+    // 账号与条目**按 accountId 绑定**，不按索引硬对齐。
+    // 按索引对齐在多临时会话下必然错位：你在第二条登录、转正后新账号排在
+    // 列表末尾，于是账号长到第一条头上、第二条反而空了（实测踩到的）。
+    // 顺序：先让已绑定的条目认领自己的账号，剩下的账号再填空位。
     const renderAccounts = (list) => {
+      const byId = new Map((list || []).map((account) => [account.meta.id, account]));
       items.forEach((el, i) => {
-        const account = list[i] || null;
-        accounts[i] = account;
-        const name = el.querySelector('.plove-rail-name');
-        el.dataset.state = account
-          ? ({ empty: 'none', seeded: 'ready', linked: 'ready', running: 'running', cooling: 'cooldown' }[account.state] || 'none')
-          : 'none';
-        if (name) name.textContent = account
-          ? (account.meta.displayName || account.meta.email || `账号 #${account.id}`)
-          : '';
-        if (account) el.dataset.accountId = String(account.id);
-        else delete el.dataset.accountId;
-        const icon = actionFor(account);
-        actions[i].dataset.state = icon;
-        actions[i].innerHTML = ACTION_ICONS[icon];
-        actions[i].setAttribute('aria-label',
-          icon === 'close' ? `断开账号 ${account.id} 的屏幕` : '登录并接入屏幕');
+        if (el.dataset.tempSession || !el.dataset.accountId) return; // 登录中的条目以本地状态为准
+        const mine = byId.get(Number(el.dataset.accountId));
+        if (mine) {
+          byId.delete(mine.meta.id);
+          paintItem(i, mine);
+        } else {
+          delete el.dataset.accountId; // 绑定失效（账号已归档/被删）：退回空位重新分配
+        }
+      });
+      const rest = [...byId.values()];
+      items.forEach((el, i) => {
+        if (el.dataset.tempSession || el.dataset.accountId) return;
+        paintItem(i, rest.shift() || null);
       });
     };
 
@@ -610,41 +866,129 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       } catch { /* 网络/服务异常：保持空态 */ }
     };
 
-    // 点条目 = 切到该账号的屏幕：没跑自动拉起（多实例并存——切走只断流，
-    // 别的账号浏览器照跑，回来直接切画面）。已显示中再点 = 忽略。
     const setAccountRunning = (i) => {
       items[i].dataset.state = 'running';
       if (accounts[i]) accounts[i].state = 'running';
-      actions[i].dataset.state = 'close';
-      actions[i].innerHTML = ACTION_ICONS.close;
+      // 钮形态由 connectScreen 后的 syncAllActions 统一刷（推流中=X）
     };
 
+    // 临时会话条目的本地状态（台账里没有它：灯绿、名「登录中…」）
+    const markTempItem = (i) => {
+      items[i].dataset.state = 'running';
+      const name = items[i].querySelector('.plove-rail-name');
+      if (name) name.textContent = '登录中…';
+      syncAction(i); // 空条目→登录中：钮随之从箭头变取消（临时会话不是账号）
+    };
+
+    const clearTempItem = (i) => {
+      delete items[i].dataset.tempSession;
+      items[i].dataset.state = 'none';
+      const name = items[i].querySelector('.plove-rail-name');
+      if (name) name.textContent = '';
+      syncAction(i);
+    };
+
+    // 轮询临时会话：登录成功（三段 cookie 齐）后端自动转正 → 刷台账露出新账号。
+    // 每个会话一个定时器（多开是钦定的）——单 timer 会把先开会的轮询掐死，
+    // 那边登录成功也没人查、永不转正
+    const promoteTimers = new Map();
+    const stopPromotePolling = (sessionId) => {
+      const timer = promoteTimers.get(sessionId);
+      if (timer) {
+        clearInterval(timer);
+        promoteTimers.delete(sessionId);
+      }
+    };
+    const startPromotePolling = (i, sessionId) => {
+      stopPromotePolling(sessionId);
+      promoteTimers.set(sessionId, setInterval(async () => {
+        try {
+          const res = await fetch(`/api/hosting/sessions/${sessionId}`);
+          if (!res.ok) {
+            // 会话没了（服务重启/被删）：条目回空态、收窗
+            stopPromotePolling(sessionId);
+            clearTempItem(i);
+            hideStage();
+            return;
+          }
+          const data = await res.json();
+          if (data.promoted) {
+            stopPromotePolling(sessionId);
+            const newId = data.account?.id;
+            // 先把它绑回自己这条，再清临时态——否则 loadAccounts 会按
+            // 「剩余账号填空位」把它排到别的条目上（多会话时必现）
+            if (newId) items[i].dataset.accountId = String(newId);
+            clearTempItem(i);
+            hideStage(); // 转正时浏览器已停，收窗；条目刷新为正式账号
+            loadAccounts();
+            if (newId) showError('登录成功，已录入', 'var(--plove-lamp-green)');
+          }
+        } catch { /* 网络抖动：下轮再试 */ }
+      }, 3000));
+    };
+
+    // 点条目 = 切到该目标的屏幕：
+    // - 已录入账号：没跑自动拉起（多实例并存，切走只断流别的照跑）
+    // - 空条目：开临时登录会话（即关即删，不占号），登录成功自动转正
     const ensureScreen = async (i) => {
       const el = items[i];
       try {
+        if (el.dataset.tempSession) {
+          const sid = Number(el.dataset.tempSession);
+          if (screenId === sid && screenSocket) return; // 已在显示
+          showStage();
+          connectScreen(sid, true);
+          // 切走切回不丢轮询（此前只有最后一个会话的轮询活着）
+          if (!promoteTimers.has(sid)) startPromotePolling(i, sid);
+          return;
+        }
         if (!el.dataset.accountId) {
-          const created = await fetch('/api/hosting/accounts', { method: 'POST' });
-          if (!created.ok) { showError('建号失败'); confirmLamp(i); return; }
-          const data = await created.json();
-          accounts[i] = data.account;
-          el.dataset.accountId = String(data.account.id);
-          const name = el.querySelector('.plove-rail-name');
-          if (name && !name.textContent) name.textContent = `账号 #${data.account.id}`;
+          // 即时反馈（用户钦定的痛点）：点下就亮灯弹窗，起内核/浏览器
+          // 的几秒里画面先出来；pending 防重——没回包前连点不会开几个会话
+          if (el.dataset.tempPending) return;
+          el.dataset.tempPending = '1';
+          markTempItem(i);
+          showStage();
+          try {
+            const res = await fetch('/api/hosting/sessions', { method: 'POST' });
+            if (!res.ok) {
+              const data = await res.json().catch(() => null);
+              showError(data?.error?.message || '会话开启失败');
+              confirmLamp(i);
+              clearTempItem(i);
+              hideStage();
+              return;
+            }
+            const data = await res.json();
+            el.dataset.tempSession = String(data.sessionId);
+            syncAction(i); // 会话已建立：钮定在「取消」形态
+            connectScreen(Number(data.sessionId), true);
+            startPromotePolling(i, Number(data.sessionId));
+          } finally {
+            delete el.dataset.tempPending;
+          }
+          return;
         }
         const accountId = Number(el.dataset.accountId);
-        if (screenAccount === accountId && screenSocket) return; // 已在显示
+        if (screenId === accountId && !screenTemp && screenSocket) return; // 已在显示
         if (accounts[i]?.state !== 'running') {
-          const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'POST' });
-          if (!res.ok) {
-            const data = await res.json().catch(() => null);
-            showError(data?.error?.message || '浏览器拉起失败');
-            confirmLamp(i);
-            return;
+          if (el.dataset.acctPending) return; // 正在拉起，连点忽略
+          el.dataset.acctPending = '1';
+          try {
+            const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'POST' });
+            if (!res.ok) {
+              const data = await res.json().catch(() => null);
+              showError(data?.error?.message || '浏览器拉起失败');
+              confirmLamp(i);
+              return;
+            }
+          } finally {
+            delete el.dataset.acctPending;
           }
         }
         setAccountRunning(i); // 本地即时亮绿（不等台账回刷）
         showStage();
-        connectScreen(accountId);
+        connectScreen(accountId, false);
         loadAccounts(); // 静默回刷全体灯色（后台兜底）
       } catch {
         showError('网络异常');
@@ -652,19 +996,29 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       }
     };
 
-    // X 钮 = 真关浏览器（用户钦定：关了就是关了）：进程死、灯灭、显示中则收窗
+    // X 钮 = 真关（用户钦定：关了就是关了）：
+    // - 正式账号：SIGTERM 杀进程、灯灭、显示中则收窗
+    // - 临时会话：即关即删（杀浏览器 + 删临时 profile），台账纹丝不动
     const stopSession = async (i) => {
-      const accountId = items[i].dataset.accountId;
-      if (!accountId) return;
+      const el = items[i];
       try {
+        if (el.dataset.tempSession) {
+          const sessionId = el.dataset.tempSession;
+          stopPromotePolling(Number(sessionId));
+          hideStage(); // 收窗断流
+          await fetch(`/api/hosting/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
+          clearTempItem(i);
+          return;
+        }
+        const accountId = el.dataset.accountId;
+        if (!accountId) return;
         const res = await fetch(`/api/hosting/accounts/${accountId}/session`, { method: 'DELETE' });
         if (!res.ok) { showError('关闭失败'); confirmLamp(i); return; }
-        if (screenAccount === Number(accountId)) hideStage(); // 显示中：收窗断流
+        if (screenId === Number(accountId) && !screenTemp) hideStage(); // 显示中：收窗
         // 本地即时诚实化：running → ready（有 profile 没在跑；台账回刷再细调）
         items[i].dataset.state = 'ready';
         if (accounts[i]) accounts[i].state = 'linked';
-        actions[i].dataset.state = 'login';
-        actions[i].innerHTML = ACTION_ICONS.login;
+        syncAction(i);
         loadAccounts();
       } catch {
         showError('网络异常');
@@ -672,9 +1026,76 @@ console.info('[plove] 资产版本 20261014f（安全+冻结修复同步）');
       }
     };
 
+    // 垃圾桶 = 归档这条账号：从台账消失，但 profile / cookie 罐原样留在磁盘。
+    // 跟 stopSession 的区别——那个只关浏览器、条目还在；这个让条目彻底不占位。
+    // 因为只是归档，误删不是灾难：将来做「已归档」视图时取消标记就能回来。
+    const deleteAccount = async (i) => {
+      const el = items[i];
+      const accountId = el.dataset.accountId;
+      if (!accountId || el.dataset.acctDeleting) return;
+      el.dataset.acctDeleting = '1';
+      try {
+        const res = await fetch(`/api/hosting/accounts/${accountId}`, { method: 'DELETE' });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          showError(data?.error?.message || '删除失败');
+          return;
+        }
+        if (screenId === Number(accountId) && !screenTemp) hideStage(); // 正在看这条：收窗
+        delete el.dataset.accountId;
+        el.dataset.state = 'none';
+        el.classList.remove('is-selected');
+        const nameEl = el.querySelector('.plove-rail-name');
+        if (nameEl) nameEl.textContent = '';
+        if (winName && selectedIndex === i) winName.textContent = '';
+        syncAction(i);
+        loadAccounts();
+      } catch {
+        showError('网络异常');
+      } finally {
+        delete el.dataset.acctDeleting;
+      }
+    };
+
+    // 动作钮 = 开关画面（用户钦定：点拖拽出来的按钮唤起小窗拉起浏览器）：
+    // 推流中(X)=断开——真关浏览器/关会话（关了就是关了）；箭头=接入——
+    // 浏览器在跑的直接接屏（切走照跑、切回接着看），没跑的自动拉起
+    // 第一次点不执行：按钮弥散红光进入「武装」态，3 秒内再点一次才归档。
+    // 红光就是那一句「我等着，你确定吗」——不弹窗、不打断，错了自动散掉。
+    let armedIndex = -1;
+    let armedTimer = 0;
+    const disarm = () => {
+      if (armedIndex >= 0 && actions[armedIndex]) {
+        actions[armedIndex].classList.remove('is-armed');
+      }
+      armedIndex = -1;
+      if (armedTimer) {
+        clearTimeout(armedTimer);
+        armedTimer = 0;
+      }
+    };
     actions.forEach((btn, i) => btn.addEventListener('click', () => {
-      if (accounts[i]?.state === 'running' || btn.dataset.state === 'close') stopSession(i);
-      else ensureScreen(i);
+      const state = btn.dataset.state;
+      if (state === 'login') {
+        ensureScreen(i); // 空条目 = 开临时登录会话（登录必须有画面，故连带接屏）
+        return;
+      }
+      if (state === 'cancel') {
+        disarm();
+        stopSession(i); // 临时会话：即关即删，台账纹丝不动
+        return;
+      }
+      if (state === 'archive') {
+        if (armedIndex === i) {
+          disarm();
+          deleteAccount(i); // 语义是归档：只打标记，profile 留着
+          return;
+        }
+        disarm();
+        armedIndex = i;
+        btn.classList.add('is-armed');
+        armedTimer = setTimeout(disarm, 3000);
+      }
     }));
 
     loadAccounts();

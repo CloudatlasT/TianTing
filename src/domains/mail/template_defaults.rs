@@ -5,8 +5,7 @@
 //! 卡内纵向铺排（页眉 / 验证码 / 告示 / 页脚），总高约 600px。
 
 pub const DEFAULT_SUBJECT: &str = "『天庭』注册验证码";
-pub const DEFAULT_BODY_TEMPLATE: &str =
-    "你的天庭验证码：{code}
+pub const DEFAULT_BODY_TEMPLATE: &str = "你的天庭验证码：{code}
 
 15 分钟内有效
 如果你没有请求这个验证码，请忽略这封邮件。

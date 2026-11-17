@@ -11,7 +11,6 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-
 fn storage_error(error: rusqlite::Error) -> ApiError {
     tracing::error!(error = %error, "checkin storage failure; responding 500");
     ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error")
@@ -89,7 +88,14 @@ pub async fn card_checkin(State(state): State<AppState>, site: Site, request: Re
     let signed_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let now_beijing = rules::beijing_now().to_rfc3339();
     let outcome = tokio::task::spawn_blocking(move || {
-        store.sign(&user.id, &user.username, &today, &signed_at, &now_beijing, luck)
+        store.sign(
+            &user.id,
+            &user.username,
+            &today,
+            &signed_at,
+            &now_beijing,
+            luck,
+        )
     })
     .await;
     match outcome {
@@ -119,14 +125,10 @@ pub async fn wallpaper() -> Response {
         }
     };
     let meta: serde_json::Value = match client.get(API).send().await {
-        Ok(response) if response.status().is_success() => {
-            match response.json().await {
-                Ok(value) => value,
-                Err(_) => {
-                    return ApiError::new("壁纸源响应异常", 502, "upstream_bad").into_response()
-                }
-            }
-        }
+        Ok(response) if response.status().is_success() => match response.json().await {
+            Ok(value) => value,
+            Err(_) => return ApiError::new("壁纸源响应异常", 502, "upstream_bad").into_response(),
+        },
         _ => return ApiError::new("壁纸源不可达", 502, "upstream_bad").into_response(),
     };
     let Some(image_url) = meta.get("acgurl").and_then(|value| value.as_str()) else {
@@ -152,10 +154,7 @@ pub async fn wallpaper() -> Response {
         Ok(bytes) => (
             [
                 (axum::http::header::CONTENT_TYPE, content_type),
-                (
-                    axum::http::header::CACHE_CONTROL,
-                    "no-store".to_string(),
-                ),
+                (axum::http::header::CACHE_CONTROL, "no-store".to_string()),
             ],
             bytes,
         )

@@ -39,7 +39,7 @@ pub struct AccountMeta {
     /// 面板显示名；改名只动这里，目录名（id）不变。
     #[serde(default)]
     pub display_name: Option<String>,
-    /// 认名结果；去重与展示用，不作为主键（会变）。
+    /// 登录谷歌账号的邮箱（账号身份与去重用）。
     #[serde(default)]
     pub email: Option<String>,
     pub created_at: u64,
@@ -48,6 +48,10 @@ pub struct AccountMeta {
     pub debug_port: Option<u16>,
     /// 最近一次协议验活：Some(true) 活 / Some(false) 确证死 / None 没验过。
     /// 只有 401/403 才写 Some(false)，网络故障绝不写成死亡。
+    /// 归档标记：true = 已归档，不再出现在台账列表里。
+    /// 归档只打标记、不动磁盘——profile 和 cookie 罐原样保留，将来能恢复。
+    #[serde(default)]
+    pub archived: bool,
     #[serde(default)]
     pub last_alive: Option<bool>,
     #[serde(default)]

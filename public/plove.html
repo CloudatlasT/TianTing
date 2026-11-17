@@ -46,15 +46,20 @@
 
   <!-- 抠出的大窗边缘（1px 细淡线，圆角与抠空严格同参）。待机内容：星格灯组成的 ∞，
        编舞在 plove-idle.js（零绘制，点亮全走布景的点灯系统）。
-       左上名称牌：纯展示占位（后端接线已拆，等 UI 重设计） -->
+       左上名称牌：报错/报喜的昭示位（亮 2.4s 恢复），见 plove-blank.js 的 showError -->
   <main class="plove-window" id="plove-window" aria-label="工作舞台">
     <span class="plove-window-name" id="plove-window-name"></span>
-    <!-- 登录窗舞台：竖屏取景框，平时不出现（登录钮唤起，见 plove-blank.js 的
-         openSession）。几何全在 plove.css（min() + aspect-ratio + 容器查询双轴
-         + 窄屏铺满断点）。磨砂是待机面，画面帧（CDP screencast）到达即浮起
-         盖住磨砂（is-live） -->
+    <!-- 登录窗舞台：竖屏取景框，平时不出现（拖出动作钮接入时唤起，见
+         plove-blank.js 的 connectScreen）。几何全在 plove.css（min() +
+         aspect-ratio + 容器查询双轴 + 窄屏铺满断点）。磨砂是待机面，画面帧
+         （CDP screencast）到达即浮起盖住磨砂（is-live）；输入映射把框上的
+         mouse/touch/wheel/key 反算成页面坐标注入（onScreenPointer 等） -->
     <div class="plove-stage" id="plove-stage" aria-hidden="true">
       <img class="plove-stage-screen" id="plove-stage-screen" alt="账号屏幕" hidden>
+      <!-- 隐形输入捕获框：点画面即聚焦（手势栈内 focus 才能弹手机软键盘），
+           软键盘/IME 打的字走 input 事件注入；不挡指针（pointer-events:none），
+           桌面物理键盘特键仍走 window keydown。见 plove-blank.js 的 focusCapture -->
+      <input class="plove-input-capture" id="plove-input-capture" autocomplete="off" autocapitalize="none" spellcheck="false" tabindex="-1" aria-hidden="true">
     </div>
   </main>
 

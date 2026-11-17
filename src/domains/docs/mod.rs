@@ -34,7 +34,11 @@ impl DocsState {
 /// 存储错误统一出口：docs 域不向外泄漏 rusqlite 细节，一律 500 契约。
 pub fn storage_error(error: rusqlite::Error) -> crate::kernel::http::errors::ApiError {
     tracing::error!(error = %error, "docs storage failure; responding 500");
-    crate::kernel::http::errors::ApiError::new("服务暂时不可用，请稍后重试。", 500, "internal_error")
+    crate::kernel::http::errors::ApiError::new(
+        "服务暂时不可用，请稍后重试。",
+        500,
+        "internal_error",
+    )
 }
 
 pub fn router() -> Router<AppState> {

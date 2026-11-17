@@ -121,21 +121,46 @@ html[data-theme="day"] {
 
 /* 屏幕画面层：screencast JPEG 帧（img.src = data URI），首帧到达浮起盖磨砂。
    画在 ::before 着色层之上（子元素 > 伪元素），不透明后磨砂自然让位。
-   contain（用户钦定）：铺满模式下内容区比例与手机画面不一致——画面居中，
-   两侧（或上下）露出磨砂底，不拉伸不裁切 */
+   cover（用户钦定）：画面等比填满框，比例不一致时多出的部分裁在框外
+   （等比时与 contain 完全重合，零裁切） */
 .plove-stage-screen {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   opacity: 0;
   transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+  /* 输入映射本体的体检锁：touch 手势/长按选择/原生拖拽全让位给 CDP 注入 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .plove-stage.is-live .plove-stage-screen {
   opacity: 1;
 }
+
+/* 隐形输入捕获框：手机点画面后软键盘的落点。绝对定位不占布局、透明、
+   不挡指针（点击仍落在画面 img 上，聚焦走 plove-blank.js 的 focusCapture）；
+   font-size 16px 是 iOS 的门槛——小于它聚焦时会自动放大页面 */
+.plove-input-capture {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 16px;
+  caret-color: transparent;
+  background: transparent;
+}
+
+
 
 /* 画面在场时磨砂不再参与合成（被盖住，省一层光栅） */
 .plove-stage.is-live::before {
@@ -203,11 +228,6 @@ html[data-theme="day"] {
   user-select: none;
 }
 
-.plove-window-name:empty::before {
-  content: "—";
-  opacity: 0.35;           /* 没选中时留一缕淡痕，牌位可被发现 */
-}
-
 /* 左列系统列表：贴顶六条矮宽横条。几何与窗口同呼吸——上沿对齐窗口上边、
    左贴页面边、右贴窗口左边，缝统一 --plove-frame（8px）；灯圆球右置。
    悬停弹簧（dock 式邻近放大+伸长入窗）在 plove-blank.js，宽度由 JS 驱动 */
@@ -267,8 +287,8 @@ html[data-theme="day"] {
 }
 
 /* 操作钮：藏在条目底下（z 1 < 2），向右阻力拖拽时从左缘滑出、拉过阈值定住。
-   无边框无底（用户钦定）：就一个图标。形态随 data-state：无账号=登录（箭头），
-   有账号=删除（垃圾桶）；锁存敞开（is-open）后才可点 */
+   无边框无底（用户钦定）：就一个图标。形态随 data-state：会话/浏览器不在=登录
+   （箭头，接入），在=真关（X）；锁存敞开（is-open）后才可点 */
 .plove-rail-action {
   position: absolute;
   left: 6px;
@@ -287,6 +307,28 @@ html[data-theme="day"] {
   opacity: 1;
   pointer-events: auto;
   transform: scale(1) !important;
+}
+
+/* 删除二次确认的「武装」态：第一次点不执行，按钮弥散红光等你再点一次。
+   3 秒内没点由 JS 自动摘掉 is-armed——红光本身就是在说「我等着，你要不要」。 */
+.plove-rail-action.is-armed {
+  color: #e5484d;
+  border-radius: calc(var(--plove-radius) * 0.6);
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(229, 72, 77, 0.30),
+    rgba(229, 72, 77, 0) 72%
+  );
+  animation: plove-armed-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes plove-armed-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(229, 72, 77, 0.30), 0 0 14px 1px rgba(229, 72, 77, 0.26);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(229, 72, 77, 0.46), 0 0 22px 4px rgba(229, 72, 77, 0.44);
+  }
 }
 
 /* 聚焦光晕：细环贴边 + 外圈柔光，三色低饱和极光调，慢速漂移。

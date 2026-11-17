@@ -19,12 +19,9 @@ pub struct ImageRecord {
     pub status: String,
 }
 
-const RECORD_COLUMNS: &str =
-    "id, name, width, height, bytes, mime, source, direct_url, status";
+const RECORD_COLUMNS: &str = "id, name, width, height, bytes, mime, source, direct_url, status";
 
-fn record_from_row(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<ImageRecord> {
+fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImageRecord> {
     Ok(ImageRecord {
         id: row.get(0)?,
         name: row.get(1)?,

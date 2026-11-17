@@ -131,8 +131,9 @@ impl MihomoStore {
 
     pub fn get_subscription(&self, id: &str) -> Result<Option<SubscriptionRow>, rusqlite::Error> {
         let connection = self.connect()?;
-        let mut statement = connection
-            .prepare(&format!("SELECT {COLUMNS} FROM subscriptions WHERE id = ?1"))?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT {COLUMNS} FROM subscriptions WHERE id = ?1"
+        ))?;
         statement.query_row(params![id], row_from).optional()
     }
 
@@ -141,8 +142,9 @@ impl MihomoStore {
         url: &str,
     ) -> Result<Option<SubscriptionRow>, rusqlite::Error> {
         let connection = self.connect()?;
-        let mut statement = connection
-            .prepare(&format!("SELECT {COLUMNS} FROM subscriptions WHERE url = ?1"))?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT {COLUMNS} FROM subscriptions WHERE url = ?1"
+        ))?;
         statement.query_row(params![url], row_from).optional()
     }
 
@@ -219,7 +221,8 @@ impl MihomoStore {
     ) -> Result<(bool, Option<String>), rusqlite::Error> {
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
-        let deleted = transaction.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
+        let deleted =
+            transaction.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
         let stored_active: Option<String> = transaction
             .query_row(
                 "SELECT value FROM settings WHERE key = 'active_id'",

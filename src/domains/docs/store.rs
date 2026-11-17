@@ -105,10 +105,22 @@ impl DocsStore {
             Err(_) => Vec::new(),
         };
         for (name, ddl) in [
-            ("title", "ALTER TABLE documents ADD COLUMN title TEXT NOT NULL DEFAULT ''"),
-            ("subtitle", "ALTER TABLE documents ADD COLUMN subtitle TEXT NOT NULL DEFAULT ''"),
-            ("position", "ALTER TABLE documents ADD COLUMN position INTEGER NOT NULL DEFAULT 0"),
-            ("archived", "ALTER TABLE documents ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"),
+            (
+                "title",
+                "ALTER TABLE documents ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "subtitle",
+                "ALTER TABLE documents ADD COLUMN subtitle TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "position",
+                "ALTER TABLE documents ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "archived",
+                "ALTER TABLE documents ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            ),
         ] {
             if !existing.iter().any(|column| column == name) {
                 sql.push_str(ddl);
@@ -159,11 +171,10 @@ impl DocsStore {
 
     pub fn list_sections(&self) -> Result<Vec<DocsSection>, rusqlite::Error> {
         let connection = self.connect()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT id, title, subtitle, content FROM documents
+        let mut statement = connection.prepare(
+            "SELECT id, title, subtitle, content FROM documents
                  WHERE archived = 0 ORDER BY position ASC, rowid ASC",
-            )?;
+        )?;
         let rows = statement.query_map([], |row| {
             Ok(DocsSection {
                 id: row.get(0)?,
@@ -185,7 +196,8 @@ impl DocsStore {
         position: Option<usize>,
     ) -> Result<String, rusqlite::Error> {
         let connection = self.connect()?;
-        let count: i64 = connection.query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))?;
+        let count: i64 =
+            connection.query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))?;
         let position: i64 = match position {
             Some(p) => (p as i64).clamp(0, count), // count = 追加到队尾
             None => count,
