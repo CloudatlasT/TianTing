@@ -231,7 +231,22 @@ impl AccountStore {
 
     pub fn write_jar(&self, id: u32, jar: &CookieJar) -> Result<(), StoreError> {
         fs::create_dir_all(self.account_dir(id))?;
-        write_atomic(&self.jar_path(id), &serde_json::to_vec_pretty(jar)?)
+        write_atomic(&self.jar_path(id), &serde_json::to_vec_pretty(jar)?)?;
+        self.harden_jar(id)
+    }
+
+    /// jar 权限收紧到 600：罐里是明文 SID / SAPISID，本机其他用户可读就是
+    /// 泄漏。原子写走 rename，新文件每次都要补一次权限；已有文件同路径收口。
+    fn harden_jar(&self, id: u32) -> Result<(), StoreError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.jar_path(id);
+            let mut permissions = fs::metadata(&path)?.permissions();
+            permissions.set_mode(0o600);
+            fs::set_permissions(&path, permissions)?;
+        }
+        Ok(())
     }
 
     /// profile 快照：**登录态唯一可恢复的载体**。

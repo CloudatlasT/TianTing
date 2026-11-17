@@ -30,7 +30,16 @@ pub struct TempSession {
     pub port: u16,
     pub profile: PathBuf,
     pub created_at: u64,
+    /// 最后一次有人在场（接屏 WS 或轮询）的时刻。孤儿判定就靠它：
+    /// 页面刷新会把前端手里的会话号丢掉，没人再轮询/接屏，这个时间
+    /// 停在最后一次接触——超过 TEMP_IDLE_SECS 就由后台任务收场。
+    pub last_active_at: u64,
 }
+
+/// 临时会话闲置超时（秒）：登录动作本身以分钟计，10 分钟没人碰
+/// 只可能是页面刷新/关闭留下的孤儿。到期自动停浏览器 + 删临时
+/// profile + 收槽位——与服务重启时清空 tmp 目录同一语义，只是提前了。
+pub const TEMP_IDLE_SECS: u64 = 600;
 
 /// hosting 域运行状态：账号台账 + 浏览器运行时 + 临时会话注册表。
 pub struct HostingState {
@@ -69,6 +78,34 @@ impl HostingState {
 
     pub fn allocate_temp_id(&self) -> u32 {
         self.next_temp_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// 孤儿会话收场：找出闲置超时的临时会话，按「即关即删」同一套收
+    /// （停浏览器 + 删临时 profile + 收槽位内核）。返回被收掉的会话号。
+    /// 浏览器/目录操作放锁外——收场慢不该挡新会话的开启与轮询。
+    pub async fn reap_idle_temp_sessions(&self) -> Vec<u32> {
+        let now = handlers::now_secs();
+        let expired: Vec<(u32, TempSession)> = self
+            .temp_sessions
+            .lock()
+            .expect("temp lock")
+            .iter()
+            .filter(|(_, session)| now.saturating_sub(session.last_active_at) > TEMP_IDLE_SECS)
+            .map(|(id, session)| (*id, session.clone()))
+            .collect();
+        for (id, session) in &expired {
+            let _ = browser::BrowserRuntime::stop(&session.profile, session.port).await;
+            let _ = std::fs::remove_dir_all(&session.profile);
+            tracing::info!(session = id, "临时登录会话闲置超时，自动收场");
+        }
+        if !expired.is_empty() {
+            let ids: std::collections::HashSet<u32> = expired.iter().map(|(id, _)| *id).collect();
+            self.temp_sessions
+                .lock()
+                .expect("temp lock")
+                .retain(|id, _| !ids.contains(id));
+        }
+        expired.into_iter().map(|(id, _)| id).collect()
     }
 }
 

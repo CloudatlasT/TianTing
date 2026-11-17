@@ -73,7 +73,19 @@ async fn list(State(state): State<AppState>, _admin: Admin) -> Result<Json<Value
     for account in &accounts {
         items.push(account_json(hosting, account).await);
     }
-    Ok(Json(json!({ "accounts": items })))
+    // 存活中的临时登录会话一并提供：页面刷新会把前端手里的会话号丢掉
+    // （只存在 DOM dataset 里），没有这份名单，孤儿会话就再没人认领、
+    // 再没人轮询转正，只能等超时收场。前端按 sessionId 恢复绑定。
+    let temp_sessions: Vec<u32> = hosting
+        .temp_sessions
+        .lock()
+        .expect("temp lock")
+        .keys()
+        .copied()
+        .collect();
+    Ok(Json(
+        json!({ "accounts": items, "tempSessions": temp_sessions }),
+    ))
 }
 
 /// 新建账号：分配递增号、建目录。POST 无 body——名字等认领后再补。
@@ -265,6 +277,7 @@ async fn open_temp_session(
             port,
             profile: profile.clone(),
             created_at: now_secs(),
+            last_active_at: now_secs(),
         },
     );
     tracing::info!(session = id, port, "临时登录会话开出");
@@ -273,24 +286,46 @@ async fn open_temp_session(
 
 /// 轮询临时会话：查浏览器 cookies，三段齐（登录成功）即转正——
 /// 停浏览器 → 分配号 → profile 归位 → 落罐写台账。此刻账号才算「录入」。
+/// 轮询间隔钦定 8s：登录动作以分钟计，每次轮询都要开一条 CDP 短连做
+/// 全量 Storage.getCookies，多会话并行时成本相乘——3s 没有收益。
 async fn poll_temp_session(
     State(state): State<AppState>,
     _admin: Admin,
     Path(id): Path<u32>,
 ) -> Result<Json<Value>, ApiError> {
     let hosting = &state.hosting;
-    let session = hosting
-        .temp_sessions
-        .lock()
-        .expect("temp lock")
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| ApiError::new("临时会话不存在", 404, "session_missing"))?;
+    // 轮询即「人在场」：刷新活跃时间，孤儿收场任务就不会动这个会话。
+    // 原子地取出并从注册表移除——三段齐的转正与并发轮询的判重都在这一步
+    // 完成：拿不到 = 会话已被并发请求收走（转正/关闭/超时），如实 404。
+    // 旧实现「读走判定、转正完才 remove」存在竞态：两个并发轮询同时看到
+    // 三段齐，各自 create 账号、各自迁 profile，第二个在 rename 上失败。
+    let session = {
+        let mut map = hosting.temp_sessions.lock().expect("temp lock");
+        map.remove(&id).ok_or_else(|| {
+            ApiError::new("临时会话不存在", 404, "session_missing")
+        })?
+    };
 
+    // 仍在登录中：放回注册表（刷活跃时间），如实回报未转正
     let jar = match screen::harvest_cookies(session.port).await {
         Ok(Some(jar)) => jar,
-        Ok(None) => return Ok(json!({ "promoted": false }).into()),
-        Err(error) => return Ok(json!({ "promoted": false, "harvestError": error }).into()),
+        outcome => {
+            hosting
+                .temp_sessions
+                .lock()
+                .expect("temp lock")
+                .insert(id, super::TempSession { last_active_at: now_secs(), ..session });
+            let error = match outcome {
+                Ok(Some(_)) => unreachable!(),
+                Ok(None) => None,
+                Err(error) => Some(error),
+            };
+            let mut reply = json!({ "promoted": false });
+            if let Some(error) = error {
+                reply["harvestError"] = json!(error);
+            }
+            return Ok(reply.into());
+        }
     };
 
     // 三段齐 = 登录成功，转正。先停浏览器（SIGTERM，Chrome 落盘后退出）
@@ -319,7 +354,6 @@ async fn poll_temp_session(
         .store
         .save_meta(&meta)
         .map_err(|error| storage_failed(&error))?;
-    hosting.temp_sessions.lock().expect("temp lock").remove(&id);
     tracing::info!(session = id, account = account.meta.id, "临时会话转正");
     let promoted = load_account(hosting, account.meta.id).await?;
     Ok(Json(

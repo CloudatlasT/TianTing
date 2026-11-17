@@ -360,9 +360,10 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
                                 Ok(_) => frames_forwarded += 1,
                                 Err(_) => frames_dropped += 1,
                             }
-                            // 诊断期：逐帧记录，定位"画面静止"断在 Chrome 产出
-                            // 还是服务转发还是面板渲染
-                            tracing::info!(
+                            // 逐帧日志只在 debug 层：接屏 ≈30fps，info 层一天
+                            // 能写几十万行。需要定位"画面静止"断在哪一环时用
+                            // RUST_LOG=tianting::domains::hosting::screen=debug 开
+                            tracing::debug!(
                                 port, seen = frames_seen, forwarded = frames_forwarded,
                                 dropped = frames_dropped, bytes = payload_text.len(),
                                 "screencast 帧"
@@ -627,7 +628,7 @@ fn spawn_shot_pumps(
     pumps: usize,
 ) {
     let ws_url = format!("ws://127.0.0.1:{port}/devtools/page/{target_id}");
-    for _ in 0..pumps {
+    for index in 0..pumps {
         let ws_url = ws_url.clone();
         let frame_tx = frame_tx.clone();
         tokio::spawn(async move {
@@ -635,8 +636,13 @@ fn spawn_shot_pumps(
                 if run_shot_pump(&ws_url, &frame_tx).await.is_none() {
                     return; // 连接建立失败：target 没了，退场
                 }
-                tracing::warn!("截图泵连接判死，重开连接");
+                // 判死重开限流：页面崩溃/Chrome 重启时每条泵每 0.5s 重连一次，
+                // 两条泵 × 两条 WS = 一次故障每秒刷 4 行 WARN。限到 5s 一发，
+                // 既能看到「泵在挣扎」这个事实，又不淹没日志
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if index == 0 {
+                    tracing::warn!(port, "截图泵连接判死，重开连接");
+                }
             }
         });
     }

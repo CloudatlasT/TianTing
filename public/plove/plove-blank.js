@@ -2,7 +2,7 @@
 // 身份角标行为在 identity-badge.js（全站共享）；几何事实源在 plove.css 变量。
 // 账号矩阵版：rail 接台账（拖出钮=接入/真关）、登录窗 screencast 接屏 +
 // 输入映射（mouse/touch/wheel/key → CDP 注入）、临时登录会话即关即删。
-console.info('[plove] 资产版本 20261116a（30fps 兜底帧 + 禁右键）');
+console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示 + 轮询 8s）');
 
 (() => {
   'use strict';
@@ -338,6 +338,12 @@ console.info('[plove] 资产版本 20261116a（30fps 兜底帧 + 禁右键）');
         else inputCapture?.blur();
         return;
       }
+      // 会话失效信号（后端嗅到 Google 跳 CookieMismatch 时推来）：
+      // 画面还停着错误页，用户看不出发生了什么——名称牌直接说人话
+      if (message.type === 'state' && message.session === 'invalid') {
+        showError('登录态已失效，请重新登录');
+        return;
+      }
       if (message.type === 'frame' && stageScreen) {
         // 旧帧防倒退：兜底截图并发回包可能乱序到达，时间戳比手里这张旧的直接丢
         if (pendingFrame && message.t != null && pendingFrame.t > message.t) return;
@@ -370,6 +376,9 @@ console.info('[plove] 资产版本 20261116a（30fps 兜底帧 + 禁右键）');
         screenId = null;
         screenTemp = false;
         stage?.classList.remove('is-live');
+        // 断流要说出来：磨砂回退和「画面卡住」对用户是同一种死寂，
+        // 名称牌一句人话区分「断了」（服务重启/网络断开）与「卡了」
+        showError('画面已断流');
         screenChanged();
       }
     };
@@ -863,7 +872,28 @@ console.info('[plove] 资产版本 20261116a（30fps 兜底帧 + 禁右键）');
         if (!res.ok) return; // 401/403/离线：保持空演示态（不是管理员就看不到台账）
         const data = await res.json();
         renderAccounts(data.accounts || []);
+        claimOrphanSessions(data.tempSessions || []);
       } catch { /* 网络/服务异常：保持空态 */ }
+    };
+
+    // 认领孤儿临时会话：页面刷新会把 dataset.tempSession 丢掉，但后端
+    // 会话还活着（Chrome + 槽位内核占着，轮询转正也停了）。台账里带的
+    // tempSessions 是全部存活会话号——本地不认识的挂到一个空条目上，
+    // 恢复轮询；转正/关闭流程照旧。多刷新几次也幂等：已绑定的不动。
+    const claimOrphanSessions = (ids) => {
+      const known = new Set(
+        items.map((el) => Number(el.dataset.tempSession)).filter(Boolean)
+      );
+      ids.forEach((sessionId) => {
+        if (known.has(Number(sessionId))) return;
+        const free = items.findIndex(
+          (el) => !el.dataset.tempSession && !el.dataset.accountId
+        );
+        if (free < 0) return; // 六条占满：会话仍在后端活着，超时任务兜底
+        items[free].dataset.tempSession = String(sessionId);
+        markTempItem(free);
+        startPromotePolling(free, Number(sessionId));
+      });
     };
 
     const setAccountRunning = (i) => {
@@ -924,7 +954,7 @@ console.info('[plove] 资产版本 20261116a（30fps 兜底帧 + 禁右键）');
             if (newId) showError('登录成功，已录入', 'var(--plove-lamp-green)');
           }
         } catch { /* 网络抖动：下轮再试 */ }
-      }, 3000));
+      }, 8000));
     };
 
     // 点条目 = 切到该目标的屏幕：
