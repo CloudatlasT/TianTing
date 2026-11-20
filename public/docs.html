@@ -17,7 +17,10 @@
   <link rel="stylesheet" href="/assets/shared/identity-badge.css">
   <script src="/assets/shared/loading-overlay.js" data-autoplay></script>
   <link rel="stylesheet" href="/assets/docs/docs.css">
+  <link rel="stylesheet" href="/assets/docs/shelf.css">
+  <!-- 装载顺序：boot 先挂 DocsColumnBridge 桥，shelf 后启并按需唤起卡列 -->
   <script src="/assets/docs/docs-boot.js" defer></script>
+  <script src="/assets/docs/shelf.js" defer></script>
   <script src="/assets/shared/identity-badge.js" defer></script>
 </head>
 
@@ -30,9 +33,10 @@
          CSP 禁内联，样式走 docs.css -->
     <h1 class="docs-page-title" id="docs-page-title"></h1>
     <!-- 栏目玻璃卡（标题/副标题/正文，可多栏堆叠）、底部收尾行与
-         编辑模式的"添加下一栏目"虚线框，全部由 docs-boot.js 依栏目数据渲染
+         编辑模式的"添加下一栏目"虚线框，全部由 docs-boot.js 依栏目数据渲染。
+         书馆优先：卡列初始休眠（is-dormant），书馆点书后由 boot 唤起
          （CSP 禁内联，样式走 docs.css，行为全在 boot） -->
-    <div class="docs-column" id="docs-column"></div>
+    <div class="docs-column is-dormant" id="docs-column"></div>
   </main>
   <!-- 左下角身份角标：空壳一枚，结构与文案由 identity-badge.js 注入，
        定位/配色挂钩在本页 docs.css（.identity-badge 变量覆写） -->

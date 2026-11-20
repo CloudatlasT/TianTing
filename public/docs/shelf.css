@@ -1,0 +1,629 @@
+/* shelf.css — 书馆场景（走廊 → 书架 → 书）样式
+   几何唯一真源是 shelf.js（量视口算参数写 CSS 变量），本文件只管外观。
+   3D 场景内禁用 backdrop-filter（preserve-3d 下失效）：一律半透明实色
+   + 边框 + 阴影材质，星空透底。CSP 禁内联，全部样式走本文件。 */
+
+/* ================= 场景容器 ================= */
+
+/* 书馆层：走廊 + 书脊墙共用。翻书进入卡列层时整体隐去（省 3D 合成开销） */
+.docs-library {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  perspective: 1100px;
+  perspective-origin: 50% 46%;
+  overflow: hidden;
+  touch-action: none; /* 行进手势自管 pointer，不交浏览器 */
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 走廊轨道：相机三参数 (θ, tx, tz) 的载体，每帧由 shelf.js 写 transform。
+   原点钉在透视原点上（perspective-origin 50% 46%）：0×0 盒让子面的
+   (0,0) 恰落在消失点处——书架侧板"正视居中"的几何前提 */
+.docs-corridor {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+/* ================= 书架组 ================= */
+
+/* 一架 = 组（定位在走廊一侧）+ 端面侧板 + 正面书脊墙。
+   组定位 translate3d(组X, 组Y, -i*架距) 由 JS 落内联（几何真源在 JS） */
+.docs-shelf {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+/* 面的通用底子：半透明实色玻璃替身（preserve-3d 下 backdrop-filter 会失效） */
+.docs-shelf-side,
+.docs-shelf-face {
+  position: absolute;
+  left: 0;
+  top: 0;
+  backface-visibility: hidden;
+  box-sizing: border-box;
+  border-radius: 14px;
+  background: var(--docs-pane-bg, rgba(255, 255, 255, 0.07));
+  border: 1px solid var(--docs-pane-border, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.42);
+  color: var(--docs-text, #eee);
+  overflow: hidden;
+}
+
+html[data-theme="day"] .docs-shelf-side,
+html[data-theme="day"] .docs-shelf-face {
+  background: var(--docs-pane-bg, rgba(255, 255, 255, 0.62));
+  box-shadow: 0 18px 60px rgba(60, 48, 32, 0.28);
+}
+
+/* ================= 端面侧板（挂牌 + 相片） ================= */
+
+/* 侧板：竖长板（宽=架深 D，高=板高 H），正对相机。宽高由 JS 写内联 */
+.docs-shelf-side {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 10px;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* 相片区：侧板上段的"端头相片"，占板主要高度；无相片时收成暗纹空位 */
+.docs-shelf-photo {
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  position: relative;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.045) 0 9px,
+      rgba(255, 255, 255, 0.02) 9px 18px
+    );
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.docs-shelf-photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+
+.docs-shelf-photo img.is-loaded {
+  opacity: 1;
+}
+
+/* 挂牌：书架名（竖排）+ 书数。真图书馆端头挂牌的排版 */
+.docs-shelf-plate {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: row-reverse; /* 竖排名靠右读起 */
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+  min-height: 88px;
+}
+
+.docs-shelf-name {
+  writing-mode: vertical-rl;
+  font-size: 17px;
+  letter-spacing: 0.14em;
+  font-weight: 600;
+  line-height: 1.2;
+  max-height: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docs-shelf-count {
+  writing-mode: vertical-rl;
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  color: var(--docs-text-muted, rgba(255, 255, 255, 0.55));
+  align-self: center;
+}
+
+/* 侧板管理钮：铅笔钉板底（can_edit 才渲染） */
+.docs-shelf-edit {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.docs-shelf-edit:active {
+  opacity: 1;
+  transform: scale(0.94);
+}
+
+/* 拖拽编排态：长按起拖的架亮边、其余退后 */
+.docs-shelf.is-dragging .docs-shelf-side {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.35), 0 26px 70px rgba(0, 0, 0, 0.55);
+}
+
+.docs-corridor.is-arranging .docs-shelf:not(.is-dragging) {
+  opacity: 0.45;
+}
+
+/* 走廊尽头"新书架"虚位（管理态） */
+.docs-shelf-add {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.docs-shelf-add .docs-shelf-side {
+  cursor: pointer;
+  border-style: dashed;
+  background: transparent;
+  align-items: center;
+  justify-content: center;
+  color: var(--docs-text-muted, rgba(255, 255, 255, 0.5));
+  font-size: 13px;
+  letter-spacing: 0.3em;
+  writing-mode: vertical-rl;
+  padding: 10px;
+}
+
+/* ================= 书脊墙 2D 接管层 ================= */
+
+/* 聚焦落定后由它接管交互（preserve-3d 下 overflow 滚动不可靠，3D 面只当
+   过渡壳）。fixed 全屏，淡入与 3D 板对位（同材质同层高），肉眼无缝 */
+.docs-spine-wall {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.docs-spine-wall.is-live {
+  opacity: 1;
+}
+
+/* ================= 正面书脊墙 ================= */
+
+/* 书脊墙：宽=视口宽（聚焦态贴 z=0 全屏 1:1）。内含滚层，滚动在面内进行 */
+.docs-shelf-face {
+  display: flex;
+  flex-direction: column;
+  cursor: default;
+}
+
+/* 面内顶带：返回走廊 + 架名（横排，书脊墙是"正对"的阅读面） */
+.docs-shelf-face-top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px calc(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.docs-shelf-back {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.docs-shelf-face-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docs-shelf-face-count {
+  font-size: 12px;
+  color: var(--docs-text-muted, rgba(255, 255, 255, 0.55));
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+/* 滚层：书脊横向排列、排满换层（层板线分层）。pan-y 交还浏览器 */
+.docs-spine-rack {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  scrollbar-width: none;
+}
+
+.docs-spine-rack::-webkit-scrollbar {
+  display: none;
+}
+
+/* 层板：一行书脊 + 底部层板线（真书架的横隔板意象） */
+.docs-spine-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-height: 150px;
+  padding: 0 2px 8px;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.14);
+  margin-bottom: 14px;
+  position: relative;
+}
+
+html[data-theme="day"] .docs-spine-row {
+  border-bottom-color: rgba(60, 48, 32, 0.25);
+}
+
+/* 书脊：竖条书。高/色由数据派生（shelf.js 内联），书名竖排 */
+.docs-spine {
+  flex: 0 0 auto;
+  width: 44px;
+  border-radius: 4px 4px 2px 2px;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-bottom: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  box-shadow: inset 3px 0 6px rgba(0, 0, 0, 0.28), inset -2px 0 4px rgba(255, 255, 255, 0.08),
+    0 4px 10px rgba(0, 0, 0, 0.3);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.docs-spine:active {
+  transform: translateY(-6px);
+}
+
+.docs-spine-name {
+  writing-mode: vertical-rl;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.94);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  max-height: calc(100% - 18px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 9px 0;
+}
+
+/* 书脊底部书腰小字（副标题截一个字都不给就空着） */
+.docs-spine-foot {
+  position: absolute;
+  bottom: 4px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.55);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* 拖拽中的书脊浮起 */
+.docs-spine.is-dragging {
+  opacity: 0.92;
+  transform: translateY(-10px) scale(1.04);
+  z-index: 2;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5);
+}
+
+/* 添书虚位（管理态，挂在最后一个层板尾）：颜色跟昼夜主题，白天也看得见 */
+.docs-spine-add {
+  flex: 0 0 auto;
+  width: 44px;
+  min-height: 130px;
+  border: 1.5px dashed var(--docs-text-muted, rgba(255, 255, 255, 0.5));
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  color: var(--docs-text-muted, rgba(255, 255, 255, 0.55));
+  font-size: 22px;
+  cursor: pointer;
+  align-self: flex-end;
+  margin-bottom: 8px;
+}
+
+html[data-theme="day"] .docs-spine-add {
+  border-color: rgba(60, 48, 32, 0.45);
+  color: rgba(60, 48, 32, 0.55);
+}
+
+.docs-spine-add:active {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ================= 走廊 HUD ================= */
+
+/* 页顶标题复用 docs-page-title（走廊态显示"书馆"），shelf.js 挂数据 */
+.docs-library-hint {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  font-size: 11px;
+  letter-spacing: 0.34em;
+  color: rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+  white-space: nowrap;
+}
+
+html[data-theme="day"] .docs-library-hint {
+  color: rgba(60, 48, 32, 0.5);
+}
+
+.docs-library-hint.is-gone {
+  opacity: 0;
+}
+
+/* ================= 书架编辑面板（管理态） ================= */
+
+/* 底部抽屉面板：改名 + 相片选择 + 删除。半透明面板压在场景上 */
+.docs-shelf-editor {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  padding: 18px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  border-radius: 18px 18px 0 0;
+  background: rgba(24, 26, 34, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  color: #eee;
+  transform: translateY(102%);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 -14px 50px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+html[data-theme="day"] .docs-shelf-editor {
+  background: rgba(248, 244, 237, 0.95);
+  border-top-color: rgba(60, 48, 32, 0.2);
+  color: #332c22;
+}
+
+.docs-shelf-editor.is-open {
+  transform: translateY(0);
+}
+
+.docs-shelf-editor input[type="text"] {
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.07);
+  color: inherit;
+  font-size: 15px;
+  padding: 0 14px;
+  outline: none;
+}
+
+html[data-theme="day"] .docs-shelf-editor input[type="text"] {
+  border-color: rgba(60, 48, 32, 0.3);
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.docs-shelf-editor-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.docs-shelf-editor-actions button {
+  flex: 1 1 auto;
+  height: 42px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.docs-shelf-editor-actions .is-primary {
+  background: rgba(255, 255, 255, 0.2);
+  font-weight: 600;
+}
+
+html[data-theme="day"] .docs-shelf-editor-actions button {
+  border-color: rgba(60, 48, 32, 0.3);
+  background: rgba(60, 48, 32, 0.08);
+}
+
+.docs-shelf-editor-actions .is-danger {
+  color: #ff8d8d;
+  flex: 0 0 auto;
+}
+
+/* 相片候选带：横向滚的缩略图（来自 /api/docs/imgs） */
+.docs-shelf-photos {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.docs-shelf-photos::-webkit-scrollbar {
+  display: none;
+}
+
+.docs-shelf-photo-option {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  position: relative;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+}
+
+.docs-shelf-photo-option.is-picked {
+  border-color: rgba(255, 255, 255, 0.85);
+}
+
+.docs-shelf-photo-option img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.docs-shelf-photo-none {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.3);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+/* ================= 撤回 toast（归档架的 8 秒后悔药） ================= */
+
+/* 复用 docs.css 的 toast 结构太重，这里自有轻量版：单行浮条 */
+.docs-shelf-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, 140%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(24, 26, 34, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #eee;
+  font-size: 13px;
+  transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  max-width: min(92vw, 420px);
+}
+
+.docs-shelf-toast.is-up {
+  transform: translate(-50%, 0);
+}
+
+.docs-shelf-toast button {
+  border: none;
+  background: none;
+  color: #ffd76e;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+/* ================= 视图切换 ================= */
+
+/* 卡列层（boot 管）在书馆态隐去；翻书后反向。切换走淡入淡出 */
+.docs-column.is-dormant {
+  display: none;
+}
+
+.docs-layout.is-reading .docs-library {
+  display: none;
+}
+
+/* 回书馆悬浮钮（卡列态右下）：shelf.js 渲染，boot 态才可见 */
+.docs-library-return {
+  position: fixed;
+  right: calc(14px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 4;
+  height: 38px;
+  padding: 0 16px 0 12px;
+  border-radius: 19px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(24, 26, 34, 0.88);
+  color: #eee;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
+}
+
+html[data-theme="day"] .docs-library-return {
+  background: rgba(248, 244, 237, 0.92);
+  color: #332c22;
+  border-color: rgba(60, 48, 32, 0.25);
+}
+
+.docs-library-return.is-hidden {
+  display: none;
+}
+
+/* ================= 降档与可达性 ================= */
+
+@media (prefers-reduced-motion: reduce) {
+  .docs-shelf-toast,
+  .docs-shelf-editor,
+  .docs-spine,
+  .docs-library-hint {
+    transition: none;
+  }
+}
+
+/* 触屏关主题过渡（与 docs.css 同款防抽搐） */
+@media (hover: none) and (pointer: coarse) {
+  .docs-shelf-side,
+  .docs-shelf-face {
+    transition: none;
+  }
+}
+
+/* 桌面档：走廊更宽绰，侧板加深、间距加大（JS 同步读 vw 基准） */
+@media (min-width: 911px) {
+  .docs-shelf-name {
+    font-size: 18px;
+  }
+}

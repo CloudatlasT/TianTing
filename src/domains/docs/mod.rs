@@ -1,10 +1,13 @@
-//! docs 域：中枢台栏目 + 图片两个切面（同库 data/docs.db、同 URL 空间
-//! /api/docs/*，不假分离）。图片本体不在本站——转传图床，站内只发短链。
+//! docs 域：中枢台栏目 + 图片 + 书架三个切面（同库 data/docs.db、同 URL 空间
+//! /api/docs/*，不假分离）。图片本体不在本站——转传图床，站内只发短链；
+//! 书架是栏目的分组标签，书馆主页（走廊→书架→书）按它组织导航。
 
 pub mod handlers;
 pub mod image_handlers;
 pub mod images;
 pub mod picgo;
+pub mod shelf;
+pub mod shelf_handlers;
 pub mod store;
 
 use std::sync::Arc;
@@ -43,6 +46,32 @@ pub fn storage_error(error: rusqlite::Error) -> crate::kernel::http::errors::Api
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/docs/library",
+            get(shelf_handlers::docs_get_library).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/docs/shelf",
+            post(shelf_handlers::docs_save_shelf)
+                .delete(shelf_handlers::docs_delete_shelf)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/docs/shelf/restore",
+            post(shelf_handlers::docs_restore_shelf).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/docs/shelves/reorder",
+            post(shelf_handlers::docs_reorder_shelves).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/docs/section/move",
+            post(shelf_handlers::docs_move_section).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/docs/imgs",
+            get(shelf_handlers::docs_list_images).fallback(method_not_allowed),
+        )
         .route(
             "/api/docs/content",
             get(handlers::docs_get_content)

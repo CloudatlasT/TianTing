@@ -15,13 +15,28 @@ use axum::Json;
 /// docs 正文字段上限 100,000 字节；JSON 转义最坏会翻几倍，给 1MB 请求体。
 const MAX_DOCS_BODY_BYTES: usize = 1024 * 1024;
 
-/// 获取中枢台栏目列表（公开可读，附带当前用户是否为管理员的权限指示）
+/// 获取中枢台栏目列表（公开可读，附带当前用户是否为管理员的权限指示）。
+/// 书馆翻架读法：?shelf=<id> 只取该架的书（缺省=全库，老客户端照旧）
 pub async fn docs_get_content(
     State(state): State<AppState>,
     user: Option<CurrentUser>,
+    request: Request,
 ) -> Response {
+    let shelf_filter = request.uri().query().and_then(|query| {
+        query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == "shelf").then(|| value.to_string())
+        })
+    });
     let docs = state.docs.store.clone();
-    let sections = tokio::task::spawn_blocking(move || docs.list_sections()).await;
+    let sections = tokio::task::spawn_blocking(move || {
+        if let Some(shelf_id) = shelf_filter.as_deref() {
+            docs.list_sections_in_shelf(shelf_id)
+        } else {
+            docs.list_sections()
+        }
+    })
+    .await;
     let sections = match sections {
         Ok(Ok(sections)) => sections,
         Ok(Err(error)) => return storage_error(error).into_response(),
@@ -86,6 +101,11 @@ pub async fn docs_save_content(
         .get("position")
         .and_then(|v| v.as_u64())
         .map(|v| v as usize);
+    // 新建栏目可带挂架（书馆书脊墙"添书"落当前架）；仅新建时生效
+    let shelf_id = payload
+        .get("shelf_id")
+        .and_then(|v| v.as_str())
+        .map(|v| v.to_string());
 
     if content.len() > 100_000 {
         return ApiError::new("内容超出最大长度限制", 400, "content_too_large").into_response();
@@ -101,7 +121,12 @@ pub async fn docs_save_content(
                 return Ok(id);
             }
         }
-        docs.create_section(&title, &subtitle, &content, position)
+        let id = docs.create_section(&title, &subtitle, &content, position)?;
+        // 尽力挂架：架不存在/已归档时书留在默认架（宽容语义，不报错）
+        if let Some(shelf) = shelf_id.as_deref() {
+            docs.move_section(&id, shelf)?;
+        }
+        Ok(id)
     })
     .await;
 

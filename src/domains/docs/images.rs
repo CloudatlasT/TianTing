@@ -140,6 +140,20 @@ impl DocsStore {
             .optional()
     }
 
+    /// 管理端相片选择器：全部激活图片按创建时间倒序（最新上传的先看到）。
+    /// 书架侧板挂牌相片从这份名单里挑，存 shelves.photo（图片名）
+    pub fn list_active_images(&self) -> Result<Vec<ImageRecord>, rusqlite::Error> {
+        let connection = self.connect()?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT {RECORD_COLUMNS} FROM images
+                 WHERE status = 'active' ORDER BY created_at DESC"
+        ))?;
+        let images: Vec<ImageRecord> = statement
+            .query_map([], record_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(images)
+    }
+
     /// 引用计数排查：给定全部文档内容，返回未被任何文档引用的图片名。
     /// 不自动删除——给管理界面（或手动清理）一份名单。
     pub fn orphan_images(&self, all_contents: &[String]) -> Result<Vec<String>, rusqlite::Error> {

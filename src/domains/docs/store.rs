@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static SECTION_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const INTRO_SECTION_ID: &str = "intro";
+/// 默认书架 id：兜底容器（新栏目/归档架的落书处），不许归档，名字可改
+pub const DEFAULT_SHELF_ID: &str = "default";
 pub const DEFAULT_SECTION_TITLE: &str = "『绘妄』酒馆";
 pub const DEFAULT_SECTION_SUBTITLE: &str = "前言";
 /// 首个栏目的缺省正文：仅在库全新建立时落库一次
@@ -50,12 +52,24 @@ impl DocsStore {
         connection
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| DocsInitError(format!("journal_mode: {e}")))?;
-        let v1 = Self::v1_sql(&connection);
-        let mut migrations = sqlite::Migrations::new(&mut connection, "docs")
-            .map_err(|e| DocsInitError(format!("migrations table: {e}")))?;
-        migrations
-            .step(1, &v1)
-            .map_err(|e| DocsInitError(format!("migrate v1: {e}")))?;
+        // v2 的列探测要看到 v1 落完的表形，而 Migrations 独占连接——
+        // 分段作用域借用，v1、v2 各自构建迁移器（登记表建表幂等，无害）
+        {
+            let v1 = Self::v1_sql(&connection);
+            let mut migrations = sqlite::Migrations::new(&mut connection, "docs")
+                .map_err(|e| DocsInitError(format!("migrations table: {e}")))?;
+            migrations
+                .step(1, &v1)
+                .map_err(|e| DocsInitError(format!("migrate v1: {e}")))?;
+        }
+        {
+            let v2 = Self::v2_sql(&connection);
+            let mut migrations = sqlite::Migrations::new(&mut connection, "docs")
+                .map_err(|e| DocsInitError(format!("migrations table: {e}")))?;
+            migrations
+                .step(2, &v2)
+                .map_err(|e| DocsInitError(format!("migrate v2: {e}")))?;
+        }
         Self::seed(&connection)?;
         Self::backfill_intro(&connection)?;
         Ok(store)
@@ -130,6 +144,45 @@ impl DocsStore {
         sql
     }
 
+    /// v2：书馆主页的书架层——shelves 表（书架=栏目分组标签，数据不随架存亡）
+    /// + 栏目挂架列。shelf_id 探测补列沿用 v1 的老库兼容路数；默认架种子幂等
+    /// （INSERT OR IGNORE：管理员改名后不再碰，id 'default' 是兜底容器）。
+    fn v2_sql(connection: &Connection) -> String {
+        let mut sql = String::from(
+            "CREATE TABLE IF NOT EXISTS shelves (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 photo TEXT NOT NULL DEFAULT '',
+                 position INTEGER NOT NULL DEFAULT 0,
+                 archived INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );",
+        );
+        let existing: Vec<String> = match connection
+            .prepare("PRAGMA table_info(documents)")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map(|rows| rows.collect::<Result<Vec<_>, _>>())
+            }) {
+            Ok(rows) => rows.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        if !existing.iter().any(|column| column == "shelf_id") {
+            sql.push_str(
+                "ALTER TABLE documents ADD COLUMN shelf_id TEXT NOT NULL DEFAULT 'default';",
+            );
+        }
+        sql.push_str(
+            "INSERT OR IGNORE INTO shelves (id, name, photo, position, archived, created_at, updated_at)
+             VALUES ('default', '未归类', '', 0, 0,
+                     CAST(strftime('%s','now') AS INTEGER) * 1000,
+                     CAST(strftime('%s','now') AS INTEGER) * 1000);",
+        );
+        sql
+    }
+
     /// 全新库播下第一颗栏目种子，保证读取端永远有内容可呈现
     fn seed(connection: &Connection) -> Result<(), DocsInitError> {
         let count: i64 = connection
@@ -176,6 +229,27 @@ impl DocsStore {
                  WHERE archived = 0 ORDER BY position ASC, rowid ASC",
         )?;
         let rows = statement.query_map([], |row| {
+            Ok(DocsSection {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                subtitle: row.get(2)?,
+                content: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 某一书架的未归档栏目（书馆翻架读法：书脊墙/卡列层按架取书）
+    pub fn list_sections_in_shelf(
+        &self,
+        shelf_id: &str,
+    ) -> Result<Vec<DocsSection>, rusqlite::Error> {
+        let connection = self.connect()?;
+        let mut statement = connection.prepare(
+            "SELECT id, title, subtitle, content FROM documents
+                 WHERE archived = 0 AND shelf_id = ?1 ORDER BY position ASC, rowid ASC",
+        )?;
+        let rows = statement.query_map(rusqlite::params![shelf_id], |row| {
             Ok(DocsSection {
                 id: row.get(0)?,
                 title: row.get(1)?,

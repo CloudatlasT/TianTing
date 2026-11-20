@@ -149,6 +149,16 @@ pub const ASSETS: &[Asset] = &[
         media: "text/javascript; charset=utf-8",
     },
     Asset {
+        route: "/assets/docs/shelf.css",
+        file: "docs/shelf.css",
+        media: "text/css; charset=utf-8",
+    },
+    Asset {
+        route: "/assets/docs/shelf.js",
+        file: "docs/shelf.js",
+        media: "text/javascript; charset=utf-8",
+    },
+    Asset {
         route: "/assets/docs/docs-live-preview.js",
         file: "docs/docs-live-preview.js",
         media: "text/javascript; charset=utf-8",

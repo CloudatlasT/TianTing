@@ -343,7 +343,9 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       drawingPanBlock = null;
     }
   };
-  const PLOVE_SCROLL_ZONES = '.docs-pane, .docs-add-pane, .docs-sync-badge, .identity-badge, .theme-toggle';
+  // 书馆层加进仲裁：走廊触摸不拦（touch-action:none 自管行进 + 星野点灯
+  // 照常），书脊墙滚层/编辑面板/浮条是原生滚动与 2D 交互，也不拦
+  const PLOVE_SCROLL_ZONES = '.docs-pane, .docs-add-pane, .docs-sync-badge, .identity-badge, .theme-toggle, .docs-spine-rack, .docs-shelf-editor, .docs-shelf-toast';
   document.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse') return;
     const target = e.target instanceof Element ? e.target : null;
@@ -392,7 +394,9 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
   // ================= 栏目化中枢台：渲染 / 手风琴 / 全局编辑模式 =================
   // 一个栏目 = 一张玻璃卡（标题 + 副标题 + 可折叠正文）。编辑模式是全局开关：
   // 所有栏目同时进编辑器、标题副标题就地成输入框、卡列尾部亮出"添加下一栏目"
-  const initPloveContent = async () => {
+  // 书馆协作：本函数由书馆层（shelf.js）点书时经 DocsColumnBridge 惰性唤起，
+  // 带 shelfId 就按架取书，带 sectionId 翻开后定位展开那一栏
+  const initPloveContent = async (payload = {}) => {
     const layout = document.getElementById('docs-layout');
     const column = document.getElementById('docs-column');
     if (!layout || !column) return;
@@ -472,10 +476,38 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     reduceMotion.addEventListener('change', updateColumn);
     new ResizeObserver(updateColumn).observe(document.documentElement);
 
+    // —— 栏目状态：数据 + DOM 引用 + 编辑器实例 + 保存调度 ——
+    // （editorModule 在外层声明：读视图 hydrate 共用它的元数据缓存）
+    // 声明在 loadSections 之前：清场段要引用，别撞 TDZ
+    const sectionStates = [];
+    let pendingSaves = 0;
+    let syncDot = null;
+    let syncText = null;
+    let syncLive = null;
+    let tailRow = null;
+
+    // —— 按架取书 + 装配（可重入）：书馆换架翻书时经 DocsColumnReload
+    // 重跑本段——编辑器销毁、DOM 清空、状态清零后按新架重新拉取装配 ——
+    const loadSections = async (loadPayload = {}) => {
+    // 重载路径清场：编辑器实例、保存定时器、DOM、待存计数全清零
+    for (const section of sectionStates) {
+      if (section.editorView) {
+        try { section.editorView.destroy(); } catch { /* 已销毁 */ }
+      }
+      if (section.saveTimer) clearTimeout(section.saveTimer);
+    }
+    sectionStates.length = 0;
+    pendingSaves = 0;
+    column.textContent = '';
+
     let canEdit = false;
     let rawSections = [];
+    const currentShelfId = typeof loadPayload.shelfId === 'string' ? loadPayload.shelfId : null;
+    const shelfQuery = currentShelfId
+      ? `?shelf=${encodeURIComponent(currentShelfId)}`
+      : '';
     try {
-      const res = await fetch('/api/docs/content', {
+      const res = await fetch(`/api/docs/content${shelfQuery}`, {
         credentials: 'same-origin',
         signal: AbortSignal.timeout(10000),
       });
@@ -500,12 +532,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
 
     // —— 栏目状态：数据 + DOM 引用 + 编辑器实例 + 保存调度 ——
     // （editorModule 在外层声明：读视图 hydrate 共用它的元数据缓存）
-    const sectionStates = [];
-    let pendingSaves = 0;
-    let syncDot = null;
-    let syncText = null;
-    let syncLive = null;
-    let tailRow = null;
+    // 声明已上移至 loadSections 之前（清场段引用，避 TDZ）
 
     const heightKeyFor = (section) => `docs-height:${section.id || section.localId}`;
 
@@ -642,6 +669,8 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
             content: section.content,
             // 新栏目首存带上当前视觉位（拖过再写也落在拖到的位置）
             position: section.id ? undefined : Math.max(0, domIndexOf(section)),
+            // 书馆架上添的书落当前架（仅新建时服务端读取）
+            shelf_id: section.id ? undefined : (currentShelfId ?? undefined),
           }),
           signal: AbortSignal.timeout(10000),
         });
@@ -785,6 +814,8 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     // 自己那 30px 星空带，卡片起点不因有无标题而跳
     const syncPageTitle = () => {
       if (!pageTitle) return;
+      // 书馆态（走廊/书脊墙）的页顶标题归 shelf.js 管，这里只管阅读态
+      if (!layout.classList.contains('is-reading')) return;
       const firstPane = column.querySelector('.docs-pane');
       const first = firstPane
         ? sectionStates.find((s) => s.els && s.els.pane === firstPane)
@@ -1762,15 +1793,67 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     for (const section of restoredSections) scheduleSave(section);
     syncEditButtons(); // 空库时点亮 is-empty：新建入口常驻
     syncPageTitle(); // 竖屏页顶的无底标题首次就位
+
+    // —— 翻书落位：书馆点来的书要看到它，定位 + 展开（其余栏保持折叠） ——
+    const targetSectionId = typeof loadPayload.sectionId === 'string' ? loadPayload.sectionId : null;
+    if (targetSectionId) {
+      const target = sectionStates.find((section) => section.id === targetSectionId);
+      if (target?.els?.pane) {
+        if (target.els.pane.dataset.expanded !== 'true') togglePane(target);
+        requestAnimationFrame(() => {
+          layout.scrollTo({
+            top: Math.max(0, target.els.pane.offsetTop - 8),
+            behavior: reduceMotion.matches ? 'auto' : 'smooth',
+          });
+        });
+      }
+    }
+    // —— 书馆架上添书：装配完直接点亮"添加下一栏目"（新书落当前架） ——
+    if (loadPayload.create && canEdit) {
+      requestAnimationFrame(() => addPane.click());
+    }
+    }; // loadSections 结束
+
+    await loadSections(payload);
+    // 书馆换架翻书的重载入口（首次启动后 shelf.js 再点别的书时走这里）
+    window.DocsColumnReload = (reloadPayload) => {
+      loadSections(reloadPayload || {});
+    };
   };
+
+  // ================= 入口：书馆优先，卡列惰性唤起 =================
+  // 开场遮罩照旧收场；卡列不再自动铺开——书馆层（shelf.js）点书时经桥唤起。
+  // 书馆层缺席（脚本没挂上/异常）5 秒兜底直开卡列，行为退回旧长流
+  let columnStarted = false;
+  const startColumn = (payload) => {
+    if (columnStarted) return;
+    columnStarted = true;
+    // 阅读态开亮：卡列显形、书馆层被 .is-reading 盖走（样式在 shelf.css）
+    document.getElementById('docs-layout')?.classList.add('is-reading');
+    document.getElementById('docs-column')?.classList.remove('is-dormant');
+    initPloveContent(payload || {});
+  };
+  window.DocsColumnBridge = {
+    // shelf.js 点书：{ shelfId, sectionId }；首次唤起卡列，此后换架重载
+    open(payload) {
+      if (!columnStarted) {
+        startColumn(payload);
+      } else if (typeof window.DocsColumnReload === 'function') {
+        window.DocsColumnReload(payload || {});
+      }
+    },
+  };
+  // 书馆层缺席才兜底（shelf.js 活着会挂 DocsLibrary 并自行负责降级），
+  // 不然书馆好好开着也会被这段强行拽进卡列长流
+  window.setTimeout(() => {
+    if (!window.DocsLibrary) startColumn({});
+  }, 5000);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       boot();
-      initPloveContent();
     }, { once: true });
   } else {
     boot();
-    initPloveContent();
   }
 })();
