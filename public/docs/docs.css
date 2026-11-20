@@ -27,35 +27,39 @@ html[data-theme="day"] {
 }
 
 .docs-layout {
+  --docs-column-fraction: 0.5;
+  --docs-column-padding-top: 24px;
+  --docs-column-padding-bottom: 24px;
   position: fixed;
   inset: 0;
   z-index: 1; /* 星野(-1)之上，日夜切换钮(2)之下 */
-  display: flex;
-  flex-direction: column; /* 栏目卡竖向堆叠：中栏"上下分多层" */
   /* 浏览器滚动锚定退场：进出编辑模式高度剧变时它会"好心"补偿把视口甩飞，
      栏头锚定由 boot.js 自己做——两个机制打架只会都输 */
   overflow-anchor: none;
-  align-items: center;
-  gap: 12px;
-  /* 右内距按留槽宽度收窄（16−10）：滚动条占的是内距不是内容，
-     内容宽度与无留槽时一致（内容右边距向右收，用户定档） */
-  padding: 24px 6px 24px 16px;
+  padding-inline: 16px;
+  overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: none;
   box-sizing: border-box;
   /* 触屏：只保竖向滚动——双击放大/横向捏合退场（html 层兜 manipulation，
      布局层收紧到 pan-y）；桌面无感 */
   touch-action: pan-y;
-  /* 滚动条常驻留槽：进编辑模式列表刚溢出时滚动条才现身，内容区骤窄 10px
-     （"进入编辑模式变窄"的病根）。留槽后宽度前后恒定，未溢出时只是条
-     透明空槽，视觉无感；手机是覆盖式滚动条，此规则本就无感 */
-  scrollbar-gutter: stable;
   /* 这里不能挂 user-select:none——Chrome 对 none 祖先下的用户选区不进
      getSelection()（肉眼有选区、rangeCount=0），枯笔选区层会读空。
      禁选需求收窄到具体部件：栏头/添加框/页标题/身份角标各自 none */
-  /* 登录卡片同款缓动曲线，放缓至 0.75s；inset 一起过渡：竖屏滚动区顶边
-     （标题带下沿）与横屏全屏之间切换不跳变 */
-  transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1),
-              inset 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: inset 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.docs-column {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-block: var(--docs-column-padding-top) var(--docs-column-padding-bottom);
+  transition: padding 0.75s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* 竖屏顶部的无底页标题：钉在星空带里不随内容滚动，上下左右都在带内居中；
@@ -63,11 +67,12 @@ html[data-theme="day"] {
    不挡月亮、不拦星野点灯；卡列在带底那条线被裁掉，永远不会滚进标题带 */
 .docs-page-title {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 18px); /* 带 [safe, 66+safe] 的竖直正中 */
+  top: calc(18px + env(safe-area-inset-top, 0px));
   left: 0;
   right: 0;
   z-index: 1;
-  display: none; /* 横屏/桌面退场：只有竖屏最窄档把它点亮 */
+  opacity: 0;
+  visibility: hidden;
   margin: 0 auto;
   max-width: 66%; /* 让开右上角的月亮钮；过长省略号收尾 */
   overflow: hidden;
@@ -82,7 +87,7 @@ html[data-theme="day"] {
   color: var(--docs-text-muted); /* 比卡片标题浅一档：陪衬不抢戏 */
   user-select: none;
   pointer-events: none;
-  transition: color 1.2s linear;
+  transition: color 1.2s linear, opacity 180ms ease-out, visibility 0s linear 180ms;
 }
 
 /* 滚动的前提：卡列子项不许被 flex 压缩——column 容器默认 flex-shrink:1，
@@ -104,7 +109,10 @@ html[data-theme="day"] {
 .docs-body-inner.has-height-cap {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  scrollbar-gutter: stable; /* 高度帽内滚现身时同样不许挤窄内容 */
+}
+
+.docs-body-inner.has-height-cap {
+  scrollbar-gutter: stable;
 }
 
 /* 编辑器滚筒不参加留槽：它自己从不滚动（滚动归卡内正文/布局列），
@@ -112,8 +120,6 @@ html[data-theme="day"] {
 
 .docs-pane {
   position: relative; /* 拖拽时 z-index 抬升的定位锚 */
-  width: 50%;
-  margin: 0 auto;
   min-width: 0;
   min-height: 40px;
   box-sizing: border-box;
@@ -125,9 +131,8 @@ html[data-theme="day"] {
   backdrop-filter: blur(14px) saturate(1.15);
   -webkit-backdrop-filter: blur(14px) saturate(1.15);
   color: var(--docs-text);
-  /* 尺寸形变与位置追踪过渡：放缓至 0.75s；transform 专供拖拽换位补间 */
+  /* transform 专供拖拽换位补间。 */
   transition:
-    width 0.75s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 1.2s linear,
     border-color 1.2s linear,
@@ -303,11 +308,9 @@ html[data-theme="day"] .docs-edit-btn.is-active {
   display: grid;
   grid-template-rows: 0fr auto; /* 第二行是正文底缘的尺寸手柄（收起时隐藏归零） */
   border-top: 1px solid transparent;
-  /* 两个方向同一条缓出曲线：起手立刻跟手、收尾轻放——收拢不再先僵半拍
-     再猛地抽合。文字 0.22s 淡出与收拢同步进行，正文带着透明度退场，
-     裁切线扫过时读作"化掉"而不是"切断" */
+  /* 裁切层沿高度上限内的正文尺寸展开，长文也按完整时长展开。 */
   transition:
-    grid-template-rows 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+    grid-template-rows 0.5s cubic-bezier(0.22, 0.65, 0.36, 1),
     border-color 0.5s ease;
 }
 
@@ -316,9 +319,15 @@ html[data-theme="day"] .docs-edit-btn.is-active {
   border-top-color: var(--docs-pane-border);
 }
 
-.docs-body-inner {
+.docs-body-clip {
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
+}
+
+.docs-body-inner {
+  max-height: max(120px, calc(100dvh - 200px));
+  overflow-y: auto;
+  overflow-anchor: none;
   opacity: 0;
   /* 收起：文字 0.22s 淡出与盒子收拢同步跑完（盒子前 220ms 已收掉九成，
      文字正好在裁切最密的窗口里退场）；visibility 延迟到淡出毕再隐 */
@@ -331,9 +340,6 @@ html[data-theme="day"] .docs-edit-btn.is-active {
 .docs-pane[data-expanded="true"] .docs-body-inner {
   opacity: 1;
   visibility: visible;
-  /* 展开：文字零延迟速显——内容第一时间可读，不等盒子开门。前期那一瞬
-     的底缘裁切被高速开门压到几乎不可见（缓出曲线百毫秒内开到七成），
-     0.1s 的淡入只是抹掉硬蹦的生硬感，肉眼读作"立即出现" */
   transition:
     opacity 0.1s ease,
     visibility 0s;
@@ -370,9 +376,9 @@ html[data-theme="day"] .docs-edit-btn.is-active {
   opacity: 0.9;
 }
 
-/* 正文带高度帽时：内容超出帽值走内滚；帽值随收起摘下、展开戴回 */
+/* 小窗口临时压低上限，用户存下的高度仍可在大窗口恢复。 */
 .docs-body-inner.has-height-cap {
-  overflow-y: auto;
+  max-height: min(var(--docs-body-height), max(60px, calc(100dvh - 160px)));
 }
 
 .docs-article-view {
@@ -521,7 +527,6 @@ html[data-theme="day"] .docs-spoiler[data-revealed="true"] {
   display: flex;
   align-items: center;
   gap: 5px;
-  width: 50%;
   box-sizing: border-box;
   padding: 2px 20px 4px;
   justify-content: flex-end;
@@ -706,7 +711,6 @@ html[data-theme="day"] .docs-spoiler[data-revealed="true"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 50%;
   min-height: 0;
   max-height: 0;
   margin-top: -12px;
@@ -1044,44 +1048,36 @@ html[data-theme="day"] .plv-spoiler.is-open {
 }
 
 
-/* 竖屏切换阈值：910px（用户定档，主栏放宽切换点） */
 @media (max-width: 910px) {
   .docs-layout {
-    /* 顶距保持与横屏一致的 24px；
-       右侧 70px + 留槽 10px = 80px：考虑滚动条与月亮视觉重心，
-       内容右缘与横屏同位（留槽吃内距不吃内容）；
-       左侧同步保持绝对对称的 80px */
-    padding: calc(24px + env(safe-area-inset-top, 0px))
-             calc(70px + env(safe-area-inset-right, 0px))
-             calc(24px + env(safe-area-inset-bottom, 0px))
-             calc(80px + env(safe-area-inset-left, 0px));
-  }
-
-  .docs-pane,
-  .docs-add-pane,
-  .docs-sync-badge {
-    width: 100%;
+    --docs-column-fraction: 1;
+    --docs-column-padding-top: calc(24px + env(safe-area-inset-top, 0px));
+    --docs-column-padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    padding-inline: calc(80px + max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
   }
 }
 
-/* 最窄档：≤600px（手机竖屏）——栏目卡左右近乎贯贴到两头（仅留 5px 呼吸缝 +
-   刘海安全区）。页标题钉在顶部星空带（上下左右居中）；滚动区从月亮钮下沿
-   （= 首卡顶边 66px）起步：卡片上滚到这条线被裁掉，永不滚进标题带 */
 @media (max-width: 600px) {
   .docs-layout {
-    inset: calc(66px + env(safe-area-inset-top, 0px)) 0 0 0;
-    padding: 0 calc(5px + env(safe-area-inset-right, 0px))
-             calc(24px + env(safe-area-inset-bottom, 0px))
-             calc(5px + env(safe-area-inset-left, 0px));
+    inset: calc(66px + env(safe-area-inset-top, 0px)) 0 0;
+    --docs-column-padding-top: 0px;
+    padding-inline: calc(5px + max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
   }
 
   .docs-page-title {
-    display: block;
+    opacity: 1;
+    visibility: visible;
+    transition-delay: 0s;
   }
 
-  /* 撤回浮条上移一层：窄屏里身份角标同在列底，居中浮条会压到它 */
   .docs-undo-toast {
     bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .docs-page-title {
+    transition: color 1.2s linear;
   }
 }
 
@@ -1103,29 +1099,28 @@ html[data-theme="day"] .plv-spoiler.is-open {
    圆角细滑块、透明轨道，悬停提亮，日夜两套配色。仅 Chromium/Edge 生效
    （Firefox 忽略这组伪元素、回落原生条，无碍使用；不设 scrollbar-color
    等标准属性——设了 Chrome 会优先标准属性、废弃这组自绘） */
-.docs-layout::-webkit-scrollbar,
+.docs-layout::-webkit-scrollbar {
+  display: none;
+}
+
 .docs-body-inner::-webkit-scrollbar,
 .cm-editor .cm-scroller::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
-.docs-layout::-webkit-scrollbar-button,
 .docs-body-inner::-webkit-scrollbar-button,
 .cm-editor .cm-scroller::-webkit-scrollbar-button,
-.docs-layout::-webkit-scrollbar-corner,
 .docs-body-inner::-webkit-scrollbar-corner,
 .cm-editor .cm-scroller::-webkit-scrollbar-corner {
   display: none; /* 箭头按钮与拐角全部退场 */
 }
 
-.docs-layout::-webkit-scrollbar-track,
 .docs-body-inner::-webkit-scrollbar-track,
 .cm-editor .cm-scroller::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.docs-layout::-webkit-scrollbar-thumb,
 .docs-body-inner::-webkit-scrollbar-thumb,
 .cm-editor .cm-scroller::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.14);
@@ -1134,7 +1129,6 @@ html[data-theme="day"] .plv-spoiler.is-open {
   background-clip: padding-box;
 }
 
-.docs-layout::-webkit-scrollbar-thumb:hover,
 .docs-body-inner::-webkit-scrollbar-thumb:hover,
 .cm-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.32);

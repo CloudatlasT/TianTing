@@ -94,6 +94,11 @@ pub fn build_config(
     config.insert(key("secret"), Value::String(secret.to_string()));
     config.insert(key("tun"), Value::Mapping(tun));
     config.insert(key("dns"), Value::Mapping(dns));
+    // select 组的选择结果持久化进工作目录 cache.db，内核重启自动回放——
+    // 槽位固定钉节点（slot.rs）的持久化就靠它，不自己记状态。
+    let mut profile = Mapping::new();
+    profile.insert(key("store-selected"), Value::Bool(true));
+    config.insert(key("profile"), Value::Mapping(profile));
     config.insert(key("proxies"), Value::Sequence(nodes));
 
     // 槽位内核：SLOT 选择组兜住全部节点，MATCH 全量走它——换节点 =

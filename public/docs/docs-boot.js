@@ -394,7 +394,83 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
   // 所有栏目同时进编辑器、标题副标题就地成输入框、卡列尾部亮出"添加下一栏目"
   const initPloveContent = async () => {
     const layout = document.getElementById('docs-layout');
-    if (!layout) return;
+    const column = document.getElementById('docs-column');
+    if (!layout || !column) return;
+
+    // 与 mihomo 一样，从舞台原点直接定位，中心和宽度由同一帧推进。
+    const omega = Math.sqrt(80);
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const center = { value: 0, velocity: 0, target: 0 };
+    const width = { value: 0, velocity: 0, target: 0 };
+    const axes = [center, width];
+    const pageTitle = document.getElementById('docs-page-title');
+    let frame = null;
+    let lastTime = 0;
+    let needsMeasure = true;
+
+    const measureColumn = () => {
+      const style = getComputedStyle(layout);
+      const viewportWidth = layout.clientWidth;
+      const inset = parseFloat(style.paddingLeft) || 0;
+      const fraction = parseFloat(style.getPropertyValue('--docs-column-fraction')) || 0.5;
+      center.target = viewportWidth / 2;
+      width.target = Math.max(0, viewportWidth - 2 * inset) * fraction;
+      needsMeasure = false;
+    };
+
+    const renderColumn = () => {
+      // 快速缩窗时允许超出视口，保持卡列宽度和位置的速度连续。
+      const left = center.value - width.value / 2;
+      column.style.width = `${width.value}px`;
+      column.style.transform = `translate3d(${left}px, 0, 0)`;
+    };
+
+    const advance = (axis, elapsed) => {
+      const distance = axis.value - axis.target;
+      const slope = axis.velocity + omega * distance;
+      const decay = Math.exp(-omega * elapsed);
+      axis.value = axis.target + (distance + slope * elapsed) * decay;
+      axis.velocity = (slope - omega * (distance + slope * elapsed)) * decay;
+      if (Math.abs(axis.value - axis.target) < 0.05 && Math.abs(axis.velocity) < 0.5) {
+        axis.value = axis.target;
+        axis.velocity = 0;
+      }
+    };
+
+    const tickColumn = (now) => {
+      if (needsMeasure) measureColumn();
+      const elapsed = Math.max(0, (now - lastTime) / 1000);
+      lastTime = now;
+      for (const axis of axes) advance(axis, elapsed);
+      renderColumn();
+      const atRest = axes.every((axis) => axis.value === axis.target && axis.velocity === 0);
+      frame = atRest ? null : requestAnimationFrame(tickColumn);
+    };
+
+    const snapColumn = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      measureColumn();
+      for (const axis of axes) {
+        axis.value = axis.target;
+        axis.velocity = 0;
+      }
+      renderColumn();
+    };
+
+    const updateColumn = () => {
+      needsMeasure = true;
+      if (reduceMotion.matches) {
+        snapColumn();
+      } else if (frame === null) {
+        lastTime = performance.now();
+        frame = requestAnimationFrame(tickColumn);
+      }
+    };
+    snapColumn();
+    window.addEventListener('resize', updateColumn, { passive: true });
+    reduceMotion.addEventListener('change', updateColumn);
+    new ResizeObserver(updateColumn).observe(document.documentElement);
 
     let canEdit = false;
     let rawSections = [];
@@ -430,6 +506,27 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     let syncText = null;
     let syncLive = null;
     let tailRow = null;
+
+    const heightKeyFor = (section) => `docs-height:${section.id || section.localId}`;
+
+    const readSectionHeight = (section) => {
+      if (!section.id && !section.localId) return null;
+      try {
+        const height = Number(localStorage.getItem(heightKeyFor(section)));
+        return Number.isFinite(height) && height >= 60 ? height : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const saveSectionHeight = (section, height) => {
+      if (!section.id) ensureLocalId(section);
+      try {
+        localStorage.setItem(heightKeyFor(section), String(height));
+      } catch {
+        // 高度偏好不可用时仍保留本次会话里的调整。
+      }
+    };
 
     const setBadge = (text, syncing, blocked = false) => {
       if (!syncDot) return;
@@ -550,7 +647,15 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         });
         if (res.ok) {
           const data = await res.json().catch(() => null);
-          if (typeof data?.id === 'string') section.id = data.id;
+          if (typeof data?.id === 'string' && data.id !== section.id) {
+            const previousHeightKey = heightKeyFor(section);
+            const height = readSectionHeight(section);
+            section.id = data.id;
+            if (height !== null) {
+              saveSectionHeight(section, height);
+              try { localStorage.removeItem(previousHeightKey); } catch { /* ignore */ }
+            }
+          }
           section.lastSaved = snapshot;
           section.saveBlocked = false;
           section.saveAttempts = 0;
@@ -678,10 +783,9 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     // 竖屏顶部的无底页标题：内容=第一个栏目的大标题（改名/拖拽换位即刷）。
     // 空标题跟展示态一样记「未命名栏目」；一个栏目都没有就留空——盒子还占着
     // 自己那 30px 星空带，卡片起点不因有无标题而跳
-    const pageTitle = document.getElementById('docs-page-title');
     const syncPageTitle = () => {
       if (!pageTitle) return;
-      const firstPane = layout.querySelector('.docs-pane');
+      const firstPane = column.querySelector('.docs-pane');
       const first = firstPane
         ? sectionStates.find((s) => s.els && s.els.pane === firstPane)
         : null;
@@ -738,7 +842,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       };
       sectionStates.splice(index, 0, section);
       const nextPane = sectionStates[index + 1]?.els?.pane ?? tailRow;
-      layout.insertBefore(makePane(section), nextPane);
+      column.insertBefore(makePane(section), nextPane);
       renderSectionReadOnly(section);
       syncEditButtons();
       syncPageTitle();
@@ -1064,6 +1168,11 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       body.className = 'docs-body';
       const bodyInner = document.createElement('div');
       bodyInner.className = 'docs-body-inner';
+      const savedHeight = readSectionHeight(section);
+      if (savedHeight !== null) {
+        bodyInner.classList.add('has-height-cap');
+        bodyInner.style.setProperty('--docs-body-height', `${savedHeight}px`);
+      }
       const article = document.createElement('article');
       article.className = 'docs-article-view';
       const editorMount = document.createElement('div');
@@ -1072,7 +1181,10 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       const resizeGrip = document.createElement('div');
       resizeGrip.className = 'docs-resize-grip';
       resizeGrip.title = '拖动调整正文区高度（双击复位）';
-      body.append(bodyInner, resizeGrip);
+      const bodyClip = document.createElement('div');
+      bodyClip.className = 'docs-body-clip';
+      bodyClip.append(bodyInner);
+      body.append(bodyClip, resizeGrip);
 
       pane.append(header, body);
       attachResize(section, resizeGrip);
@@ -1187,11 +1299,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         addVanishTimer = setTimeout(() => addPane.classList.remove('is-vanishing'), 320);
       }
       layout.classList.toggle('is-empty', canEdit && sectionStates.length === 0);
-      // 进出编辑模式会增/撤"添加下一栏目"这条占位行：原本贴着列底的话，
-      // 变化就发生在眼前——钉底跟一拍；在画面外则不打扰
-      const wasAtBottom = layout.scrollTop >= layout.scrollHeight - layout.clientHeight - 2;
       layout.classList.toggle('is-editing', editing);
-      if (canEdit && wasAtBottom) pinLayoutBottom(400); // 占位瞬切+0.35s 渐显，钉一拍就够
     };
 
     // 按栏目开关编辑：铅笔只动本栏，不自动展开；多栏可各自在编。
@@ -1203,12 +1311,12 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       if (section.editPending || section.isEditing === on) return;
       section.editPending = true;
       docsDiag('edit-toggle', { on, wasEditing: section.isEditing, chars: (section.content || '').length });
-      const paneTopBefore = section.els.pane.getBoundingClientRect().top;
       try {
+        if (on && !editorModule) editorModule = await import('/assets/docs/docs-live-preview.js');
+        cancelBottomPin();
+        const paneTopBefore = section.els.pane.getBoundingClientRect().top;
+        const bodyScrollBefore = section.els.bodyInner.scrollTop;
         if (on) {
-          if (!editorModule) {
-            editorModule = await import('/assets/docs/docs-live-preview.js');
-          }
           section.isEditing = true;
           section.els.pane.classList.add('is-editing');
           fitHeaderInput(section.els.titleInput); // 每次进场重量：框体贴当前文本
@@ -1237,9 +1345,8 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
           paneW: Math.round(section.els.pane.getBoundingClientRect().width * 10) / 10,
           layoutW: layout.clientWidth,
         });
-        const paneDrift = section.els.pane.getBoundingClientRect().top - paneTopBefore;
-        if (paneDrift) layout.scrollTop += paneDrift;
-        pinPaneTop(section, 700); // 异步高度变化（图片加载等）追着钉到过渡走完
+        section.els.bodyInner.scrollTop = bodyScrollBefore;
+        pinPaneTop(section, paneTopBefore, 700); // 异步高度变化（图片加载等）追着钉到过渡走完
       } catch (err) {
         docsDiag('edit-toggle-crash', { on, error: String(err && err.message || err) });
         console.error('编辑模式切换失败:', err);
@@ -1257,7 +1364,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     };
 
     // —— 拖拽排序：手柄按住拖动，越过邻栏中线即换位（邻栏 FLIP 补间），松手落库 ——
-    const domPanes = () => [...layout.querySelectorAll('.docs-pane')];
+    const domPanes = () => [...column.querySelectorAll('.docs-pane')];
     const domIndexOf = (section) => domPanes().indexOf(section.els.pane);
 
     const persistOrder = () => {
@@ -1295,13 +1402,14 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         // 两个槽位互换占用者，其余槽位坐标纹丝不动）；els/hs 是各槽位上的
         // 元素与其高度，换位时才交换。事件路径上零布局读取；且必须走 offset
         // 链——getBoundingClientRect 会被进行中的 transform 污染（"吸附"病根）
-        const GAP = 12; // 卡列缝，与 .docs-layout 的 gap 同数（指针领地判据的半缝容差用）
+        const GAP = 12; // 卡列缝，与 .docs-column 的 gap 同数（指针领地判据的半缝容差用）
         let els = domPanes();
         let tops = els.map((p) => p.offsetTop);
         let curIndex = els.indexOf(pane);
         // 指针锚定：面板顶始终跟到「指针内容坐标 - 按点」——跟手且与槽位无关，
         // 换位判据=指针落在哪个槽位的领地，高栏再高也挡不住跨越（中线判据的病根）
-        const grabOffset = (e.clientY + layout.scrollTop) - tops[curIndex];
+        const contentY = (clientY) => clientY - layout.getBoundingClientRect().top + layout.scrollTop;
+        const grabOffset = contentY(e.clientY) - tops[curIndex];
         let pendingY = e.clientY;
         let raf = null;
         let moved = false;
@@ -1337,7 +1445,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
           flip(neighbor, neighborOldTop - tops[curIndex]);
           curIndex = otherIndex;
           // 当帧就把拖拽面板写到位：不等下一帧 step，换位瞬间零闪跳
-          const pointerY = pendingY + layout.scrollTop;
+          const pointerY = contentY(pendingY);
           pane.style.transform = `translateY(${pointerY - grabOffset - tops[curIndex]}px)`;
           header.setPointerCapture(pointerId);
           moved = true;
@@ -1345,7 +1453,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
 
         const step = () => {
           raf = null;
-          const pointerY = pendingY + layout.scrollTop; // 指针在卡列内容坐标系里的位置
+          const pointerY = contentY(pendingY); // 指针在卡列内容坐标系里的位置
           const paneTop = pointerY - grabOffset;
           // 目标槽位：最后一个顶边（含半缝容差）在指针之上的槽位
           let target = 0;
@@ -1402,17 +1510,21 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         const inner = section.els.bodyInner;
         const pointerId = e.pointerId;
         const startY = e.clientY;
-        const startCap = parseFloat(inner.style.maxHeight) || inner.offsetHeight;
-        const maxHeight = Math.max(200, window.innerHeight - 160);
+        const startHeight = inner.offsetHeight;
+        const maxHeight = Math.max(60, window.innerHeight - 160);
+        let height = null;
 
         const onMove = (ev) => {
           if (ev.pointerId !== pointerId) return;
-          const next = Math.min(Math.max(startCap + (ev.clientY - startY), 60), maxHeight);
+          const delta = ev.clientY - startY;
+          if (!delta && height === null) return;
+          height = Math.round(Math.min(Math.max(startHeight + delta, 60), maxHeight));
           inner.classList.add('has-height-cap');
-          inner.style.maxHeight = `${next}px`;
+          inner.style.setProperty('--docs-body-height', `${height}px`);
         };
         const onUp = (ev) => {
           if (ev.pointerId !== pointerId) return;
+          if (height !== null) saveSectionHeight(section, height);
           window.removeEventListener('pointermove', onMove, true);
           window.removeEventListener('pointerup', onUp, true);
           window.removeEventListener('pointercancel', onUp, true);
@@ -1424,15 +1536,20 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
 
       grip.addEventListener('dblclick', () => {
         section.els.bodyInner.classList.remove('has-height-cap');
-        section.els.bodyInner.style.maxHeight = '';
+        section.els.bodyInner.style.removeProperty('--docs-body-height');
+        if (!section.id && !section.localId) return;
+        try {
+          localStorage.removeItem(heightKeyFor(section));
+        } catch {
+          // 高度偏好不可用时仍可在当前会话内复位。
+        }
       });
     };
 
     // 编辑模式的"添加下一栏目"虚线框：点一下追加一栏空白栏目并就地开编，
     // 只有真正动过笔（改标题/写正文）才会落库——加了又走不留空壳行
-    // 列底跟随钉：把视口压到列底并在过渡期间逐帧续钉——内容在下缘生长
-    // （点"添加"/进编辑模式亮出占位行）或缩回（退出编辑模式）时，底缘
-    // 始终待在原地；用户自己滚（滚轮/触摸起手）就立刻收手让位
+    // 点"添加"后逐帧跟到列底，让新栏目和添加框保持可见；
+    // 用户自己滚（滚轮/触摸起手）就立刻收手让位
     let bottomPinRaf = null;
     let bottomPinDeadline = 0;
     const cancelBottomPin = () => {
@@ -1445,6 +1562,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     layout.addEventListener('touchstart', cancelBottomPin, { passive: true });
     const pinLayoutBottom = (ms) => {
       cancelBottomPin();
+      cancelPanePin();
       layout.scrollTop = layout.scrollHeight;
       bottomPinDeadline = performance.now() + ms;
       const step = (now) => {
@@ -1469,9 +1587,8 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
     };
     layout.addEventListener('wheel', cancelPanePin, { passive: true });
     layout.addEventListener('touchstart', cancelPanePin, { passive: true });
-    const pinPaneTop = (section, ms) => {
+    const pinPaneTop = (section, startTop, ms) => {
       cancelPanePin();
-      const startTop = section.els.pane.getBoundingClientRect().top;
       const deadline = performance.now() + ms;
       const step = () => {
         const drift = section.els.pane.getBoundingClientRect().top - startTop;
@@ -1506,7 +1623,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
         isEditing: false, editPending: false,
       };
       sectionStates.push(section);
-      layout.insertBefore(makePane(section), tailRow);
+      column.insertBefore(makePane(section), tailRow);
       section.els.pane.dataset.expanded = 'true';
       section.els.header.setAttribute('aria-expanded', 'true');
       section.isEditing = true;
@@ -1535,7 +1652,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
       syncLive.className = 'docs-sync-live';
       syncLive.setAttribute('role', 'status');
       syncLive.setAttribute('aria-live', 'polite');
-      layout.append(syncLive);
+      column.append(syncLive);
       tailRow.addEventListener('click', () => {
         if (!canEdit) return;
         let retried = false;
@@ -1588,7 +1705,7 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
           restoredSections.push(section);
         }
       }
-      layout.append(makePane(section));
+      column.append(makePane(section));
       renderSectionReadOnly(section);
       sectionStates.push(section);
     }
@@ -1626,16 +1743,16 @@ console.info('[docs] 资产版本 20261013a（public 分组 + 去 ?v=）');
           isEditing: false,
           editPending: false,
         };
-        layout.append(makePane(section));
+        column.append(makePane(section));
         renderSectionReadOnly(section);
         sectionStates.push(section);
         restoredSections.push(section);
       }
     }
 
-    layout.append(tailRow);
+    column.append(tailRow);
     if (canEdit) {
-      layout.append(addPane);
+      column.append(addPane);
       // 预温编辑内核（模块缓存共享，activateEditors 拿到的是同一份）：
       // 首次点铅笔不再等 1.1MB 的 cm-core.js 现场下载
       import('/assets/docs/docs-live-preview.js')

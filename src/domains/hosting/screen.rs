@@ -84,11 +84,10 @@ async fn account_session(state: AppState, id: u32, mut socket: WebSocket) {
     // 证明不了会话还活着——踩过的坑：罐齐、profile 在，会话早被 Google 判死，
     // 点开却开内容页，用户对着空白发呆且没有任何提示。这里实时问 CDP 要
     // SID + SAPISID，活着才开内容页，否则直接给登录页（该重登就重登）。
-    let url = if has_live_session(port).await {
-        CONTENT_URL
-    } else {
-        LOGIN_URL
-    };
+    // 账号接屏一律先给内容页：profile 有登录态就是登录态，没登录态时
+    // colab 自己会跳登录页。不再用 has_live_session 二选一——那个探活
+    // 依赖 CDP 时序，刚拉起/渲染忙时误判会直接给登录页（明明登录着）。
+    let url = CONTENT_URL;
     // 登录落罐守望：人在画面前完成登录后往往直接切走/断网，收场那一次收割
     // 可能赶不上（WS 已断、浏览器还活着但没人再收）。接屏期间每 15s 看一次，
     // 三段齐且与旧罐不同就立刻落盘——下次 spawn 注回的就是新会话。
@@ -201,12 +200,11 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
     };
     let (mut sink, mut stream) = browser.split();
 
-    // 复用现成页，没有才开新页（flatten 会话；页面事件与 screencast 都走这条）。
-    // 现成页 = 最新开的非空白/非内部页——about:blank 是 spawn 的初始页，
-    // chrome://、devtools:// 是浏览器内部面，接屏这三样都算"没内容"。
-    let existing = find_existing_page(&mut sink, &mut stream, port).await;
-    let (target_id, opened_here) = match existing {
-        Some(target_id) => (target_id, false), // 切回来：attach 现成页，页面状态还在
+    // 复用现成页，只有浏览器里**一个 page 都没有**时才开新页。
+    // 内容页优先（切回来接着看，页面状态原样）；初始空白页则复用并导航过去。
+    let reuse = find_reusable_page(&mut sink, &mut stream, port).await;
+    let (target_id, needs_navigate) = match reuse {
+        Some(page) => (page.target_id, page.needs_navigate),
         None => {
             let opened = rpc(
                 &mut sink,
@@ -228,7 +226,7 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
                     .await;
                 return;
             };
-            (target_id, true)
+            (target_id, false)
         }
     };
     let attached = rpc(
@@ -281,6 +279,18 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
         json!({}),
     )
     .await;
+    // 只有复用 spawn 的初始空白页才导航；复用的是内容页（用户正在输入账号名、
+    // 正在用 colab）则**绝不导航**——原样保留，这正是"切走再切回不归零"的关键。
+    if needs_navigate {
+        let _ = rpc(
+            &mut sink,
+            &mut stream,
+            Some(&session_id),
+            "Page.navigate",
+            json!({ "url": url }),
+        )
+        .await;
+    }
     // scale:2 把帧输出翻到物理分辨率（786x1834）——默认帧只有 CSS 尺寸
     // （393x917），取景框一放大就糊（实测 DPR 不影响 screencast 输出尺寸）
     let _ = rpc(
@@ -320,7 +330,7 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
         }
     });
     // 截图泵：独立 page-target 连接兜底帧流（screencast 对注入小变化不产帧）
-    spawn_shot_pumps(port, &target_id, frame_tx.clone(), 2);
+    let shot_pumps = spawn_shot_pumps(port, &target_id, frame_tx.clone(), 2);
     let mut tick = 0u64;
     let mut frames_seen: u64 = 0;
     let mut frames_forwarded: u64 = 0;
@@ -476,13 +486,21 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
             }
         }
     }
+    // **必须先 abort 截图泵**再 drop 发送端：泵各自持有一份 frame_tx 克隆，
+    // 不 abort 的话接收端（frame_rx）永远不关闭 → forward 任务的 select
+    // 等不到 else 分支 → `forward.await` 永久挂住，本连接不收场、任务泄漏。
+    // （2026-11-18 逐行审出来的死锁：旧代码先 drop 再 await，泵还在跑。）
+    for handle in shot_pumps {
+        handle.abort();
+    }
     drop(frame_tx); // 排空转发队列后转发任务自然退出
     drop(event_tx);
     let _ = forward.await;
 
-    // 收尾：停 screencast（浏览器照活——工人退场，账号不退场）。
-    // 只关"本次新开的登录页"：登录是人在场的动作，人走页关；
-    // 内容页与 attach 的现成页都留着——切走只断流，别的照跑（用户钦定）
+    // 收尾：只停 screencast，**任何页面都不关**。
+    // 浏览器照活、页面照留——切走只断流，回来还是那一页（用户钦定的实例/页面
+    // 隔离：正在输入账号名、等手机确认时切去别的条目，回来必须原样）。
+    // 页面只在两种情况下消失：用户点 X 真关会话，或浏览器进程退出。
     let _ = rpc(
         &mut sink,
         &mut stream,
@@ -491,53 +509,102 @@ async fn session_at(port: u16, url: &'static str, mut socket: WebSocket) {
         json!({}),
     )
     .await;
-    if opened_here && url == LOGIN_URL {
-        let _ = rpc(
-            &mut sink,
-            &mut stream,
-            None,
-            "Target.closeTarget",
-            json!({ "targetId": target_id }),
-        )
-        .await;
-    }
     let _ = sink.close().await;
-    tracing::info!(port, "登录窗收场（screencast 停）");
+    tracing::info!(port, "登录窗收场（screencast 停，页面保留）");
 }
 
-/// 浏览器里最新的可复用页（非空白/非内部面）；没有返回 None。
-/// 复用是"切回来接着看"的基础——不重开页，页面状态（滚动、打开的文件）不丢。
-async fn find_existing_page(
+/// **单页面固化**（用户 2026-11-18 明确要求，反复强调过）：
+/// 一个浏览器实例 = 一个页面，同一时间只允许一个页面存在。
+///
+/// 旧实现是"一实例多 tab"：spawn 的初始 about:blank + 登录页 + 用户点出来的
+/// 新 tab 并存，接屏时还要"挑最新内容页"——挑错就归零、页多就串状态。
+/// 新规则：接屏那一刻把**多余页面全部关掉**，只留一个；留下的若是空白页，
+/// 由调用方导航到目标 URL。这样：
+/// - 页面状态永远唯一、可预期，不存在"切回来看到别的页"；
+/// - 接屏不需要任何选择逻辑，attach 的就是用户那一页；
+/// - 每个实例的会话互不影响（多条目并行登录时各开各的实例，互不串台）。
+///
+/// 保留优先级：内容页（用户真正在用的）> 最新开的 > 空白页。
+/// 探活只记日志，不参与取舍——渲染忙不等于页面该死。
+struct PageReuse {
+    target_id: String,
+    /// true = 留下的是空白初始页，attach 后需要导航到目标 URL
+    needs_navigate: bool,
+}
+
+async fn find_reusable_page(
     sink: &mut futures_util::stream::SplitSink<CdpStream, WsMessage>,
     stream: &mut futures_util::stream::SplitStream<CdpStream>,
     port: u16,
-) -> Option<String> {
+) -> Option<PageReuse> {
     let reply = rpc(sink, stream, None, "Target.getTargets", json!({})).await;
     let infos = reply.get("result")?["targetInfos"].as_array()?;
-    let candidates: Vec<String> = infos
-        .iter()
-        .rev() // 最新开的在后
-        .filter(|t| {
-            if t["type"].as_str() != Some("page") {
-                return false;
-            }
-            let url = t["url"].as_str().unwrap_or_default();
-            !url.starts_with("about:")
-                && !url.starts_with("chrome://")
-                && !url.starts_with("devtools://")
-        })
-        .filter_map(|t| t["targetId"].as_str().map(str::to_string))
-        .collect();
-    // 逐个探活：渲染进程僵死的页 target 仍会挂在 Target.getTargets 里，但
-    // CDP 连不上/不回包——attach 它接屏就整个死（实测登录页僵死→画面冻结、
-    // 泵全判死）。独立短连接探活，跳过死的，都不活 → 上层开新页
-    for target_id in candidates {
-        if target_alive(port, &target_id).await {
-            return Some(target_id);
+    // 收集全部页面：内容页（最新优先）在前，空白页殿后
+    let mut content: Vec<(String, String)> = Vec::new(); // (id, url)
+    let mut blanks: Vec<String> = Vec::new();
+    for target in infos.iter().rev() {
+        if target["type"].as_str() != Some("page") {
+            continue;
         }
-        tracing::warn!(%target_id, "现成页僵死（CDP 无响应），跳过");
+        let Some(target_id) = target["targetId"].as_str() else {
+            continue;
+        };
+        let url = target["url"].as_str().unwrap_or_default().to_string();
+        if url.starts_with("chrome://") || url.starts_with("devtools://") {
+            continue; // 浏览器内部面不碰
+        }
+        if url.starts_with("about:") {
+            blanks.push(target_id.to_string());
+        } else {
+            content.push((target_id.to_string(), url));
+        }
     }
-    None
+    // 选留下的那一个
+    let (keep, needs_navigate) = if let Some((id, _)) = content.first() {
+        (id.clone(), false)
+    } else if let Some(id) = blanks.first() {
+        (id.clone(), true)
+    } else {
+        return None; // 真一个页面都没有：调用方开唯一的一个
+    };
+    // **关掉其余所有页面**——单页面固化
+    let mut closed = 0usize;
+    for (id, _) in &content {
+        if id != &keep {
+            let _ = rpc(
+                sink,
+                stream,
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": id }),
+            )
+            .await;
+            closed += 1;
+        }
+    }
+    for id in &blanks {
+        if id != &keep {
+            let _ = rpc(
+                sink,
+                stream,
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": id }),
+            )
+            .await;
+            closed += 1;
+        }
+    }
+    if closed > 0 {
+        tracing::info!(port, closed, keep = %keep, "单页面固化：关掉多余页面");
+    }
+    if !target_alive(port, &keep).await {
+        tracing::warn!(%keep, "留下的页面 CDP 暂未回包（渲染忙），仍复用它");
+    }
+    Some(PageReuse {
+        target_id: keep,
+        needs_navigate,
+    })
 }
 
 /// page target 探活：独立短连接 + 1.5s 内 Runtime.evaluate 回包才算活
@@ -626,12 +693,13 @@ fn spawn_shot_pumps(
     target_id: &str,
     frame_tx: tokio::sync::mpsc::Sender<String>,
     pumps: usize,
-) {
+) -> Vec<tokio::task::JoinHandle<()>> {
     let ws_url = format!("ws://127.0.0.1:{port}/devtools/page/{target_id}");
+    let mut handles = Vec::with_capacity(pumps);
     for index in 0..pumps {
         let ws_url = ws_url.clone();
         let frame_tx = frame_tx.clone();
-        tokio::spawn(async move {
+        handles.push(tokio::spawn(async move {
             loop {
                 if run_shot_pump(&ws_url, &frame_tx).await.is_none() {
                     return; // 连接建立失败：target 没了，退场
@@ -644,8 +712,9 @@ fn spawn_shot_pumps(
                     tracing::warn!(port, "截图泵连接判死，重开连接");
                 }
             }
-        });
+        }));
     }
+    handles
 }
 
 /// 一条泵的一次完整连接：Some(()) = 连接断开（判死/对端断，上层重开）；
@@ -661,6 +730,14 @@ async fn run_shot_pump(ws_url: &str, frame_tx: &tokio::sync::mpsc::Sender<String
     // 等上一张的回包，stream 继续读即可
     let mut miss = 0u32;
     loop {
+        // 接屏已收场（面板断开 / 切到别的条目）：接收端已 drop，本泵必须
+        // 退场。**这是 2026-11-18 审出来的真泄漏**——旧实现只在"连不上
+        // target"时退出，而单页面固化会把页面留着，于是每条断开的接屏都
+        // 残留 2 条泵，继续每 3 秒截一张图往没人收的队列里塞。切十次条目
+        // 就是 20 条泵在后台空转截图（Xvfb 软渲染下极耗 CPU，画面越来越卡）。
+        if frame_tx.is_closed() {
+            return None;
+        }
         if miss == 0 {
             if sink
                 .send(WsMessage::text(
@@ -783,6 +860,13 @@ pub async fn has_live_session(port: u16) -> bool {
     false
 }
 
+/// Google **正主域**判定：`.google.com` 及其子域。刻意排除
+/// `.google.com.sg` 这类寄生副本——同名 cookie 值不同，混进来会让
+/// SAPISIDHASH 服务端重算时取错一份，直接 401（文档坑 2/11 实证）。
+fn is_google_primary(domain: &str) -> bool {
+    domain == "google.com" || domain.ends_with(".google.com")
+}
+
 /// 收割登录 cookies（browser 级 `Storage.getCookies`，一问一答短连）：
 /// .google.com 域下三段主力齐全才返回 Some（= 登录成功），否则 None。
 /// 转正判定就靠它——临时会话轮询到 Some 即停浏览器、迁 profile、落台账。
@@ -810,7 +894,7 @@ pub async fn harvest_cookies(port: u16) -> Result<Option<super::model::CookieJar
             .iter()
             .find(|c| {
                 c["name"].as_str() == Some(name)
-                    && c["domain"].as_str().unwrap_or_default().contains("google")
+                    && is_google_primary(c["domain"].as_str().unwrap_or_default())
             })
             .and_then(|c| c["value"].as_str())
             .map(str::to_string)
@@ -827,7 +911,7 @@ pub async fn harvest_cookies(port: u16) -> Result<Option<super::model::CookieJar
             for c in cookies.iter() {
                 let name = c["name"].as_str().unwrap_or_default();
                 let domain = c["domain"].as_str().unwrap_or_default();
-                if !domain.contains("google") || name.is_empty() {
+                if !is_google_primary(domain) || name.is_empty() {
                     continue;
                 }
                 if matches!(name, "SAPISID" | "__Secure-1PSID" | "__Secure-3PSID") {
@@ -970,5 +1054,85 @@ async fn clear_google_cookies(
     }
     if !victims.is_empty() {
         tracing::info!(count = victims.len(), "注入前清场：旧 Google cookie 已清");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    /// 真实拉起浏览器（需 data/browser），验证两件 2026-11-18 修掉的事：
+    /// 1. 单页面固化：多开页面后，接屏那一刻只留一个；
+    /// 2. 泵退出：接屏断开（接收端 drop）后，截图泵不再空转。
+    ///
+    /// 跑法：cargo test --release --lib hosting::screen::tests -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "需要 data/browser 里的 Chrome 与 Xvfb"]
+    async fn single_page_and_pump_exit() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/browser");
+        if !root.join("chrome-linux64/chrome").exists() {
+            eprintln!("跳过：data/browser 里没有 Chrome");
+            return;
+        }
+        let runtime = crate::domains::hosting::browser::BrowserRuntime::new(root);
+        runtime.ensure_display().await.expect("虚拟屏");
+        let profile = std::env::temp_dir().join("tianting-single-page-test");
+        let _ = std::fs::remove_dir_all(&profile);
+        let port = 9397u16;
+        runtime
+            .spawn(&profile, port, true, None)
+            .await
+            .expect("拉起");
+
+        // 再开两个页面：模拟"一实例多 tab"的乱局
+        let client = reqwest::Client::builder().no_proxy().build().expect("client");
+        for url in ["https://example.com/", "https://example.org/"] {
+            let _ = client
+                .put(format!("http://127.0.0.1:{port}/json/new?{url}"))
+                .send()
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+
+        // 接上 browser 级 WS，走真实的 find_reusable_page
+        let ws_url = browser_ws_url(port).await.expect("浏览器 WS");
+        let (browser, _) = tokio_tungstenite::connect_async(&ws_url)
+            .await
+            .expect("连接 CDP");
+        let (mut sink, mut stream) = browser.split();
+        let reuse = find_reusable_page(&mut sink, &mut stream, port)
+            .await
+            .expect("应留下一个页面");
+
+        // 数页面：应当只剩一个（chrome:// / devtools:// 不计）
+        let reply = rpc(&mut sink, &mut stream, None, "Target.getTargets", json!({})).await;
+        let pages: Vec<&str> = reply["result"]["targetInfos"]
+            .as_array()
+            .expect("targets")
+            .iter()
+            .filter(|t| t["type"].as_str() == Some("page"))
+            .filter(|t| {
+                let url = t["url"].as_str().unwrap_or_default();
+                !url.starts_with("chrome://") && !url.starts_with("devtools://")
+            })
+            .filter_map(|t| t["targetId"].as_str())
+            .collect();
+        assert_eq!(pages.len(), 1, "单页面固化后应只剩 1 个页面，实际 {pages:?}");
+        assert_eq!(pages[0], reuse.target_id, "留下的应是被复用的那个");
+        let _ = sink.close().await;
+
+        // 泵退出验证：起一条泵，drop 接收端，泵应在数秒内自行退场
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(2);
+        let pumps = spawn_shot_pumps(port, &reuse.target_id, tx.clone(), 1);
+        drop(tx);
+        drop(rx); // 接收端关闭 = 接屏收场
+        let handle = pumps.into_iter().next().expect("一条泵");
+        let exited = tokio::time::timeout(Duration::from_secs(8), handle).await;
+        assert!(exited.is_ok(), "接收端关闭后泵必须退场（旧实现会永久空转）");
+
+        crate::domains::hosting::browser::BrowserRuntime::stop(&profile, port).await.expect("关停");
+        let _ = std::fs::remove_dir_all(&profile);
     }
 }

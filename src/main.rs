@@ -208,6 +208,14 @@ async fn main() {
     let probe = state.mihomo.probe.clone();
     // 签到域每日结算：调度住域内，这里只点火
     tianting::domains::checkin::scheduler::spawn(state.checkin.store.clone());
+    // 保活心跳：Colab 按内核活动判空闲（约 90 分钟回收），每 10 分钟
+    // 对在线会话 exec 一次。只对浏览器在跑的账号动手，不偷偷拉起。
+    tianting::domains::hosting::keepalive::spawn(
+        state.hosting.store.clone(),
+        state.hosting.runtime.clone(),
+        state.mihomo_slots.clone(),
+        state.hosting.keepalive.clone(),
+    );
     // 临时登录会话孤儿收场：页面刷新会把前端手里的会话号丢掉，没人再
     // 轮询/接屏，Chrome + 槽位内核就一直占着。每 60s 扫一次闲置超时
     // （TEMP_IDLE_SECS），到期走「即关即删」同一套收场。调度住 hosting 域

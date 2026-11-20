@@ -325,3 +325,60 @@ async fn session_without_runtime_is_503() {
     assert_eq!(reply.status, 503);
     assert_eq!(reply.error_code(), "runtime_missing");
 }
+
+// ---- 手动集成测试：CDP 优雅关必须让 cookie 落盘 ----
+// 2026-11-18 实测出的坑：SIGTERM 直杀时 Chrome 不 flush cookie（内存 3 条
+// → Default/Cookies 0 条），转正 rename profile 等于把登录态扔掉。
+// 修法 = stop 先走 CDP Browser.close。这个测试锁住「落盘」这个行为。
+// 需要 data/browser 里的 Chrome（tools/fetch-browser.sh 产物）与外网：
+//   cargo test --test hosting_tests -- --ignored stop_flushes_cookies --nocapture
+#[tokio::test]
+#[ignore = "需要 data/browser 里的 Chrome、Xvfb 与外网"]
+async fn stop_flushes_cookies() {
+    use tianting::domains::hosting::browser::BrowserRuntime;
+
+    let root = std::path::PathBuf::from("data/browser");
+    if !root.join("chrome-linux64/chrome").exists() {
+        eprintln!("跳过：data/browser 里没有 Chrome");
+        return;
+    }
+    let runtime = BrowserRuntime::new(root);
+    let profile = std::path::PathBuf::from("/tmp/tianting-stop-flush-test");
+    let _ = std::fs::remove_dir_all(&profile);
+    let port = 9377u16;
+    runtime
+        .spawn(&profile, port, false, None)
+        .await
+        .expect("浏览器拉起");
+
+    // 访问一个会产生 cookie 的站点（直连可达，不依赖代理）
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("客户端");
+    let _ = client
+        .put(format!("http://127.0.0.1:{port}/json/new?https://www.baidu.com/"))
+        .send()
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+
+    BrowserRuntime::stop(&profile, port).await.expect("优雅关停");
+
+    let db = profile.join("Default/Cookies");
+    assert!(db.exists(), "Cookies 库不存在：{db:?}");
+    let connection = rusqlite::Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("打开 Cookies 库");
+    let count: i64 = connection
+        .query_row("SELECT count(*) FROM cookies", [], |row| row.get(0))
+        .expect("计数");
+    assert!(
+        count > 0,
+        "CDP 优雅关后 cookie 必须落盘（SIGTERM 直杀会写 0 条），实际 {count}"
+    );
+    eprintln!("落盘 cookie 数：{count}");
+    let _ = std::fs::remove_dir_all(&profile);
+}

@@ -145,6 +145,35 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
   let pendingFrame = null; // 待渲染的最新帧（rAF 合帧，密集到达只画最后一张）
   let rafPending = 0;      // rAF 句柄（0 = 无待渲染帧）
 
+  // ---- 帧看门狗：WS 半开/帧泵半死时自动重接 ----
+  // 后端是主动轮询截图（每张截完立即发下一张），静止画面也照出帧——
+  // 所以「长时间收不到帧」就是真卡住，不是画面没动。后端判死阈值 15s
+  //（3s×5），前端留余量取 20s，避免抢在后端自愈前动手。重连复用现成
+  // 页面（不新开、不丢登录态与滚动），只是换一条新鲜的帧泵。
+  const STALL_MS = 20000;
+  let stallTimer = 0;
+  let stallRetries = 0;
+  const armStallWatch = () => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      if (!screenSocket || !screenId) return;
+      if (stallRetries >= 3) {
+        showError('画面卡住，点条目重试');
+        return;
+      }
+      stallRetries++;
+      const sid = screenId;
+      const stmp = screenTemp;
+      connectScreen(sid, stmp); // 内部先断旧流再重接
+      showError('画面停滞，正在重连…', 'var(--plove-glow-a)');
+    }, STALL_MS);
+  };
+  const clearStallWatch = () => {
+    clearTimeout(stallTimer);
+    stallTimer = 0;
+    stallRetries = 0;
+  };
+
   const sendInput = (kind, params) => {
     if (!screenSocket || screenSocket.readyState !== WebSocket.OPEN) return;
     screenSocket.send(JSON.stringify({ type: kind, params }));
@@ -154,7 +183,9 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
   // 被控页面的输入框由 touch/mouse 注入自己聚焦，软键盘打的字走捕获框的
   // input 事件（insertText），桌面物理键盘特键仍走 window keydown
   const focusCapture = () => {
-    if (stage?.classList.contains('is-live')) inputCapture?.focus({ preventScroll: true });
+    if (!stage?.classList.contains('is-live')) return;
+    refillCapture(); // 聚焦前确保哨兵在位：第一下退格就能触发
+    inputCapture?.focus({ preventScroll: true });
   };
 
   // cover 反算：帧内容铺满取景框（短边贴齐、长边居中裁切）。
@@ -254,27 +285,48 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
 
   // 软键盘/IME 输入：捕获框聚焦后手机输入法打的字全走这里。组合中（拼音
   // 候选上屏前）跳过——insertCompositionText 会把过渡态重复注入；中文整串
-  // 等 compositionend 拿最终文本一次 insertText。每次处理完清 value，不累积
+  // 等 compositionend 拿最终文本一次 insertText。
+  //
+  // 哨兵字符（2026-11-18 用户实测）：「退格按好多次才响应」的根因是捕获框
+  // 永远为空——手机输入法在空框上按退格**什么都不发**（没有内容可删，连
+  // input 事件都没有）。所以框里常驻一个空格当哨兵：退格删它必然触发
+  // deleteContentBackward，处理完立刻补回。框对用户不可见，哨兵不影响输入。
+  const CAPTURE_SENTINEL = ' ';
+  const refillCapture = () => {
+    if (!inputCapture) return;
+    inputCapture.value = CAPTURE_SENTINEL;
+    try {
+      inputCapture.setSelectionRange(CAPTURE_SENTINEL.length, CAPTURE_SENTINEL.length);
+    } catch { /* 老浏览器没有 setSelectionRange */ }
+  };
+
   const onCaptureInput = (e) => {
     const t = e.inputType || '';
     if (t.includes('Composition')) return;
+    // 一次可能删掉多个字符（长按退格/选中删除）：按删掉的个数补次数
+    const remaining = inputCapture.value.length;
     if (t === 'insertText' && e.data) {
       sendInput('text', { text: e.data });
     } else if (t === 'deleteContentBackward') {
-      sendInput('key', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
-      sendInput('key', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      const removed = Math.max(1, CAPTURE_SENTINEL.length - remaining);
+      for (let i = 0; i < removed; i++) {
+        sendInput('key', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+        sendInput('key', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      }
     } else if (t === 'insertLineBreak' || t === 'insertParagraph') {
       sendInput('key', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
       sendInput('key', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     }
-    inputCapture.value = '';
+    refillCapture();
   };
   const onCaptureComposition = (e) => {
     if (e.type === 'compositionend' && e.data) {
       sendInput('text', { text: e.data });
     }
-    inputCapture.value = '';
+    refillCapture();
   };
+  // 页面加载即种哨兵：首次聚焦时框里已经有东西，退格第一下就有效
+  refillCapture();
   inputCapture?.addEventListener('input', onCaptureInput);
   inputCapture?.addEventListener('compositionend', onCaptureComposition);
 
@@ -309,6 +361,7 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
     frameCssH = 0;
     if (rafPending) { cancelAnimationFrame(rafPending); rafPending = 0; }
     pendingFrame = null;
+    clearStallWatch();
     ws.onclose = null; // 主动关不走 onclose 的现场清理
     ws.close();
     detachScreenInput();
@@ -347,6 +400,9 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
       if (message.type === 'frame' && stageScreen) {
         // 旧帧防倒退：兜底截图并发回包可能乱序到达，时间戳比手里这张旧的直接丢
         if (pendingFrame && message.t != null && pendingFrame.t > message.t) return;
+        // 帧到了 = 泵活着：重置停滞判据并重新武装看门狗
+        stallRetries = 0;
+        armStallWatch();
         // 帧渲染节流：JSON.parse 200KB/帧不便宜，帧密集到达时合并到渲染帧
         // 只画最新一张（pendingFrame 换新），弱设备不再被解析塞死
         pendingFrame = message;
@@ -383,6 +439,7 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
       }
     };
     attachScreenInput();
+    armStallWatch();   // 起表：20s 内没有首帧同样算停滞
     screenChanged(); // 新目标条目钮=X，其余落回各自形态
   };
 
@@ -481,8 +538,30 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
         win.setAttribute('aria-label', `工作舞台 · 系统 ${i + 1}`);
       }
       selectedIndex = i;
-      // 点条目 = 只选中，进入这条的面板。不拉起浏览器、不接屏——
-      // 屏幕的开关是面板里的独立动作（以后接入），条目列表只负责归属。
+      // 选中即跟随画面：条目挂着活会话（登录中的临时会话 / 在跑的账号）时，
+      // 点条目就把屏幕接回来——切走再切回画面不断线（后端复用现成页面，
+      // 浏览器照跑，只是断流重推）。不开新会话、不拉新浏览器：那仍是
+      // 登录钮 / X 钮的事；空闲账号点条目保持纯归属，不碰后台。
+      const el = items[i];
+      // 保存中（后台转正）不接屏：浏览器随时会被关，接上了也是闪一下断流
+      if (el.dataset.savingNotified) return;
+      if (el.dataset.tempSession) {
+        const sid = Number(el.dataset.tempSession);
+        if (screenId !== sid || screenTemp !== true || !screenSocket) {
+          showStage();
+          connectScreen(sid, true);
+          if (!promoteTimers.has(sid)) startPromotePolling(i, sid);
+        }
+      } else if (el.dataset.accountId) {
+        // 有账号就接屏：不再看台账 state（那是探端口的结果，有延迟，
+        // 会导致"点了没反应"）。浏览器没跑由 ensure_browser 拉起，
+        // 页面没登录态由 colab 自己跳登录页——点条目就该给画面。
+        const aid = Number(el.dataset.accountId);
+        if (screenId !== aid || screenTemp !== false || !screenSocket) {
+          showStage();
+          connectScreen(aid, false);
+        }
+      }
     };
 
     // 状态灯=按压反馈（用户钦定）：按住常亮、抬手瞬灭，单击就是一记麻利的闪。
@@ -911,6 +990,7 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
     };
 
     const clearTempItem = (i) => {
+      delete items[i].dataset.savingNotified;
       delete items[i].dataset.tempSession;
       items[i].dataset.state = 'none';
       const name = items[i].querySelector('.plove-rail-name');
@@ -935,19 +1015,35 @@ console.info('[plove] 资产版本 20261117a（孤儿会话认领 + 失效提示
         try {
           const res = await fetch(`/api/hosting/sessions/${sessionId}`);
           if (!res.ok) {
-            // 会话没了（服务重启/被删）：条目回空态、收窗
+            // 会话没了（服务重启/被删）或转正失败：条目回空态、收窗，
+            // 并把后端给的原因说出来（落盘失败要用户重登，不能只说"没了"）
+            const failure = await res.json().catch(() => null);
             stopPromotePolling(sessionId);
             clearTempItem(i);
             hideStage();
+            showError(failure?.error?.message || '会话已结束');
             return;
           }
           const data = await res.json();
+          const el = items[i];
+          // 登录成功、后台保存中（2026-11-18 用户要求）：立即收起取景框、
+          // 页面转后台，不让人对着 colab 干等 30 秒落盘。后台照常跑，
+          // 下一次轮询才拿最终结果。
+          if (data.saving) {
+            if (screenSocket && screenTemp) hideStage();
+            if (!el.dataset.savingNotified) {
+              el.dataset.savingNotified = '1';
+              showError('登录成功，正在保存…', 'var(--plove-glow-a)');
+            }
+            return;
+          }
           if (data.promoted) {
             stopPromotePolling(sessionId);
             const newId = data.account?.id;
             // 先把它绑回自己这条，再清临时态——否则 loadAccounts 会按
             // 「剩余账号填空位」把它排到别的条目上（多会话时必现）
             if (newId) items[i].dataset.accountId = String(newId);
+            delete el.dataset.savingNotified;
             clearTempItem(i);
             hideStage(); // 转正时浏览器已停，收窗；条目刷新为正式账号
             loadAccounts();

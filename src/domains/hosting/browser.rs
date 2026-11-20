@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_util::SinkExt;
 use tokio::process::Command;
 
 /// data/browser 下的固定布局（tools/fetch-browser.sh 的产物）。
@@ -23,13 +24,54 @@ fn probe_client() -> Option<&'static reqwest::Client> {
     static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
+            // 5s：转正那一刻 Chrome 正在处理登录完成/页面跳转，
+            // 2s 会把"忙"误判成"没活着"，进而跳过 CDP 优雅关（实测根因）
             reqwest::Client::builder()
-                .timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(5))
                 .no_proxy()
                 .build()
                 .ok()
         })
         .as_ref()
+}
+
+/// CDP 优雅关闭：连 browser 级 WS 发 Browser.close。
+///
+/// **为什么不能只发 SIGTERM**（2026-11-18 实测，账号转正丢登录态的根因）：
+/// Chrome 的 cookie 在内存里攒着定期落盘，收到 SIGTERM 直接退出时
+/// `Default/Cookies` 一条不写（实测：内存 3 条 → 落盘 0 条）。走 CDP 的
+/// Browser.close 则是完整 shutdown 流程，落盘数与内存一致（实测 3→3）。
+/// 转正流程 stop 后 rename profile，不 flush 就等于把登录态整个扔掉——
+/// 用户白登一次，面板上账号还亮着"已录入"。
+async fn close_via_cdp(port: u16) -> bool {
+    let Some(client) = probe_client() else {
+        return false;
+    };
+    let Ok(response) = client
+        .get(format!("http://127.0.0.1:{port}/json/version"))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    let Ok(value) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    let Some(ws_url) = value.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Ok((mut socket, _)) = tokio_tungstenite::connect_async(ws_url).await else {
+        return false;
+    };
+    let request = serde_json::json!({ "id": 1, "method": "Browser.close" });
+    let sent = socket
+        .send(tokio_tungstenite::tungstenite::Message::text(request.to_string()))
+        .await
+        .is_ok();
+    // 不等回包：Browser.close 的回包往往还没发出进程就退了；
+    // 发出去即可，落盘与否由后续进程消失 + 调用方校验决定
+    let _ = socket.close(None).await;
+    sent
 }
 
 /// 浏览器运行时：一个数据目录 + 一个虚拟显示号。
@@ -202,15 +244,33 @@ impl BrowserRuntime {
         )
     }
 
-    /// 关停一个实例：按 profile 路径发 SIGTERM，Chrome 会正常落盘后退出。
-    /// 返回时进程要**真消失**，不只是调试口关闭——调试口在主进程退出一开始就关，
-    /// 而落盘还要几秒；此时 spawn 会读到写了一半的会话数据，Chrome 恢复出旧
-    /// 标签页（多个登录页互相踢，实测账号 7 一次恢复出 4 个）。
+    /// 关停一个实例：**先 CDP Browser.close 优雅关**（Chrome 走完整 shutdown
+    /// 流程，cookie 落盘），等进程真消失；超时才 SIGTERM 兜底。
+    /// SIGTERM 直接杀 = cookie 一条不落盘（实测），转正 rename profile 时
+    /// 登录态整个丢失——账号看着在、实际是空壳。
     /// 没匹配到进程（本来就未运行）不算错误。
     pub async fn stop(profile: &Path, port: u16) -> Result<(), String> {
+        let pattern = format!("--user-data-dir={}", profile.display());
+
+        // 一阶段：CDP 优雅关（落盘保证）。**不先问 alive**——转正时 Chrome
+        // 正忙着处理登录，探活可能超时误判"没活着"而跳过优雅关（实测根因）。
+        // close_via_cdp 内部自带连接失败处理，试一次没有副作用。
+        let cdp_sent = close_via_cdp(port).await;
+        if !cdp_sent {
+            tracing::warn!(port, "CDP 优雅关闭未发出，退回 SIGTERM");
+        } else {
+            // 给 Chrome 走完 shutdown + 落盘的时间
+            for _ in 0..50 {
+                if !Self::profile_processes_alive(&pattern).await {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+
+        // 二阶段：SIGTERM 兜底（CDP 不通/卡死时）。
         // -A 忽略祖先进程：pattern 也会出现在调用者自己的命令行里；
         // -- 让以 - 开头的 pattern 不被 getopt 当成选项。
-        let pattern = format!("--user-data-dir={}", profile.display());
         let status = Command::new("pkill")
             .arg("-f")
             .arg("-A")
@@ -220,14 +280,14 @@ impl BrowserRuntime {
             .await
             .map_err(|e| format!("pkill 调用失败: {e}"))?;
         let _ = status;
-        // 一阶段：等进程真退出（僵尸不算活——父进程没 wait，进程表里会挂 Z）
+        // 等进程真退出（僵尸不算活——父进程没 wait，进程表里会挂 Z）
         for _ in 0..50 {
             if !Self::profile_processes_alive(&pattern).await {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        // 二阶段：调试口关闭兜底（进程没了调试口一定没了，这里防遗漏）
+        // 三阶段：调试口关闭兜底（进程没了调试口一定没了，这里防遗漏）
         for _ in 0..25 {
             if !Self::alive(port).await {
                 return Ok(());

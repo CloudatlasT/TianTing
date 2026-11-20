@@ -11,7 +11,10 @@
 
 pub mod browser;
 pub mod handlers;
+pub mod keepalive;
+pub mod kernel;
 pub mod model;
+pub mod protocol;
 pub mod screen;
 pub mod store;
 
@@ -24,12 +27,31 @@ use axum::Router;
 
 use crate::app::AppState;
 
+/// 临时会话的转正阶段（2026-11-18 用户要求：登录完成后转后台，不让人盯着等）。
+/// 登录成功 → 立即回 `saving:true`，前端收起取景框；落盘/关浏览器/建档在
+/// 后台跑，下一次轮询再拿最终结果。这样 30 秒落盘窗口对用户不可见。
+#[derive(Clone, Debug, PartialEq)]
+pub enum TempPhase {
+    /// 正在登录
+    Login,
+    /// 三段齐、后台转正进行中
+    Saving,
+    /// 转正完成（账号 id），等前端来取
+    Promoted(u32),
+    /// 转正失败（原因）
+    Failed(String),
+}
+
 /// 临时登录会话（未转正的试登录浏览器）：即关即删，不碰台账。
 #[derive(Clone)]
 pub struct TempSession {
     pub port: u16,
     pub profile: PathBuf,
     pub created_at: u64,
+    /// 转正阶段（Login/Saving/Promoted/Failed）
+    pub phase: TempPhase,
+    /// 进入当前阶段的时刻：Saving 卡死（后台任务崩溃/卡住）时靠它超时兜底
+    pub phase_since: u64,
     /// 最后一次有人在场（接屏 WS 或轮询）的时刻。孤儿判定就靠它：
     /// 页面刷新会把前端手里的会话号丢掉，没人再轮询/接屏，这个时间
     /// 停在最后一次接触——超过 TEMP_IDLE_SECS 就由后台任务收场。
@@ -45,6 +67,8 @@ pub const TEMP_IDLE_SECS: u64 = 600;
 pub struct HostingState {
     pub store: Arc<store::AccountStore>,
     pub runtime: Arc<browser::BrowserRuntime>,
+    /// 保活状态表（任务写、API 读）
+    pub keepalive: Arc<keepalive::KeepaliveState>,
     /// 内存态临时会话：重启即清（启动时 tmp 目录一并清空）。
     pub temp_sessions: Mutex<HashMap<u32, TempSession>>,
     next_temp_id: AtomicU32,
@@ -58,7 +82,18 @@ impl HostingState {
         if let Err(error) = store.init() {
             tracing::warn!(error = %error, "hosting 台账初始化失败（请求时再报错）");
         }
-        // 临时会话目录整体清空：进程死了的临时 profile 是垃圾，不留
+        // 临时会话目录整体清空：进程死了的临时 profile 是垃圾，不留。
+        // **先杀残留进程**：临时会话的 Chrome 是 detached 的，服务重启后
+        // 它们还活着、还占着 9500+ 端口与 profile 目录；而 next_temp_id
+        // 重置回 1，新会话会分到同一个端口——spawn 直接撞车。杀的匹配用
+        // 相对路径（spawn 时传的就是 data/hosting/tmp/<id>）。
+        let _ = std::process::Command::new("pkill")
+            .arg("-f")
+            .arg("-A")
+            .arg("--")
+            .arg("--user-data-dir=data/hosting/tmp/")
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(300));
         let tmp_root = store.root().join("tmp");
         if tmp_root.exists() {
             let _ = std::fs::remove_dir_all(&tmp_root);
@@ -67,6 +102,7 @@ impl HostingState {
         Self {
             store: Arc::new(store),
             runtime: Arc::new(browser::BrowserRuntime::new(browser_root)),
+            keepalive: Arc::new(keepalive::KeepaliveState::new()),
             temp_sessions: Mutex::new(HashMap::new()),
             next_temp_id: AtomicU32::new(1),
         }
@@ -90,10 +126,27 @@ impl HostingState {
             .lock()
             .expect("temp lock")
             .iter()
-            .filter(|(_, session)| now.saturating_sub(session.last_active_at) > TEMP_IDLE_SECS)
+            .filter(|(_, session)| {
+                let idle = now.saturating_sub(session.last_active_at) > TEMP_IDLE_SECS;
+                match session.phase {
+                    // 后台转正进行中：绝不能当孤儿收——后台任务正在等落盘/
+                    // 关浏览器/迁 profile，删 profile 会与 rename 撞车
+                    TempPhase::Saving => false,
+                    // 已转正但前端没来取（页面刷新丢了会话号）：只清注册表，
+                    // profile 已经迁到账号目录，这里不碰磁盘
+                    TempPhase::Promoted(_) => idle,
+                    // 登录中 / 转正失败：按闲置收（失败会话的 tmp profile 是废料）
+                    TempPhase::Login | TempPhase::Failed(_) => idle,
+                }
+            })
             .map(|(id, session)| (*id, session.clone()))
             .collect();
         for (id, session) in &expired {
+            // 已转正的会话：profile 已迁走，只清注册表，别再 stop/删
+            if matches!(session.phase, TempPhase::Promoted(_)) {
+                tracing::info!(session = id, "已转正会话的前端未取结果，清注册表");
+                continue;
+            }
             let _ = browser::BrowserRuntime::stop(&session.profile, session.port).await;
             let _ = std::fs::remove_dir_all(&session.profile);
             tracing::info!(session = id, "临时登录会话闲置超时，自动收场");
