@@ -358,6 +358,13 @@ console.info('[shelf] 书馆场景 20261120a');
 
     const rack = document.createElement('div');
     rack.className = 'docs-spine-rack';
+    // 空架空态：层板留着，给一句安静的提示
+    if (!shelf.books.length) {
+      const empty = document.createElement('div');
+      empty.className = 'docs-spine-empty';
+      empty.textContent = state.canEdit ? '架上空空，点 ＋ 添一本书' : '架上暂无书';
+      rack.append(empty);
+    }
     const row = document.createElement('div');
     row.className = 'docs-spine-row';
     rack.append(row);
@@ -725,6 +732,61 @@ console.info('[shelf] 书馆场景 20261120a');
     editing.photo = shelf.photo || '';
     nameInput.value = shelf.name || '';
     photosEl.textContent = '';
+    // 上传入口：选文件读尺寸直传图床，成功即选中为新相片
+    const uploadLabel = document.createElement('label');
+    uploadLabel.className = 'docs-shelf-photo-upload';
+    uploadLabel.textContent = '＋ 上传相片';
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    fileInput.hidden = true;
+    uploadLabel.append(fileInput);
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      uploadLabel.classList.add('is-busy');
+      uploadLabel.textContent = '上传中…';
+      try {
+        const bitmap = await createImageBitmap(file);
+        const width = bitmap.width;
+        const height = bitmap.height;
+        bitmap.close();
+        if (!width || !height) throw new Error('size');
+        const now = new Date();
+        const pad = (value) => String(value).padStart(2, '0');
+        const name = `架-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        const response = await fetch(
+          `/api/docs/img?name=${encodeURIComponent(name)}&width=${width}&height=${height}`,
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': file.type || 'application/octet-stream' },
+            body: file,
+          },
+        );
+        if (!response.ok) throw new Error(String(response.status));
+        const data = await response.json();
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.className = 'docs-shelf-photo-option is-picked';
+        option.dataset.name = data.name;
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = `/i/${encodeURIComponent(data.name)}`;
+        option.append(img);
+        option.addEventListener('click', () => pickPhoto(data.name));
+        photosEl.insertBefore(option, none.nextSibling);
+        markPicked();
+        editing.photo = data.name;
+      } catch {
+        showToast('上传失败，稍后再试', null);
+      } finally {
+        uploadLabel.classList.remove('is-busy');
+        uploadLabel.textContent = '＋ 上传相片';
+        fileInput.value = '';
+      }
+    });
+    photosEl.append(uploadLabel);
     const none = document.createElement('button');
     none.type = 'button';
     none.className = 'docs-shelf-photo-none';

@@ -223,6 +223,58 @@ async fn register_and_login(harness: &Harness, admin: bool) -> Option<String> {
 
 // ---------- 存储层 ----------
 
+/// 最老形状的历史库（只有 id/content/updated_at 三列、无登记表）：
+/// v1 补列 → v2 建架挂列 + 默认架种子，老栏目数据无损落入默认架
+#[test]
+fn legacy_docs_db_upgrades_to_shelves_without_data_loss() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let db_path = directory.path().join("docs.sqlite3");
+    let connection = rusqlite::Connection::open(&db_path).expect("legacy docs db");
+    connection
+        .execute_batch(
+            "CREATE TABLE documents (
+                 id TEXT PRIMARY KEY,
+                 content TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE images (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL UNIQUE,
+                 width INTEGER NOT NULL,
+                 height INTEGER NOT NULL,
+                 bytes INTEGER NOT NULL,
+                 mime TEXT NOT NULL,
+                 source TEXT NOT NULL DEFAULT 'picgo',
+                 direct_url TEXT NOT NULL DEFAULT '',
+                 status TEXT NOT NULL DEFAULT 'uploading',
+                 sha256 TEXT NOT NULL DEFAULT '',
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             INSERT INTO documents (id, content, updated_at)
+                 VALUES ('intro', '老库正文', 1700000000000),
+                        ('s-123', '另一篇', 1700000000001);",
+        )
+        .expect("legacy schema");
+    drop(connection);
+
+    let store = DocsStore::new(&db_path).expect("upgrade");
+    let library = store.list_library().expect("library");
+    assert_eq!(library.len(), 1, "老库升级后只有默认架");
+    assert_eq!(library[0].shelf.id, "default");
+    let titles: Vec<&str> = library[0]
+        .books
+        .iter()
+        .map(|book| book.title.as_str())
+        .collect();
+    assert!(titles.contains(&"『绘妄』酒馆"), "intro 行补了缺省标题");
+    assert_eq!(library[0].books.len(), 2, "两篇老栏目都在默认架");
+    // 老正文原封不动
+    let sections = store.list_sections().expect("sections");
+    let intro = sections.iter().find(|s| s.id == "intro").expect("intro");
+    assert_eq!(intro.content, "老库正文");
+}
+
 #[test]
 fn shelf_migration_seeds_default_shelf() {
     let directory = tempfile::tempdir().expect("temp dir");

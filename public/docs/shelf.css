@@ -344,6 +344,32 @@ html[data-theme="day"] .docs-spine-row {
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.5);
 }
 
+/* 空架空态提示：安静的一行字 */
+.docs-spine-empty {
+  padding: 46px 0 30px;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.22em;
+  color: var(--docs-text-muted, rgba(255, 255, 255, 0.5));
+}
+
+/* 桌面 hover：侧板微亮（transform 被 JS 内联占用，hover 只动描边与影） */
+@media (hover: hover) {
+  .docs-shelf-side {
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  }
+
+  .docs-shelf-side:hover {
+    border-color: rgba(255, 255, 255, 0.42);
+    box-shadow: 0 22px 70px rgba(0, 0, 0, 0.55);
+  }
+
+  html[data-theme="day"] .docs-shelf-side:hover {
+    border-color: rgba(60, 48, 32, 0.4);
+    box-shadow: 0 22px 70px rgba(60, 48, 32, 0.3);
+  }
+}
+
 /* 添书虚位（管理态，挂在最后一个层板尾）：颜色跟昼夜主题，白天也看得见 */
 .docs-spine-add {
   flex: 0 0 auto;
@@ -508,6 +534,36 @@ html[data-theme="day"] .docs-shelf-editor-actions button {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+/* 相片上传入口：与候选缩略同尺寸的虚线框 */
+.docs-shelf-photo-upload {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.35);
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.7);
+  cursor: pointer;
+}
+
+html[data-theme="day"] .docs-shelf-photo-upload {
+  border-color: rgba(60, 48, 32, 0.4);
+  color: rgba(60, 48, 32, 0.65);
+}
+
+.docs-shelf-photo-upload.is-busy {
+  opacity: 0.6;
+  animation: docs-shelf-pulse 1s ease-in-out infinite;
+}
+
+@keyframes docs-shelf-pulse {
+  50% { opacity: 0.35; }
 }
 
 .docs-shelf-photo-none {
